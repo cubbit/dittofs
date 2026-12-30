@@ -9,23 +9,74 @@ import (
 	"slices"
 	"sync/atomic"
 	"testing"
+	"time"
+	"unicode/utf16"
 
 	"github.com/cubbit/dittofs/internal/adapter/gss/gsstest"
-	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
 	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
 )
 
-const cmdLogoff = 0x0002
+const (
+	cmdLogoff = 0x0002
+
+	statusSharingViolation = 0xC0000043
+)
+
+// connects connects c's session to share, and returns the tree's ID.
+func (c *client) connects(t *testing.T, share string) uint32 {
+	t.Helper()
+	send(t, c.Client, c.Encode(c.Request(cmdTreeConnect, treeConnect(`\\nas\`+share)...)))
+	rs := recv(t, c.Client)
+	if len(rs) != 1 || rs[0].Status != 0 || rs[0].Tree == 0 {
+		t.Fatalf("a TREE_CONNECT was answered %+v, want a success that names a tree", rs)
+	}
+	return rs[0].Tree
+}
+
+// asks sends a request of cmd on tree and returns its reply.
+func (c *client) asks(t *testing.T, cmd uint16, tree uint32, body []byte) reply {
+	t.Helper()
+	ask := c.Request(cmd, body...)
+	ask.Tree = tree
+	send(t, c.Client, c.Encode(ask))
+	rs := recv(t, c.Client)
+	if len(rs) != 1 || rs[0].ID != ask.ID {
+		t.Fatalf("command %#x was answered %+v, want one reply", cmd, rs)
+	}
+	return rs[0]
+}
+
+// opensAlone is the body of a CREATE that opens the file name to read, and shares
+// it with no other open (MS-SMB2 2.2.13).
+func opensAlone(name string) []byte {
+	const (
+		header, fixed = 64, 56
+		nameAt        = header + fixed
+	)
+	b := make([]byte, fixed)
+	le := binary.LittleEndian
+	le.PutUint16(b, fixed+1)
+	le.PutUint32(b[4:], 2)  // impersonation
+	le.PutUint32(b[24:], 1) // FILE_READ_DATA
+	le.PutUint32(b[36:], 1) // FILE_OPEN
+	path := utf16.Encode([]rune(name))
+	le.PutUint16(b[44:], nameAt)
+	le.PutUint16(b[46:], uint16(2*len(path)))
+	for _, u := range path {
+		b = le.AppendUint16(b, u)
+	}
+	return b
+}
 
 // adminOn is admin, signed in on a connection of its own from the captured
 // client's machine.
 func adminOn(t *testing.T, a netip.AddrPort) *client {
 	t.Helper()
 	c := on311(t, a)
-	if r := c.signsIn(t, wrapped(bare())); r.status != 0 {
+	if r := c.signsIn(t, wrapped(bare())); r.Status != 0 {
 		t.Fatalf("the sign-in was answered %+v, want a success", r)
 	}
 	return c
@@ -66,15 +117,15 @@ func TestALogoffEndsItsSession(t *testing.T) {
 	svc.Reset()
 	for i, c := range []*client{first, second} {
 		last := i == 1
-		r := c.sends(t, cmdLogoff, c.by)
-		if r.status != 0 || r.session != c.session || !signed(c.by, r) || !bytes.Equal(r.body, []byte{4, 0, 0, 0}) {
-			t.Errorf("LOGOFF %d was answered %+v, want a signed success on session %d", i+1, r, c.session)
+		r := c.sends(t, cmdLogoff, c.Signer)
+		if r.Status != 0 || r.Session != c.ID || !c.Signed(r) || !bytes.Equal(r.Body, empty) {
+			t.Errorf("LOGOFF %d was answered %+v, want a signed success on session %d", i+1, r, c.ID)
 		}
-		if got := ends(svc); len(got) != i+1 || got[i].Session.ID != c.session || !got[i].End.Logoff || got[i].End.Last != last {
-			t.Errorf("by LOGOFF %d's answer the service was told of the ends %+v, want session %d's, as a LOGOFF, the last: %v", i+1, got, c.session, last)
+		if got := ends(svc); len(got) != i+1 || got[i].Session.ID != c.ID || !got[i].End.Logoff || got[i].End.Last != last {
+			t.Errorf("by LOGOFF %d's answer the service was told of the ends %+v, want session %d's, as a LOGOFF, the last: %v", i+1, got, c.ID, last)
 		}
 		for _, cmd := range []uint16{cmdEcho, cmdLogoff} {
-			if r := c.sends(t, cmd, c.by); r.status != statusSessionDeleted {
+			if r := c.sends(t, cmd, c.Signer); r.Status != statusSessionDeleted {
 				t.Errorf("command %#x after LOGOFF %d was answered %+v, want STATUS_USER_SESSION_DELETED", cmd, i+1, r)
 			}
 		}
@@ -84,7 +135,7 @@ func TestALogoffEndsItsSession(t *testing.T) {
 		if last {
 			break
 		}
-		if r := second.echoes(t, second.by); r.status != 0 {
+		if r := second.echoes(t, second.Signer); r.Status != 0 {
 			t.Errorf("the other user's request was answered %+v, want a success", r)
 		}
 	}
@@ -99,27 +150,30 @@ func TestALogoffEndsASignIn(t *testing.T) {
 	c := on311(t, a)
 	before := d.Budgets.Connection.Reserved()
 	init := wrapped(bare())
-	tok, _, err := init.Step(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := c.leg(t, tok)
-	c.session = r.session
-	if tok, _, err = init.Step(t.Context(), token(t, r)); err != nil {
-		t.Fatal(err)
-	}
-	if r := c.sends(t, cmdLogoff, nil); r.status != 0 || r.flags&flagSigned != 0 || r.session != c.session {
-		t.Errorf("the LOGOFF was answered %+v, want an unsigned success on session %d", r, c.session)
+	c.step(t, init)
+	if r := c.sends(t, cmdLogoff, nil); r.Status != 0 || r.Flags&flagSigned != 0 || r.Session != c.ID {
+		t.Errorf("the LOGOFF was answered %+v, want an unsigned success on session %d", r, c.ID)
 	}
 	if held := d.Budgets.Connection.Reserved(); held != before {
 		t.Errorf("%d bytes are charged after it, want the connection's %d", held, before)
 	}
-	if r := c.leg(t, tok); r.status != statusSessionDeleted {
+	if r := c.step(t, init)[0]; r.Status != statusSessionDeleted {
 		t.Errorf("the next leg was answered %+v, want STATUS_USER_SESSION_DELETED", r)
 	}
 	if ops := svc.Ops(); len(ops) != 0 {
 		t.Errorf("the service was called %v, want nothing", ops)
 	}
+}
+
+// sendsLeg sends the leg of init that follows the server's last, and waits for no
+// reply.
+func (c *client) sendsLeg(t *testing.T, init gsstest.Initiator) {
+	t.Helper()
+	tok, _, err := init.Step(t.Context(), c.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	send(t, c.Client, c.Encode(c.Setup(tok)))
 }
 
 // A LOGOFF beside the leg that signs its session in, while the service lists the
@@ -132,23 +186,15 @@ func TestALogoffBesideTheLastLeg(t *testing.T) {
 	d.VFS = faults
 	_, a := serve(t, d)
 	c, init := on311(t, a), bare()
-	tok, _, err := init.Step(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := c.leg(t, tok)
-	c.session = r.session
-	if tok, _, err = init.Step(t.Context(), token(t, r)); err != nil {
-		t.Fatal(err)
-	}
+	c.step(t, init)
 	held := faults.Hold(vfs.OpConnect)
-	send(t, c, c.asks(cmdSessionSetup, 0, 0, setup(0, tok)...))
+	c.sendsLeg(t, init)
 	<-held.Reached()
-	if r := c.sends(t, cmdLogoff, nil); r.status != 0 {
+	if r := c.sends(t, cmdLogoff, nil); r.Status != 0 {
 		t.Errorf("the LOGOFF was answered %+v, want a success", r)
 	}
 	held.Release()
-	if rs := recv(t, c); len(rs) != 1 || rs[0].status != statusSessionDeleted {
+	if rs := recv(t, c.Client); len(rs) != 1 || rs[0].Status != statusSessionDeleted {
 		t.Errorf("the last leg was answered %+v, want STATUS_USER_SESSION_DELETED", rs)
 	}
 	if got := ends(svc); len(got) != 1 || !got[0].End.Last {
@@ -169,28 +215,17 @@ func TestNothingRunsBehindALogoff(t *testing.T) {
 	for _, tc := range []struct {
 		cmd  uint16
 		init gsstest.Initiator
-		keys bool
 	}{
-		{cmdEcho, wrapped(bare()), true},
-		{cmdLogoff, wrapped(bare()), true},
-		{cmdIoctl, asGuest(), false},
+		{cmdEcho, wrapped(bare())},
+		{cmdLogoff, wrapped(bare())},
+		{cmdIoctl, asGuest()},
 	} {
 		c := on311(t, a)
-		if r := c.signsIn(t, tc.init); r.status != 0 {
+		if r := c.signsIn(t, tc.init); r.Status != 0 {
 			t.Fatalf("the sign-in was answered %+v, want a success", r)
 		}
-		off := c.asks(cmdLogoff, 0, 72, 4, 0, 0, 0, 0, 0, 0, 0)
-		then := c.asks(tc.cmd, flagRelated, 0, 4, 0, 0, 0)
-		if tc.keys {
-			c.by.Sign(off)
-			c.by.Sign(then)
-		}
-		send(t, c, slices.Concat(off, then))
-		var rs []reply
-		for len(rs) < 2 {
-			rs = append(rs, recv(t, c)...)
-		}
-		if len(rs) != 2 || rs[0].status != 0 || rs[1].status != statusSessionDeleted {
+		rs := c.chain(t, c.Request(cmdLogoff, empty...), c.related(tc.cmd))
+		if rs[0].Status != 0 || rs[1].Status != statusSessionDeleted {
 			t.Errorf("command %#x behind a LOGOFF: answered %+v, want a success and STATUS_USER_SESSION_DELETED", tc.cmd, rs)
 		}
 	}
@@ -228,10 +263,10 @@ func TestAGuestsRecordGoesWithItsSession(t *testing.T) {
 			d.NodeEpoch = func() uint64 { return nodeEpoch }
 			srv, a := serve(t, d)
 			c := on311(t, a)
-			if r := c.signsIn(t, asGuest()); r.status != 0 {
+			if r := c.signsIn(t, asGuest()); r.Status != 0 {
 				t.Fatalf("the sign-in was answered %+v, want a success", r)
 			}
-			name := binary.BigEndian.AppendUint64(append(bytes.Clone(d.Server.Node[:]), 0, 0, 0, 0, 0, 0, 0, nodeEpoch), c.session)
+			name := binary.BigEndian.AppendUint64(append(bytes.Clone(d.Server.Node[:]), 0, 0, 0, 0, 0, 0, 0, nodeEpoch), c.ID)
 			if rec, ok := recordOf(t, svc, name); !ok || rec.Recovery != vfs.RecoverNever {
 				t.Errorf("the record named % x is %+v, there: %v; want the guest's, which nothing recovers", name, rec, ok)
 			}
@@ -239,7 +274,7 @@ func TestAGuestsRecordGoesWithItsSession(t *testing.T) {
 				t.Error("a guest is in its machine's record")
 			}
 			if how == "LOGOFF" {
-				if r := c.sends(t, cmdLogoff, nil); r.status != 0 {
+				if r := c.sends(t, cmdLogoff, nil); r.Status != 0 {
 					t.Errorf("the LOGOFF was answered %+v, want a success", r)
 				}
 			} else {
@@ -253,6 +288,81 @@ func TestAGuestsRecordGoesWithItsSession(t *testing.T) {
 			}
 			if _, ok := recordOf(t, svc, name); ok {
 				t.Error("the guest's record is there once its session has ended")
+			}
+		})
+	}
+}
+
+// Two sessions that a ClientGuid does not tell apart, two guests of one machine or
+// the users of machines that name themselves nothing, each close their own opens and
+// no other's, by a LOGOFF and by a connection that is gone. Catches an end that takes
+// the other's files with it, and an open left behind, which keeps its file from
+// everyone.
+func TestASessionsEndClosesItsOpensAlone(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		init    func() gsstest.Initiator
+		unnamed bool // the ClientGuid is all zero
+		share   vfs.SMBFlags
+	}{
+		{"guests of one machine", asGuest, false, vfs.SMBGuest},
+		{"users of machines with no name", func() gsstest.Initiator { return wrapped(bare()) }, true, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d, svc := withPassword(t)
+			svc.OpenToEveryone(t)
+			svc.SMBFlags(t, svc.Store.Share.ID, c.share)
+			for _, name := range []string{"a", "b"} {
+				file := vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o777)}
+				if _, err := svc.Create(t.Context(), svc.Admin(), svc.Store.Root, []byte(name), file); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, a := serve(t, d)
+			joins := func() (*client, uint32) {
+				neg := captured(t, "samba-session-negotiate311-request")
+				if c.unnamed {
+					clear(guidOf(neg))
+				}
+				s := negotiates(t, a, neg)
+				if r := s.signsIn(t, c.init()); r.Status != 0 {
+					t.Fatalf("the sign-in was answered %+v, want a success", r)
+				}
+				return s, s.connects(t, svc.Store.Share.Name)
+			}
+			first, firstTree := joins()
+			second, secondTree := joins()
+			other, tree := joins()
+			for _, r := range []reply{first.asks(t, cmdCreate, firstTree, opensAlone("a")), second.asks(t, cmdCreate, secondTree, opensAlone("b"))} {
+				if r.Status != 0 {
+					t.Fatalf("a CREATE was answered %+v, want a success", r)
+				}
+			}
+			held := func(name string) bool {
+				t.Helper()
+				r := other.asks(t, cmdCreate, tree, opensAlone(name))
+				if r.Status != 0 && r.Status != statusSharingViolation {
+					t.Fatalf("a CREATE of %q was answered %+v, want a success or STATUS_SHARING_VIOLATION", name, r)
+				}
+				return r.Status != 0
+			}
+			if !held("a") || !held("b") {
+				t.Fatal("a file one session has to itself opened for another")
+			}
+			if r := first.sends(t, cmdLogoff, first.Signer); r.Status != 0 {
+				t.Fatalf("the LOGOFF was answered %+v, want a success", r)
+			}
+			if held("a") {
+				t.Error("the open of a session that logged off is still there")
+			}
+			if !held("b") {
+				t.Error("a LOGOFF closed the open of another session")
+			}
+			_ = second.Close()
+			for end := time.Now().Add(patience); held("b"); { // nothing tells a client that another's connection has ended
+				if time.Now().After(end) {
+					t.Fatal("the open of a session whose connection closed is still there")
+				}
 			}
 		})
 	}
@@ -280,14 +390,14 @@ func TestASignInWithNoRecordFails(t *testing.T) {
 	d.VFS = faults
 	_, a := serve(t, d)
 	c := on311(t, a)
-	negotiated, before := c.hash, d.Budgets.Connection.Reserved()
+	before := d.Budgets.Connection.Reserved()
 	for i, who := range []func() gsstest.Initiator{bare, asGuest} {
 		for _, fault := range []error{vfs.ErrUnavailable, &vfs.Delay{Cause: vfs.DelayResources}} {
-			c.session, c.hash = 0, negotiated
+			c.again()
 			svc.Reset()
 			faults.Fail(vfs.OpConnect, fault)
 			r := c.signsIn(t, who())
-			if r.status != statusInsufficientResources || r.flags&flagSigned != 0 || !bytes.Equal(r.body, errorBody) {
+			if r.Status != statusInsufficientResources || r.Flags&flagSigned != 0 || !bytes.Equal(r.Body, errorBody) {
 				t.Errorf("with Connect answering %v: the sign-in was answered %+v, want STATUS_INSUFFICIENT_RESOURCES with an ERROR's body", fault, r)
 			}
 			if left := faults.Disarm(); len(left) != 0 {
@@ -300,7 +410,7 @@ func TestASignInWithNoRecordFails(t *testing.T) {
 			} else if !slices.Equal(svc.Ops(), []vfs.Op{vfs.OpSignIn, vfs.OpKeyless}) || *calls[1].Keyless != adminRefused(svc) {
 				t.Errorf("with Connect answering %v: the service was called %v, want SignIn, then admin recorded as refused", fault, svc.Ops())
 			}
-			if r := c.echoes(t, nil); r.status != statusSessionDeleted {
+			if r := c.echoes(t, nil); r.Status != statusSessionDeleted {
 				t.Errorf("with Connect answering %v: a request on its session was answered %+v, want STATUS_USER_SESSION_DELETED", fault, r)
 			}
 			if held := d.Budgets.Connection.Reserved(); held != before {
@@ -311,8 +421,8 @@ func TestASignInWithNoRecordFails(t *testing.T) {
 	if n := gauge(t, d.Metrics, "established"); n != 0 {
 		t.Errorf("%v connections are established by sign-ins that failed, want 0", n)
 	}
-	c.session, c.hash = 0, negotiated
-	if r := c.signsIn(t, wrapped(bare())); r.status != 0 {
+	c.again()
+	if r := c.signsIn(t, wrapped(bare())); r.Status != 0 {
 		t.Errorf("a sign-in after them was answered %+v, want a success", r)
 	}
 }
@@ -328,16 +438,8 @@ func TestAConnectionThatClosesInASignInLeavesNothing(t *testing.T) {
 	c := on311(t, a)
 	held := faults.Hold(vfs.OpConnect)
 	init := bare()
-	tok, _, err := init.Step(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := c.leg(t, tok)
-	c.session = r.session
-	if tok, _, err = init.Step(t.Context(), token(t, r)); err != nil {
-		t.Fatal(err)
-	}
-	send(t, c, c.asks(cmdSessionSetup, 0, 0, setup(0, tok)...))
+	c.step(t, init)
+	c.sendsLeg(t, init)
 	<-held.Reached()
 	_ = c.Close()
 	if err := srv.Stop(t.Context()); err != nil {
@@ -367,9 +469,7 @@ func TestAnEndOutlivesItsAdapter(t *testing.T) {
 			c := adminOn(t, a)
 			held := faults.Hold(vfs.OpDisconnect)
 			held.Fail(vfs.ErrUnavailable)
-			msg := c.asks(cmdLogoff, 0, 0, 4, 0, 0, 0)
-			c.by.Sign(msg)
-			send(t, c, msg)
+			send(t, c.Client, c.Encode(c.Request(cmdLogoff, empty...)))
 			<-held.Reached()
 			_ = c.Close()
 			if err := srv.Stop(t.Context()); err != nil {
@@ -423,24 +523,24 @@ func TestAPreviousSession(t *testing.T) {
 			old, plain, c := adminOn(t, a), on311(t, a), on311(t, a)
 			without := plain.signsIn(t, tc.init())
 			svc.Reset()
-			c.previous = old.session
+			c.Previous = old.ID
 			r := c.signsIn(t, tc.init())
-			if r.status != tc.status || without.status != tc.status || sessionFlags(r) != sessionFlags(without) {
+			if r.Status != tc.status || without.Status != tc.status || sessionFlags(r) != sessionFlags(without) {
 				t.Errorf("the sign-in was answered %+v, and with no previous session %+v; want %#x for both", r, without, tc.status)
 			}
 			got := ends(svc)
-			if tc.ends != (len(got) == 1) || tc.ends && (got[0].Session.ID != old.session || got[0].End.Logoff || got[0].End.Last) {
-				t.Errorf("by its answer the service was told of the ends %+v, want session %d's, as a lost connection's: %v", got, old.session, tc.ends)
+			if tc.ends != (len(got) == 1) || tc.ends && (got[0].Session.ID != old.ID || got[0].End.Logoff || got[0].End.Last) {
+				t.Errorf("by its answer the service was told of the ends %+v, want session %d's, as a lost connection's: %v", got, old.ID, tc.ends)
 			}
 			want := uint32(0)
 			if tc.ends {
 				want = statusSessionDeleted
 			}
-			if r := old.echoes(t, old.by); r.status != want {
+			if r := old.echoes(t, old.Signer); r.Status != want {
 				t.Errorf("a request on the previous session was answered %+v, want %#x", r, want)
 			}
 			if tc.ends {
-				if r := c.echoes(t, c.by); r.status != 0 {
+				if r := c.echoes(t, c.Signer); r.Status != 0 {
 					t.Errorf("a request on the new session was answered %+v, want a success", r)
 				}
 			}
@@ -456,31 +556,23 @@ func TestAPreviousSessionThatIsNone(t *testing.T) {
 	d, _ := withPassword(t)
 	_, a := serve(t, d)
 	gone := adminOn(t, a)
-	if r := gone.sends(t, cmdLogoff, gone.by); r.status != 0 {
+	if r := gone.sends(t, cmdLogoff, gone.Signer); r.Status != 0 {
 		t.Fatalf("the LOGOFF was answered %+v, want a success", r)
 	}
-	for name, previous := range map[string]uint64{"never started": 1 << 62, "ended": gone.session, "of every bit": ^uint64(0)} {
+	for name, previous := range map[string]uint64{"never started": 1 << 62, "ended": gone.ID, "of every bit": ^uint64(0)} {
 		c := on311(t, a)
-		c.previous = previous
-		if r := c.signsIn(t, wrapped(bare())); r.status != 0 {
+		c.Previous = previous
+		if r := c.signsIn(t, wrapped(bare())); r.Status != 0 {
 			t.Errorf("one %s: the sign-in was answered %+v, want a success", name, r)
 		}
 	}
 	c, init := on311(t, a), bare()
-	tok, _, err := init.Step(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := c.leg(t, tok)
-	c.session, c.previous = r.session, r.session
-	if tok, _, err = init.Step(t.Context(), token(t, r)); err != nil {
-		t.Fatal(err)
-	}
-	if r := c.leg(t, tok); r.status != 0 {
+	c.step(t, init)
+	c.Previous = c.ID
+	if r := c.step(t, init)[0]; r.Status != 0 {
 		t.Fatalf("itself: the sign-in was answered %+v, want a success", r)
 	}
-	c.by = protocol.NewSessionKey(init.Context().Keys.Session).Signer(c.n, c.hash)
-	if r := c.echoes(t, c.by); r.status != 0 {
+	if r := c.echoes(t, c.Signer); r.Status != 0 {
 		t.Errorf("itself: a request on it was answered %+v, want a success", r)
 	}
 }

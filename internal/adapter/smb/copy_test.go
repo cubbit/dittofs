@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"testing"
 
+	"github.com/cubbit/dittofs/internal/adapter/adaptertest/smbclient"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -32,8 +33,6 @@ const (
 	keyReplyLen   = 32 // SRV_REQUEST_RESUME_KEY_RESPONSE (2.2.32.3)
 	objectIDLen   = 64 // FILE_OBJECTID_BUFFER (MS-FSCC 2.1.3.1)
 	cloneExLen    = 48 // DUPLICATE_EXTENTS_DATA_EX's StructureSize (2.3.9.2)
-
-	asyncIDAt = 32 // of a header in the async form (MS-SMB2 2.2.1.1)
 )
 
 // mover is a copy or a clone by one control code.
@@ -60,8 +59,8 @@ func (m mover) source(c *signedIn, src fileID) []byte {
 	}
 	const keyLen = 24
 	r := c.ask(control(resumeKey, src, keyReplyLen, nil))
-	if r.status != statusOK || len(output(r)) < keyLen {
-		c.t.Fatalf("a resume key is answered %#x with % x", r.status, r.body)
+	if r.Status != statusOK || len(output(r)) < keyLen {
+		c.t.Fatalf("a resume key is answered %#x with % x", r.Status, r.Body)
 	}
 	return bytes.Clone(output(r)[:keyLen])
 }
@@ -90,11 +89,11 @@ func words(vs ...uint64) []byte {
 
 // output is what an IOCTL's reply carries past its fields.
 func output(r reply) []byte {
-	if len(r.body) < ioctlReplyLen {
+	if len(r.Body) < ioctlReplyLen {
 		return nil
 	}
-	n := binary.LittleEndian.Uint32(r.body[outputCountAt:])
-	return r.body[ioctlReplyLen:][:min(int(n), len(r.body)-ioctlReplyLen)]
+	n := binary.LittleEndian.Uint32(r.Body[outputCountAt:])
+	return r.Body[ioctlReplyLen:][:min(int(n), len(r.Body)-ioctlReplyLen)]
 }
 
 // Ranges that do not fit the client's buffer are a failure that comes with the
@@ -106,28 +105,27 @@ func TestARelatedCloseAfterRangesThatDoNotFit(t *testing.T) {
 		unit            = 64 << 10 // where a Windows server sees a hole too
 		writeAttributes = 0x100
 	)
-	mem, budgets := watched(t)
+	d, mem := withPassword(t)
 	h := put(t, mem, mem.Store.Root, "file", bytes.Repeat([]byte{'d'}, unit))
 	if _, err := mem.Write(t.Context(), mem.Admin(), vfs.Anonymous(h), 2*unit, bytes.Repeat([]byte{'d'}, unit), vfs.Unstable); err != nil {
 		t.Fatal(err)
 	}
-	c := signIn(t, mem, budgets)
+	c := signIn(t, mem, d.Budgets)
 	c.connect(mem.Store.Share.Name)
-	if r := c.ask(control(setSparse, c.open("file", readWrite|writeAttributes), 0, nil)); r.status != statusOK {
-		t.Fatalf("FSCTL_SET_SPARSE is answered %#x", r.status)
+	if r := c.ask(control(setSparse, c.open("file", readWrite|writeAttributes), 0, nil)); r.Status != statusOK {
+		t.Fatalf("FSCTL_SET_SPARSE is answered %#x", r.Status)
 	}
 
-	c.chain(create("file", readWrite), control(queryRanges, chained, 16, words(0, 3*unit)), closing(chained))
-	rs := recv(t, c.conn)
-	if len(rs) != 3 || rs[1].status != statusOverflow || rs[2].status != statusOK {
+	rs := c.chain(create("file", readWrite), control(queryRanges, chained, 16, words(0, 3*unit)), closing(chained))
+	if rs[1].Status != statusOverflow || rs[2].Status != statusOK {
 		t.Fatalf("CREATE, the ranges and CLOSE are answered %+v, want STATUS_BUFFER_OVERFLOW between two successes", rs)
 	}
 	if got, want := output(rs[1]), words(0, unit); !bytes.Equal(got, want) {
 		t.Errorf("the ranges that fit are % x, want % x", got, want)
 	}
 	id, _ := c.created(rs[0])
-	if r := c.ask(closing(id)); r.status != statusFileClosed {
-		t.Errorf("a second CLOSE of the chain's file is answered %#x, want STATUS_FILE_CLOSED", r.status)
+	if r := c.ask(closing(id)); r.Status != statusFileClosed {
+		t.Errorf("a second CLOSE of the chain's file is answered %#x, want STATUS_FILE_CLOSED", r.Status)
 	}
 }
 
@@ -137,23 +135,21 @@ func TestARelatedCloseAfterRangesThatDoNotFit(t *testing.T) {
 // refused, and a chain that runs on with no file.
 func TestARelatedCloseIsAnsweredForItsChainsFile(t *testing.T) {
 	const statusNameNotFound = 0xC0000034 // STATUS_OBJECT_NAME_NOT_FOUND
-	mem, budgets := watched(t)
+	d, mem := withPassword(t)
 	put(t, mem, mem.Store.Root, "file", []byte("d"))
-	c := signIn(t, mem, budgets)
+	c := signIn(t, mem, d.Budgets)
 	c.connect(mem.Store.Share.Name)
 
-	c.chain(create("file", readWrite), message{cmdUnserved, nil}, closing(chained))
-	rs := recv(t, c.conn)
-	if len(rs) != 3 || rs[1].status != statusNotSupported || rs[2].status != statusOK {
+	rs := c.chain(create("file", readWrite), message{cmdUnserved, nil}, closing(chained))
+	if rs[1].Status != statusNotSupported || rs[2].Status != statusOK {
 		t.Fatalf("CREATE, a command not served and CLOSE are answered %+v, want STATUS_NOT_SUPPORTED between two successes", rs)
 	}
 	id, _ := c.created(rs[0])
-	if r := c.ask(closing(id)); r.status != statusFileClosed {
-		t.Errorf("a second CLOSE of the chain's file is answered %#x, want STATUS_FILE_CLOSED", r.status)
+	if r := c.ask(closing(id)); r.Status != statusFileClosed {
+		t.Errorf("a second CLOSE of the chain's file is answered %#x, want STATUS_FILE_CLOSED", r.Status)
 	}
 
-	c.chain(create("gone", readWrite), closing(chained))
-	if rs := recv(t, c.conn); len(rs) != 2 || rs[0].status != statusNameNotFound || rs[1].status != statusNameNotFound {
+	if rs := c.chain(create("gone", readWrite), closing(chained)); rs[0].Status != statusNameNotFound || rs[1].Status != statusNameNotFound {
 		t.Errorf("a CREATE of a file that is not there and CLOSE are answered %+v, want STATUS_OBJECT_NAME_NOT_FOUND twice", rs)
 	}
 }
@@ -165,23 +161,23 @@ func TestAnOverlapAcrossTrees(t *testing.T) {
 	const before = "0123456789abcdef"
 	for _, m := range movers {
 		t.Run(m.name, func(t *testing.T) {
-			mem, budgets := watched(t)
+			d, mem := withPassword(t)
 			put(t, mem, mem.Store.Root, "file", []byte(before))
-			c := signIn(t, mem, budgets)
+			c := signIn(t, mem, d.Budgets)
 			first := c.connect(mem.Store.Share.Name)
 			src := m.source(c, c.open("file", readWrite))
-			if second := c.connect(mem.Store.Share.Name); second.ID == first.ID {
-				t.Fatalf("both trees are %d", first.ID)
+			if second := c.connect(mem.Store.Share.Name); second == first {
+				t.Fatalf("both trees are %d", first)
 			}
 			dst := c.open("file", readWrite)
-			if r := c.ask(m.move(src, dst, 0, 4, 8)); r.status != statusInvalidParameter || len(output(r)) != 0 {
-				t.Errorf("onto an overlapping range: answered %#x with % x, want STATUS_INVALID_PARAMETER alone", r.status, r.body)
+			if r := c.ask(m.move(src, dst, 0, 4, 8)); r.Status != statusInvalidParameter || len(output(r)) != 0 {
+				t.Errorf("onto an overlapping range: answered %#x with % x, want STATUS_INVALID_PARAMETER alone", r.Status, r.Body)
 			}
 			if got := c.read(dst, 16); string(got) != before {
 				t.Errorf("onto an overlapping range: the file holds %q, want %q", got, before)
 			}
-			if r := c.ask(m.move(src, dst, 0, 8, 8)); r.status != statusOK {
-				t.Errorf("onto a range that touches: answered %#x, want success", r.status)
+			if r := c.ask(m.move(src, dst, 0, 8, 8)); r.Status != statusOK {
+				t.Errorf("onto a range that touches: answered %#x, want success", r.Status)
 			}
 			if got, want := string(c.read(dst, 16)), "0123456701234567"; got != want {
 				t.Errorf("onto a range that touches: the file holds %q, want %q", got, want)
@@ -194,10 +190,10 @@ func TestAnOverlapAcrossTrees(t *testing.T) {
 // and dst, which holds "before..", open as dst.
 func moving(t *testing.T, m mover) (c *signedIn, source []byte, dst fileID) {
 	t.Helper()
-	mem, budgets := watched(t)
+	d, mem := withPassword(t)
 	put(t, mem, mem.Store.Root, "src", []byte("content."))
 	put(t, mem, mem.Store.Root, "dst", []byte("before.."))
-	c = signIn(t, mem, budgets)
+	c = signIn(t, mem, d.Budgets)
 	c.connect(mem.Store.Share.Name)
 	return c, m.source(c, c.open("src", readWrite)), c.open("dst", readWrite)
 }
@@ -210,8 +206,8 @@ func TestAnIncompleteSourceIsRefusedAtOnce(t *testing.T) {
 		t.Run(m.name, func(t *testing.T) {
 			c, src, dst := moving(t, m)
 			c.Faults.Fail(m.op, vfs.ErrIncomplete)
-			if r := c.ask(m.move(src, dst, 0, 0, 8)); r.status != statusIODeviceError || r.flags&flagAsyncCommand != 0 {
-				t.Errorf("answered %#x with flags %#x, want STATUS_IO_DEVICE_ERROR in the sync form, with no interim", r.status, r.flags)
+			if r := c.ask(m.move(src, dst, 0, 0, 8)); r.Status != statusIODeviceError || r.Flags&flagAsyncCommand != 0 {
+				t.Errorf("answered %#x with flags %#x, want STATUS_IO_DEVICE_ERROR in the sync form, with no interim", r.Status, r.Flags)
 			}
 			if got := c.read(dst, 8); string(got) != "before.." {
 				t.Errorf("the destination holds %q, want it unchanged", got)
@@ -230,20 +226,18 @@ func TestACopyThatLastsKeepsItsReply(t *testing.T) {
 			hold := c.Faults.Hold(m.op)
 			t.Cleanup(hold.Release)
 			interim := c.ask(m.move(src, dst, 0, 0, 8))
-			if interim.status != statusPending || interim.flags&flagAsyncCommand == 0 {
-				t.Fatalf("answered %#x with flags %#x, want STATUS_PENDING in the async form", interim.status, interim.flags)
+			if interim.Status != statusPending || interim.Flags&flagAsyncCommand == 0 {
+				t.Fatalf("answered %#x with flags %#x, want STATUS_PENDING in the async form", interim.Status, interim.Flags)
 			}
-			const cancelLen = headerLen + 4 + 4 // its body, and the padding before the next member
-			cancel := request(cmdCancel, flagAsyncCommand, cancelLen, 0, 4, 0, 0, 0, 0, 0, 0, 0)
-			binary.LittleEndian.PutUint64(cancel[asyncIDAt:], interim.async)
-			c.last++
-			send(t, c.conn, append(cancel, request(cmdEcho, 0, 0, c.last, 4, 0, 0, 0)...))
-			if rs := recv(t, c.conn); len(rs) != 1 || rs[0].id != c.last || rs[0].status != statusOK { // so the CANCEL before it has run
+			cancel := smbclient.Request{Command: cmdCancel, Flags: flagAsyncCommand, Async: interim.Async, Session: c.ID, Body: empty}
+			echo := c.Request(cmdEcho, empty...)
+			send(t, c.Client, c.Encode(cancel, echo))
+			if rs := recv(t, c.Client); len(rs) != 1 || rs[0].ID != echo.ID || rs[0].Status != statusOK { // so the CANCEL before it has run
 				t.Fatalf("a CANCEL and an ECHO are answered %+v, want the ECHO's success alone", rs)
 			}
 			hold.Release()
-			rs := recv(t, c.conn)
-			if len(rs) != 1 || rs[0].id != interim.id || rs[0].async != interim.async || rs[0].flags&flagAsyncCommand == 0 || rs[0].status != statusOK || !bytes.Equal(output(rs[0]), m.done) {
+			rs := recv(t, c.Client)
+			if len(rs) != 1 || rs[0].ID != interim.ID || rs[0].Async != interim.Async || rs[0].Flags&flagAsyncCommand == 0 || rs[0].Status != statusOK || !bytes.Equal(output(rs[0]), m.done) {
 				t.Errorf("once made, answered %+v, want success with % x under the interim's IDs", rs, m.done)
 			}
 			if got := c.read(dst, 8); string(got) != "content." {
@@ -287,14 +281,14 @@ func (c *signedIn) identify(name string) identity {
 		binary.LittleEndian.PutUint32(b[roomAt:], uint32(n))
 		copy(b[fileIDAt:], id[:])
 		r := c.ask(message{cmdQueryInfo, b})
-		if r.status != statusOK || len(r.body) < infoAt+n {
-			c.t.Fatalf("information class %d is answered %#x with % x", class, r.status, r.body)
+		if r.Status != statusOK || len(r.Body) < infoAt+n {
+			c.t.Fatalf("information class %d is answered %#x with % x", class, r.Status, r.Body)
 		}
-		return string(r.body[infoAt:][:n])
+		return string(r.Body[infoAt:][:n])
 	}
 	r := c.ask(control(getObjectID, id, objectIDLen, nil))
-	if r.status != statusOK || len(output(r)) != objectIDLen {
-		c.t.Fatalf("FSCTL_GET_OBJECT_ID is answered %#x with % x", r.status, r.body)
+	if r.Status != statusOK || len(output(r)) != objectIDLen {
+		c.t.Fatalf("FSCTL_GET_OBJECT_ID is answered %#x with % x", r.Status, r.Body)
 	}
 	return identity{string(disk), info(idInfo, idInfoLen), info(internalInfo, numberLen), string(output(r))}
 }
@@ -304,7 +298,7 @@ func (c *signedIn) identify(name string) identity {
 // same store. A file on another share differs in its ID's high half (RFC 22
 // §9.1). Catches a digest each server makes anew.
 func TestAFilesIDsAgreeAndLast(t *testing.T) {
-	mem, budgets := watched(t)
+	d, mem := withPassword(t)
 	h := put(t, mem, mem.Store.Root, "file", nil)
 	file, err := mem.GetAttr(t.Context(), mem.Admin(), h)
 	if err != nil {
@@ -313,7 +307,7 @@ func TestAFilesIDsAgreeAndLast(t *testing.T) {
 	_, root := mem.AddShare(t, "second", "/second")
 	put(t, mem, root, "file", nil)
 
-	c := signIn(t, mem, budgets)
+	c := signIn(t, mem, d.Budgets)
 	c.connect(mem.Store.Share.Name)
 	got := c.identify("file")
 	volume, id, none := got.id[:8], got.id[8:], string(make([]byte, 16))
@@ -338,7 +332,7 @@ func TestAFilesIDsAgreeAndLast(t *testing.T) {
 		t.Fatal(err)
 	}
 	mem = mem.Restart(t)
-	c = signIn(t, mem, budgets)
+	c = signIn(t, mem, d.Budgets)
 	c.connect(mem.Store.Share.Name)
 	if again := c.identify("file"); again != got {
 		t.Errorf("after a restart the file is %x, want %x", again, got)

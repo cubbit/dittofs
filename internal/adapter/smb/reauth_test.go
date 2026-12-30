@@ -4,10 +4,10 @@ import (
 	"bytes"
 	"net/netip"
 	"reflect"
-	"slices"
 	"testing"
 	"time"
 
+	"github.com/cubbit/dittofs/internal/adapter/adaptertest/smbclient"
 	"github.com/cubbit/dittofs/internal/adapter/gss/gsstest"
 	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
 	"github.com/cubbit/dittofs/pkg/vfs"
@@ -20,43 +20,21 @@ const statusSessionExpired = 0xC000035C
 // test's one user proves, such as an end.
 func (c *client) proves(t *testing.T, sessions *protocol.Registry, edit func(*vfs.Evidence)) {
 	t.Helper()
-	was, _ := sessions.Find(c.session)
+	was, _ := sessions.Find(c.ID)
 	if was == nil {
-		t.Fatalf("session %d is not set up", c.session)
+		t.Fatalf("session %d is not set up", c.ID)
 	}
 	now, proof := *was, *was.Proof
 	edit(&proof.Evidence)
 	now.Proof = &proof
 	if err := sessions.Renew(&now); err != nil {
-		t.Fatalf("session %d: %v", c.session, err)
+		t.Fatalf("session %d: %v", c.ID, err)
 	}
 }
 
 // until is an edit of proves: a proof that ends at end.
 func until(end time.Time) func(*vfs.Evidence) {
 	return func(e *vfs.Evidence) { e.Expires = end }
-}
-
-// before sends tok, a leg of a sign-in anew, with an ECHO chained behind it, and
-// returns the reply to each.
-func (c *client) before(t *testing.T, tok []byte) (leg, echo reply) {
-	t.Helper()
-	body := setup(0, tok)
-	body = append(body, make([]byte, -len(body)&7)...)
-	msg := c.asks(cmdSessionSetup, 0, uint32(64+len(body)), body...) //nolint:gosec // a test's message, of a few hundred bytes
-	then := c.asks(cmdEcho, flagRelated, 0, 4, 0, 0, 0)
-	copy(then[40:48], bytes.Repeat([]byte{0xff}, 8)) // a related one's names no session of its own
-	c.by.Sign(msg)
-	c.by.Sign(then)
-	send(t, c, slices.Concat(msg, then))
-	var rs []reply
-	for len(rs) < 2 {
-		rs = append(rs, recv(t, c)...)
-	}
-	if len(rs) != 2 || rs[0].id != c.id-2 || rs[1].id != c.id-1 {
-		t.Fatalf("a chain of two was answered %+v, want a reply to each in turn", rs)
-	}
-	return rs[0], rs[1]
 }
 
 // A user signs in anew on its session, inside SPNEGO or bare. The reply is signed
@@ -79,22 +57,22 @@ func TestAUserSignsInAnew(t *testing.T) {
 				t.Errorf("the setup's first call was %+v, want a SignIn that names nothing proven before", first)
 			}
 			c.proves(t, sessions, until(time.Now().Add(time.Hour)))
-			if r := c.echoes(t, c.by); r.status != 0 {
+			if r := c.echoes(t, c.Signer); r.Status != 0 {
 				t.Fatalf("a request before it was answered %+v, want a success", r)
 			}
 			want := <-calls
 			had := want.Identity.Evidence
 			svc.Reset()
-			session := c.session
+			session := c.ID
 			r := c.signsIn(t, init())
-			if r.status != 0 || sessionFlags(r) != 0 || r.session != session || !signed(c.by, r) {
+			if r.Status != 0 || sessionFlags(r) != 0 || r.Session != session || !c.Signed(r) {
 				t.Fatalf("the sign-in anew was answered %+v, want a signed success with no flag on session %d", r, session)
 			}
 			got := svc.Calls()
 			if len(got) != 1 || got[0].Op != vfs.OpSignIn || got[0].SignIn.Context == nil || !reflect.DeepEqual(*got[0].SignIn.Context, had) {
 				t.Errorf("the service was called %+v, want one SignIn that names what the session had proven, %+v", got, had)
 			}
-			if r := c.echoes(t, c.by); r.status != 0 || !signed(c.by, r) {
+			if r := c.echoes(t, c.Signer); r.Status != 0 || !c.Signed(r) {
 				t.Fatalf("a request after it was answered %+v, want a signed success", r)
 			}
 			want.Identity.Evidence.Expires = time.Time{}
@@ -127,14 +105,14 @@ func TestASessionWithNoKeySignsInAnew(t *testing.T) {
 			c := on311(t, a)
 			for range 2 {
 				svc.Reset()
-				if r := c.signsIn(t, tc.init()); r.status != 0 || sessionFlags(r) != tc.flags || r.flags&flagSigned != 0 {
+				if r := c.signsIn(t, tc.init()); r.Status != 0 || sessionFlags(r) != tc.flags || r.Flags&flagSigned != 0 {
 					t.Fatalf("the sign-in was answered %+v, want an unsigned success flagged %#x", r, tc.flags)
 				}
 			}
 			if got := svc.Calls(); len(got) != 1 || got[0].Op != vfs.OpKeyless || *got[0].Keyless != tc.report {
 				t.Errorf("the second sign-in called the service %+v, want one report %+v", got, tc.report)
 			}
-			if r := c.echoes(t, nil); r.status != 0 {
+			if r := c.echoes(t, nil); r.Status != 0 {
 				t.Errorf("a request after it was answered %+v, want a success", r)
 			}
 		})
@@ -177,7 +155,7 @@ func TestAFailedSignInAnewEndsTheSession(t *testing.T) {
 			a, _, sessions := callingOn(t, d)
 			c := on311(t, a)
 			empty := d.Budgets.Connection.Reserved()
-			if r := c.signsIn(t, tc.was()); r.status != 0 {
+			if r := c.signsIn(t, tc.was()); r.Status != 0 {
 				t.Fatalf("the sign-in was answered %+v, want a success", r)
 			}
 			if tc.edit != nil {
@@ -186,14 +164,14 @@ func TestAFailedSignInAnewEndsTheSession(t *testing.T) {
 			if tc.fault != nil {
 				faults.Fail(vfs.OpSignIn, tc.fault)
 			}
-			session, _ := sessions.Find(c.session)
+			session, _ := sessions.Find(c.ID)
 			svc.Reset()
 			r := c.signsIn(t, tc.init())
-			if r.status != tc.status || !bytes.Equal(r.body, errorBody) {
+			if r.Status != tc.status || !bytes.Equal(r.Body, errorBody) {
 				t.Errorf("the sign-in anew was answered %+v, want %#x with an ERROR's body", r, tc.status)
 			}
-			if c.by != nil && !signed(c.by, r) {
-				t.Errorf("the refusal is not signed with the session's key: % x", r.msg)
+			if c.Signer != nil && !c.Signed(r) {
+				t.Errorf("the refusal is not signed with the session's key: % x", r.Raw)
 			}
 			var ended []vfstest.Mutation
 			want := vfs.KeylessSetup{Outcome: vfs.KeylessInvalid, Client: netip.MustParseAddr("127.0.0.1")}
@@ -219,10 +197,10 @@ func TestAFailedSignInAnewEndsTheSession(t *testing.T) {
 				if len(ended) != 0 {
 					t.Errorf("the service was told of the ends %+v, want none for a session it has no client for", ended)
 				}
-			} else if len(ended) != 1 || ended[0].Session.ID != c.session || !ended[0].End.Logoff || !ended[0].End.Last {
-				t.Errorf("by the answer the service was told of the ends %+v, want session %d's as a LOGOFF, its client's last", ended, c.session)
+			} else if len(ended) != 1 || ended[0].Session.ID != c.ID || !ended[0].End.Logoff || !ended[0].End.Last {
+				t.Errorf("by the answer the service was told of the ends %+v, want session %d's as a LOGOFF, its client's last", ended, c.ID)
 			}
-			if r := c.echoes(t, c.by); r.status != statusSessionDeleted {
+			if r := c.echoes(t, c.Signer); r.Status != statusSessionDeleted {
 				t.Errorf("a request after it was answered %+v, want STATUS_USER_SESSION_DELETED", r)
 			}
 			if _, ok := recordOf(t, svc, machineOf(t)); ok {
@@ -243,31 +221,31 @@ func TestASignInAnewThatNeverBegan(t *testing.T) {
 	d, svc := withPassword(t)
 	_, a := serve(t, d)
 	c := adminOn(t, a)
-	by := c.by
+	by := c.Signer
 	svc.Reset()
-	c.by = nil
-	if r := c.signsIn(t, wrapped(bare())); r.status != statusAccessDenied {
+	c.Signer = nil
+	if r := c.signsIn(t, wrapped(bare())); r.Status != statusAccessDenied {
 		t.Errorf("an unsigned leg was answered %+v, want STATUS_ACCESS_DENIED", r)
 	}
-	c.by = by
-	if r := c.echoes(t, by); r.status != 0 {
+	c.Signer = by
+	if r := c.echoes(t, by); r.Status != 0 {
 		t.Errorf("a request after an unsigned leg was answered %+v, want a success", r)
 	}
 	rest, err := d.Budgets.Connection.Reserve(connectionRoom - d.Budgets.Connection.Reserved())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r := c.signsIn(t, wrapped(bare())); r.status != statusInsufficientResources || !signed(by, r) {
+	if r := c.signsIn(t, wrapped(bare())); r.Status != statusInsufficientResources || !c.Signed(r) {
 		t.Errorf("a leg with no room for it was answered %+v, want STATUS_INSUFFICIENT_RESOURCES, signed", r)
 	}
 	rest.Release()
-	if r := c.echoes(t, by); r.status != 0 {
+	if r := c.echoes(t, by); r.Status != 0 {
 		t.Errorf("a request after a leg with no room was answered %+v, want a success", r)
 	}
 	if ops := svc.Ops(); len(ops) != 0 {
 		t.Errorf("the service was called %v, want nothing", ops)
 	}
-	if r := c.signsIn(t, wrapped(bare())); r.status != 0 {
+	if r := c.signsIn(t, wrapped(bare())); r.Status != 0 {
 		t.Errorf("a sign-in anew after them was answered %+v, want a success", r)
 	}
 }
@@ -293,38 +271,29 @@ func TestAnExpiredSession(t *testing.T) {
 			c, leaving := adminOn(t, a), adminOn(t, a)
 			c.proves(t, sessions, until(tc.end))
 			leaving.proves(t, sessions, until(tc.end))
-			if r := c.echoes(t, c.by); r.status != tc.meanwhile || !signed(c.by, r) {
+			if r := c.echoes(t, c.Signer); r.Status != tc.meanwhile || !c.Signed(r) {
 				t.Errorf("a request was answered %+v, want %#x, signed", r, tc.meanwhile)
 			}
-			if r := leaving.sends(t, cmdLogoff, leaving.by); r.status != 0 {
+			if r := leaving.sends(t, cmdLogoff, leaving.Signer); r.Status != 0 {
 				t.Errorf("a LOGOFF was answered %+v, want a success", r)
 			}
 
 			init := bare()
-			tok, _, err := init.Step(t.Context(), nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			leg, echo := c.before(t, tok)
-			if leg.status != statusMoreProcessing || !signed(c.by, leg) || echo.status != tc.meanwhile {
-				t.Fatalf("a first leg was answered %+v and the ECHO behind it %+v, want STATUS_MORE_PROCESSING_REQUIRED, signed, and %#x", leg, echo, tc.meanwhile)
+			if rs := c.step(t, init, c.related(cmdEcho)); rs[0].Status != statusMoreProcessing || !c.Signed(rs[0]) || rs[1].Status != tc.meanwhile {
+				t.Fatalf("a first leg and an ECHO behind it were answered %+v, want STATUS_MORE_PROCESSING_REQUIRED, signed, and %#x", rs, tc.meanwhile)
 			}
 			for len(calls) > 0 {
 				if got := <-calls; !got.Identity.Evidence.Expires.Equal(tc.end) {
 					t.Errorf("a request before the last leg ran as %+v, want what the session had proven", got.Identity)
 				}
 			}
-			if tok, _, err = init.Step(t.Context(), token(t, leg)); err != nil {
-				t.Fatal(err)
-			}
-			leg, echo = c.before(t, tok)
-			if leg.status != 0 || !signed(c.by, leg) || echo.status != 0 {
-				t.Fatalf("the last leg was answered %+v and the ECHO behind it %+v, want two successes, signed", leg, echo)
+			if rs := c.step(t, init, c.related(cmdEcho)); rs[0].Status != 0 || !c.Signed(rs[0]) || rs[1].Status != 0 {
+				t.Fatalf("the last leg and an ECHO behind it were answered %+v, want two successes, signed", rs)
 			}
 			if got := <-calls; !got.Identity.Evidence.Expires.IsZero() {
 				t.Errorf("the request behind the last leg ran as %+v, want what that leg proved", got.Identity)
 			}
-			if r := c.echoes(t, c.by); r.status != 0 {
+			if r := c.echoes(t, c.Signer); r.Status != 0 {
 				t.Errorf("a request after it was answered %+v, want a success", r)
 			}
 		})
@@ -347,28 +316,27 @@ func TestRequestsBesideASignInAnew(t *testing.T) {
 			t.Fatal(err)
 		}
 		var msgs [][]byte
-		add := func(msg []byte) uint64 {
-			c.by.Sign(msg)
-			msgs = append(msgs, msg)
-			return c.id - 1
+		echoes := func() {
+			for range beside {
+				msgs = append(msgs, c.Encode(c.Request(cmdEcho, empty...)))
+			}
 		}
-		for range beside {
-			add(c.asks(cmdEcho, 0, 0, 4, 0, 0, 0))
-		}
-		leg := add(c.asks(cmdSessionSetup, 0, 0, setup(0, tok)...))
-		for range beside {
-			add(c.asks(cmdEcho, 0, 0, 4, 0, 0, 0))
-		}
-		send(t, c, msgs...)
+		echoes()
+		leg := c.Setup(tok)
+		msgs = append(msgs, c.Encode(leg))
+		echoes()
+		send(t, c.Client, msgs...)
 		var out []byte
 		for n := 0; n < len(msgs); {
-			for _, r := range recv(t, c) {
+			for _, r := range recv(t, c.Client) {
 				n++
 				switch {
-				case r.id == leg && r.status == statusMoreProcessing:
-					out = token(t, r)
-				case r.status != 0:
-					t.Errorf("message %d was answered %+v, want a success", r.id, r)
+				case r.ID == leg.ID && (r.Status == 0 || r.Status == statusMoreProcessing):
+					if out, err = smbclient.TokenOf(r); err != nil {
+						t.Fatal(err)
+					}
+				case r.Status != 0:
+					t.Errorf("message %d was answered %+v, want a success", r.ID, r)
 				}
 			}
 		}
@@ -380,7 +348,7 @@ func TestRequestsBesideASignInAnew(t *testing.T) {
 		}
 		tok, _, err = init.Step(t.Context(), out)
 	}
-	if r := c.echoes(t, c.by); r.status != 0 {
+	if r := c.echoes(t, c.Signer); r.Status != 0 {
 		t.Fatalf("a request after it was answered %+v, want a success", r)
 	}
 	if e := (<-calls).Identity.Evidence; !e.Expires.IsZero() {
@@ -395,16 +363,16 @@ func TestASignInAnewNamesAPreviousSession(t *testing.T) {
 	d, _ := withPassword(t)
 	_, a := serve(t, d)
 	c, other := adminOn(t, a), adminOn(t, a)
-	for _, previous := range []uint64{c.session, other.session} {
-		c.previous = previous
-		if r := c.signsIn(t, wrapped(bare())); r.status != 0 {
-			t.Fatalf("a sign-in anew on session %d after %d was answered %+v, want a success", c.session, previous, r)
+	for _, previous := range []uint64{c.ID, other.ID} {
+		c.Previous = previous
+		if r := c.signsIn(t, wrapped(bare())); r.Status != 0 {
+			t.Fatalf("a sign-in anew on session %d after %d was answered %+v, want a success", c.ID, previous, r)
 		}
-		if r := c.echoes(t, c.by); r.status != 0 {
+		if r := c.echoes(t, c.Signer); r.Status != 0 {
 			t.Errorf("a request after it was answered %+v, want a success", r)
 		}
 	}
-	if r := other.echoes(t, other.by); r.status != statusSessionDeleted {
+	if r := other.echoes(t, other.Signer); r.Status != statusSessionDeleted {
 		t.Errorf("a request on the previous session was answered %+v, want STATUS_USER_SESSION_DELETED", r)
 	}
 }

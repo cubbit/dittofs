@@ -2,18 +2,12 @@ package smb_test
 
 import (
 	"bytes"
-	"context"
 	"encoding/binary"
-	"errors"
-	"net"
-	"sync/atomic"
 	"testing"
 	"unicode/utf16"
 
-	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
+	"github.com/cubbit/dittofs/internal/adapter/adaptertest/smbclient"
 	"github.com/cubbit/dittofs/internal/adapter/core"
-	"github.com/cubbit/dittofs/internal/adapter/smb/ops"
-	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
 	"github.com/cubbit/dittofs/pkg/adapter"
 	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
@@ -27,169 +21,50 @@ const (
 	cmdRead   = 0x0008
 
 	statusOK = 0
-
-	nextCommandAt = 20 // of a header (MS-SMB2 2.2.1.2)
 )
 
-// signedIn is a client of a server of its own over a memory filesystem, as if
-// it had signed in as the share's administrator: its every request is of one
-// session, on the tree it uses.
+// signedIn is the share's administrator, signed in to a server of its own over a
+// memory filesystem, whose every request is on the tree it uses.
 type signedIn struct {
+	*client
 	t      *testing.T
 	srv    *core.Server
-	conn   net.Conn
-	last   uint64 // the message ID sent last
 	Faults *vfstest.FaultService
-
-	sessions *protocol.Registry          // the server's
-	on       chan *protocol.ConnSessions // takes those of the client's connection
-	bare     int64                       // what the connection-state budget holds beside a session's
-
-	call   vfs.Call
-	held   atomic.Pointer[protocol.Held] // the session its requests are of
-	tree   atomic.Pointer[protocol.Tree] // what the next request is on
-	putOff atomic.Pointer[gate]          // where set, what holds each interim before it is encoded
-}
-
-// gate holds what reaches it until open is closed, and says so on reached.
-type gate struct{ reached, open chan struct{} }
-
-// gatedHold is a server's own codec behind its client's gate.
-type gatedHold struct {
-	core.HoldCodec
-	client *signedIn
-}
-
-func (h gatedHold) Interim(hd core.Header, grant bool, after []core.Header, out *resources.Buf) error {
-	if g := h.client.putOff.Load(); g != nil {
-		g.reached <- struct{}{}
-		<-g.open
-	}
-	return h.HoldCodec.Interim(hd, grant, after, out)
-}
-
-// watched is a memory filesystem and the budgets of the servers over it, whose
-// leaks are checked once it has stopped.
-func watched(t *testing.T) (*memory.Service, *resources.Budgets) {
-	t.Helper()
-	b := newBudgets()
-	adaptertest.CheckLeaks(t, b)
-	return memory.New(t), b
+	tree   uint32 // what the next request is on
 }
 
 // signIn starts a server over mem and signs a client in on it.
 func signIn(t *testing.T, mem *memory.Service, b *resources.Budgets) *signedIn {
 	t.Helper()
-	c := &signedIn{t: t, Faults: vfstest.Faults(mem), call: mem.Admin(), on: make(chan *protocol.ConnSessions, 1)}
-	d := adapter.Deps{VFS: c.Faults, Budgets: b}
-	c.sessions = protocol.NewRegistry(new(atomic.Uint64), func() uint64 { return 0 }, b.Connection, func(context.Context, *protocol.Session, bool) {})
-	c.call.Caps, c.call.Session = vfs.SMBCaps, vfs.SessionRef{ID: 1}
-	info := vfs.ClientInfo{Name: []byte("pc"), Boot: [8]byte{1}}
-	if err := errors.Join(info.Protocol.UnmarshalText([]byte("smb")), info.Recovery.UnmarshalText([]byte("reconnect"))); err != nil {
-		t.Fatal(err)
-	}
-	var err error
-	if c.call.Client, _, err = mem.Connect(t.Context(), c.call, info, &vfstest.Callbacks{}); err != nil {
-		t.Fatal(err)
-	}
-	h, _ := handled(d)
-	h.Reads = protocol.NewReadPool()
-	c.srv, err = core.NewServer(d, loopback(), core.Listener{Services: []string{"smb"}, Network: "tcp", Protocol: signedInProtocol{connected{protocol.New(ops.Table(h), c.sessions)}, c}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.conn, _ = established(t, start(t, c.srv), captured(t, "samba-session-negotiate311-request"))
-	c.bare = b.Connection.Reserved()
-	c.setUp(<-c.on) // its NEGOTIATE was routed
-	return c
-}
-
-// setUp sets a session up on the client's connection, which the requests after
-// it are of.
-func (c *signedIn) setUp(on *protocol.ConnSessions) {
-	c.t.Helper()
-	s, err := on.Start()
-	if err != nil {
-		c.t.Fatal(err)
-	}
-	s.Kind = protocol.SessionAuthenticated
-	if !on.SetUp(protocol.Held{Session: s}) {
-		c.t.Fatal("a session just started is not set up")
-	}
-	c.held.Store(on.Held(s.ID))
-	c.tree.Store(nil)
-}
-
-// signedInProtocol is connected whose every request is client's.
-type signedInProtocol struct {
-	connected
-	client *signedIn
-}
-
-func (p signedInProtocol) NewConn(c *core.Conn) core.Stages {
-	s := p.connected.NewConn(c)
-	s.Router = signedInRouter{s.Router, p.client}
-	s.Hold = gatedHold{s.Hold, p.client}
-	return s
-}
-
-type signedInRouter struct {
-	core.Router
-	client *signedIn
-}
-
-func (r signedInRouter) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.Request, error) {
-	if prev != nil { // so the router judges a related member by what it resolved itself
-		s := prev.State.(*protocol.State)
-		s.Session, s.Tree, s.Files = nil, nil, nil
-	}
-	t, q, err := r.Router.Route(h, prev)
-	if q != nil {
-		s, c := q.State.(*protocol.State), r.client
-		select {
-		case c.on <- s.Conn.Sessions:
-		default:
-		}
-		if h := c.held.Load(); h != nil {
-			s.Session, s.Tree, s.Files = h.Session, c.tree.Load(), h.Files
-		}
-		q.Call.Identity, q.Call.Caps, q.Call.Client, q.Call.Session = c.call.Identity, c.call.Caps, c.call.Client, c.call.Session
-	}
-	return t, q, err
+	faults := vfstest.Faults(mem)
+	srv, a := serve(t, adapter.Deps{VFS: faults, Budgets: b})
+	return &signedIn{client: adminOn(t, a), t: t, srv: srv, Faults: faults}
 }
 
 // chain sends one record of requests, each after the first related to the one
-// before it, and returns the message ID of the first.
-func (c *signedIn) chain(ms ...message) uint64 {
+// before it, and returns the reply to each.
+func (c *signedIn) chain(ms ...message) []reply {
 	c.t.Helper()
-	first := c.last + 1
-	var rec []byte
+	return c.client.chain(c.t, c.requests(ms...)...)
+}
+
+// requests is ms as chain sends them.
+func (c *signedIn) requests(ms ...message) []smbclient.Request {
+	rs := make([]smbclient.Request, len(ms))
 	for i, m := range ms {
-		c.last++
-		flags := uint32(0)
-		if i > 0 {
-			flags = flagRelated
+		rs[i] = c.Request(m.cmd, m.body...)
+		rs[i].Tree = c.tree
+		if i > 0 { // on the session and the tree of the one before it (MS-SMB2 3.3.5.2.7.2)
+			rs[i].Flags, rs[i].Session, rs[i].Tree = flagRelated, ^uint64(0), ^uint32(0)
 		}
-		b := request(m.cmd, flags, 0, c.last, m.body...)
-		if i < len(ms)-1 {
-			b = append(b, make([]byte, -len(b)&7)...)
-			binary.LittleEndian.PutUint32(b[nextCommandAt:], uint32(len(b)))
-		}
-		rec = append(rec, b...)
 	}
-	send(c.t, c.conn, rec)
-	return first
+	return rs
 }
 
 // ask sends m alone and returns its one reply.
 func (c *signedIn) ask(m message) reply {
 	c.t.Helper()
-	id := c.chain(m)
-	rs := recv(c.t, c.conn)
-	if len(rs) != 1 || rs[0].id != id {
-		c.t.Fatalf("command %#x under message ID %d is answered %+v, want one reply", m.cmd, id, rs)
-	}
-	return rs[0]
+	return c.asks(c.t, m.cmd, c.tree, m.body)
 }
 
 // message is a request's command and body.
@@ -204,27 +79,12 @@ type fileID [16]byte
 // chained is the FileId of the member before, which a related request names.
 var chained = fileID(bytes.Repeat([]byte{0xFF}, 16))
 
-// connect connects a tree to share, which the requests after it are on.
-func (c *signedIn) connect(share string) *protocol.Tree {
+// connect connects a tree to share, which the requests after it are on, and
+// returns its ID.
+func (c *signedIn) connect(share string) uint32 {
 	c.t.Helper()
-	const ( // MS-SMB2 2.2.9
-		structureSize = 9
-		pathOffsetAt  = 4
-		pathLengthAt  = 6
-		fixed         = 8
-	)
-	path := utf16le(`\\nas\` + share)
-	b := make([]byte, fixed)
-	binary.LittleEndian.PutUint16(b, structureSize)
-	binary.LittleEndian.PutUint16(b[pathOffsetAt:], headerLen+fixed)
-	binary.LittleEndian.PutUint16(b[pathLengthAt:], uint16(len(path)))
-	r := c.ask(message{cmdTreeConnect, append(b, path...)})
-	tree, ok := c.held.Load().Session.Trees.Get(uint32(r.async >> 32)) // the sync form's TreeId
-	if r.status != statusOK || !ok {
-		c.t.Fatalf("a TREE_CONNECT to %s is answered %#x on tree %d", share, r.status, r.async>>32)
-	}
-	c.tree.Store(tree)
-	return tree
+	c.tree = c.connects(c.t, share)
+	return c.tree
 }
 
 // A create context's fields (MS-SMB2 2.2.13.2), and what QFid's answer holds
@@ -282,14 +142,14 @@ func create(name string, access uint32) message {
 func (c *signedIn) created(r reply) (id fileID, disk []byte) {
 	c.t.Helper()
 	const idAt, contextsOffsetAt, fixed = 64, 80, 88
-	if r.status != statusOK || len(r.body) < fixed {
-		c.t.Fatalf("a CREATE is answered %#x with % x", r.status, r.body)
+	if r.Status != statusOK || len(r.Body) < fixed {
+		c.t.Fatalf("a CREATE is answered %#x with % x", r.Status, r.Body)
 	}
-	at := int(binary.LittleEndian.Uint32(r.body[contextsOffsetAt:])) - headerLen
-	if at < 0 || at+contextDataAt+diskIDLen > len(r.body) || string(r.body[at+contextNameAt:][:len("QFid")]) != "QFid" {
-		c.t.Fatalf("a CREATE that asks QFid is answered % x", r.body)
+	at := int(binary.LittleEndian.Uint32(r.Body[contextsOffsetAt:])) - headerLen
+	if at < 0 || at+contextDataAt+diskIDLen > len(r.Body) || string(r.Body[at+contextNameAt:][:len("QFid")]) != "QFid" {
+		c.t.Fatalf("a CREATE that asks QFid is answered % x", r.Body)
 	}
-	return fileID(r.body[idAt:]), r.body[at+contextDataAt:][:diskIDLen]
+	return fileID(r.Body[idAt:]), r.Body[at+contextDataAt:][:diskIDLen]
 }
 
 // open opens name for access on the tree in use.
@@ -330,10 +190,10 @@ func (c *signedIn) read(id fileID, n uint32) []byte {
 	binary.LittleEndian.PutUint32(b[lengthAt:], n)
 	copy(b[fileIDAt:], id[:])
 	r := c.ask(message{cmdRead, b})
-	if r.status != statusOK || len(r.body) < fixed+int(n) {
-		c.t.Fatalf("a READ of %d bytes is answered %#x with % x", n, r.status, r.body)
+	if r.Status != statusOK || len(r.Body) < fixed+int(n) {
+		c.t.Fatalf("a READ of %d bytes is answered %#x with % x", n, r.Status, r.Body)
 	}
-	return r.body[fixed:][:n]
+	return r.Body[fixed:][:n]
 }
 
 // put makes a file name of data in the directory dir.
