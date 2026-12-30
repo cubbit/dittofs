@@ -45,6 +45,7 @@ const (
 	probeShared                         // a result of its group's shared probe, or of a check probe
 	transferOK                          // a try that succeeded
 	transferFailed                      // a try that failed
+	probeDropped                        // a shared failure a round neither confirms nor clears
 )
 
 // event is one input to next: a probe's result, nil for a pass, or a try's
@@ -195,6 +196,13 @@ func next(s dirState, e event, now time.Duration) (dirState, effect) {
 
 		return s, s.ownDue(s.turned + s.backoff())
 
+	case probeDropped:
+		if !s.byWindow {
+			s.run = min(s.run, 0) // the pass before it cannot pair with the pass after it
+		}
+
+		return s, effect{}
+
 	case transferOK:
 		if !s.unhealthy && e.start >= s.readmitted {
 			s.n, s.streak = 1, -1
@@ -291,11 +299,18 @@ func halfName(i int) string {
 // itself just after is missed. The line is written outside the direction's
 // lock but inside the probe group's, which a probe's caller holds, so a
 // slow log sink holds that group's probes and its Register and Unregister,
-// or, for a turn by transfers, the worker whose try ended; and two turns
-// racing on two goroutines may write their lines out of order (the
-// re-admission backoff between them keeps that from happening). Write a
-// summary line if operators miss an outage lasting hours between the two;
-// log after the group's lock if a sink is seen to stall it.
+// or, for a turn by transfers, the worker whose try ended. Each turn waits,
+// after the lock, for the line of the turn before it, so the lines come in
+// the order of the turns: a denied put just after a re-admission, which turns
+// the direction again at once, never logs before the re-admission does.
+// Only a turn waits, and not under the lock, so a slow sink holds no step
+// that turns nothing, as writing the line under the lock would: a waiting
+// turn holds only what its caller holds, the group's lock or the one worker
+// whose try ended, while the store's other tries end and free theirs. Turns
+// of one direction that close are rare, the backoff lying between a turn and
+// the next re-admission, which a denial just after it can turn again at once.
+// Write a summary line if operators miss an outage lasting hours between the
+// two; log after the group's lock if a sink is seen to stall it.
 func (st *store) step(i int, e event, now time.Duration) (before, after dirState) {
 	sh := &st.halves[i]
 	sh.hmu.Lock()
@@ -324,7 +339,17 @@ func (st *store) step(i int, e event, now time.Duration) (before, after dirState
 			before: time.Duration(sh.unhealthyFor.Load()),
 		})
 	}
+	var prev <-chan struct{}
+	if ef.turnedUnhealthy || ef.turnedHealthy {
+		// Swapped before the unlock, which is what orders the lines.
+		done := make(chan struct{})
+		prev, sh.line = sh.line, done
+		defer close(done)
+	}
 	sh.hmu.Unlock()
+	if prev != nil {
+		<-prev
+	}
 
 	switch {
 	case ef.turnedUnhealthy:

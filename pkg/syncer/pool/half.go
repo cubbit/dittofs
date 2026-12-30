@@ -243,7 +243,8 @@ type storeHalf struct {
 	health           atomic.Pointer[unhealthy]
 	probeDur         histogram
 	refusedUnhealthy atomic.Uint64
-	refusedAtTurn    uint64 // refusedUnhealthy at the last turn, under hmu
+	refusedAtTurn    uint64        // refusedUnhealthy at the last turn, under hmu
+	line             chan struct{} // the last turn's, closed once its line is written; under hmu
 	transitions      atomic.Uint64
 	unhealthyFor     atomic.Int64 // nanoseconds unhealthy in ended outages
 	shownUnhealthy   atomic.Int64 // the most Stats has shown of the time unhealthy, so it never steps back

@@ -277,7 +277,11 @@ the counters T5.5 keeps as E3's D11 does.
   would only hold members a shared turn left unhealthy is checked the same way, so a key is never held unhealthy by its oldest store's prefix
   once the rest of it answers; while a key-wide outage lasts that costs one check probe per
   interval in each direction. A check answered `ErrThrottled` is inconclusive (R11) and drops the
-  round, as does a check whose store leaves, or whose loop stops; the next probe is then sent at
+  round, as does a check whose store leaves, or whose loop stops; a dropped round still ends
+  the run of passes of every member but one tripped by its own window (`probeDropped`), so a pass before it
+  and one after it never re-admit a store (RFC 3 S15). The one exception is a round whose called
+  store leaves, from its probe through its check: it may return without a drop, so another
+  member's passes either side of it can still pair. After a dropped round the next probe is sent at
   once, or an interval later after a throttled check. The first throttled check, after a pass
   too, moves, once, to the next sound member; a second throttled check hands the shared role to
   the next sound member after the throttled one, and a throttled shared probe hands it past the called store, so a
@@ -290,8 +294,8 @@ the counters T5.5 keeps as E3's D11 does.
   calls a sound member while one is left, so a store singled out never hands its own failures to
   a joiner. Only the members in as a round's shared probe returned take its results (D8). The
   check, and the shared role it hands on, go only to a member not own-evidence, whose namespace
-  is not known to fail; with none, the failed pair stands. While own probes are paused, D3's
-  rotating check may call an own-evidence member instead: its failure, being about its own
+  is not known to fail; with none, the failed pair stands. While the called store is unhealthy,
+  D3's rotating check may call an own-evidence member instead: its failure, being about its own
   prefix, is inconclusive and drops the round while a sound member is left, and with none is
   unconfirmed and lifts the pause; its two passes lift the pause too, and hand it the shared
   role, which moves on at once to a sound member while one is left if the checked store's
@@ -314,18 +318,20 @@ the counters T5.5 keeps as E3's D11 does.
      failure window with no pass, unconfirmed failure or confirmed one between them: a throttled
      answer says nothing of the key, and members may throttle for as long as they like, so
      keeping the pause through them would latch, while one throttled answer amid a confirmed
-     outage, as a service shedding load gives, keeps it. While they pause, a healthy called store's check goes to the first sound member
-     after it, whose failure counts, and leaves the rotation's place, so the rotation drops no
+     outage, as a service shedding load gives, keeps it. A healthy called store's check, paused or not, goes to the first sound member
+     after it, whose failure counts, and leaves the rotation's place, which it sets only when there is none, so the rotation drops no
      round a healthy store's refusal waits on; only a check store whose window trips while its
      check is in flight drops one, as its failure is then its own prefix's. An unhealthy called
-     store's check calls the first healthy member after it, whose state the failure decides, unless
-     the last round chose it and its check was throttled or passed once; else the member after the
-     rotation's place, window-tripped or not, so two stores refused on their own prefixes cannot
+     store's check, paused or not, calls the first healthy member after it, whose state the failure
+     decides, and the member after the rotation's place, window-tripped or not, in turn; the turns
+     are the group's, not one called store's, so whatever the healthy member answers, stores that
+     answer pass, fail and throttled in step included, the rotation gets every other such round.
+     So two stores refused on their own prefixes cannot
      hold the pause while a third is sound (the user's choice of 2026-12-21). A failed check of a
-     window-tripped store is about its own prefix, so it drops the round and the pause stands while
+     window-tripped store is about its own prefix, so it drops the round, a pause standing while
      a sound store is left to check, and with none it lifts the pause; a passing pair lifts the
      pause, and that store's own probes then re-admit it. With *N* members, a check reaches a given
-     store within about *N*−1 paused rounds once no member is healthy, more while stores join or
+     store within about *N*−1 rounds of an unhealthy called store once no member is healthy, twice that while one is, more while stores join or
      leave; a healthy member's checks do not move the rotation's place.
 
   What queues and what it costs:
@@ -342,9 +348,15 @@ the counters T5.5 keeps as E3's D11 does.
   - The shared probe waits at most for one own probe in flight, so detecting an outage on the
     key is late by at most one own probe (D4).
 
-  The pause cannot latch, except in the shape RFC 3 §2.8 names (the `ponytail:` at `checkOf`): a shared failure counts only when two members failed (D2), and the
+  The pause can last in two shapes only: for as long as stores keep turning healthy and failing
+  again in step, each confirming the other's failure, since a healthy called store's check goes
+  to the next sound store, not the rotation; and for as long as stores keep leaving and
+  registering again during the probes that call them, so those probes deliver no pass and no
+  store is re-admitted. Otherwise it cannot latch: a shared failure counts only when two members failed (D2), and the
   shared probe keeps running, so once the service answers it passes and own probes resume; the
-  rotating check reaches a store that recovered; and throttled hand-ons that span the failure
+  rotating check, which runs whether or not own probes are paused, reaches a store that
+  recovered, even while a called store whose probes pass between failures lifts the pause and a
+  failing store would confirm its next failure; and throttled hand-ons that span the failure
   window with no pass or confirmed failure between them lift it too. The
   check's store, turned by that shared evidence, stays sound until a shared pass re-admits it.
   A failure no check confirms, while no member is sound to check it, does not pause them: on a
@@ -362,8 +374,8 @@ the counters T5.5 keeps as E3's D11 does.
   also names the pause's gap: while paused, a store its window tripped, other than the one the
   shared probe calls, ignores the shared result and gets no own probe until a pass of the shared
   probe or of a check pair lifts the pause, or throttled hand-ons span the failure window, the
-  checks rotating onto it meanwhile, so the gap lasts as long as the confirmed outage, except in the shape RFC 3 §2.8 names (an exception to R10 and R14, bounded
-  by the outage, accepted by the user on 2026-12-21). Prior art: none found for sharing a probe across tenants.
+  checks rotating onto it meanwhile, so the gap lasts as long as the confirmed outage (an
+  exception to R10 and R14, bounded by the outage, accepted by the user on 2026-12-21). Prior art: none found for sharing a probe across tenants.
 - **D4, a probe's bound is the first-byte bound, 10 s.** RFC 3 §2.8 bounds a probe "like any
   call" and gives it no value of its own, and a probe is one request whose answer is its first
   byte. Both read one row of `fixed.go`, which T5.2 adds if E4 has not, so the two cannot drift.
@@ -384,7 +396,16 @@ the counters T5.5 keeps as E3's D11 does.
   as it holds the call. How R32 reads:
   after the interval, up to seven probes run in turn before a shared key is refused: at most one
   own probe in flight (D3), two shared probes, and up to four check probes of D2 when the first
-  failure is held. Probes that fail at once take up to seven round trips. Probes that hang take a
+  failure is held. Probes that fail at once take up to seven round trips. While the called store
+  is unhealthy, a round whose rotating check (D3) lands on a store refused on its own prefix is
+  dropped and the next starts an interval later, its check the healthy pick's. That happens twice
+  at most, the second time when the healthy store's first check passed slowly and its second hung,
+  one failure short of its turn. Each time adds an interval, what an own probe in flight at its end
+  still takes, and the dropped round's probes: round trips when they fail at once, up to
+  three bounds when they hang (its shared probe, then a check that passes slowly and a second
+  check that hangs; more when the backend ignores `ctx`) (D3's `ponytail:` at `checkOf`). That
+  holds while a healthy member is left; with none, every round is the rotation's and each refused
+  store can drop one, but then no healthy store waits on the confirmation. Probes that hang take a
   bound each, and a check that passes slowly, just inside its bound, takes one too and is followed
   by a second, so one interval plus at most seven bounds
   (the user's decision of 2026-12-22 added the second shared probe). A zero key
@@ -410,8 +431,9 @@ the counters T5.5 keeps as E3's D11 does.
   failure that counts, on a try started since the last re-admission, asks its group for a shared
   probe at once. The request is a send on a
   channel of one, and the loop honours it only if no request was honoured within the last probe
-  interval. A store failing every transfer therefore brings the shared probe forward at most
-  once per interval, not once per failure; the rounds it starts run as D5 bounds them, so the
+  interval; a request within it waits unread in the channel until the interval ends, so it
+  neither wakes the loop nor is lost. A store failing every transfer therefore brings the shared
+  probe forward at most once per interval, not once per failure; the rounds it starts run as D5 bounds them, so the
   loop starts at most twice D5's three rounds per interval. A round brought forward yields to an
   own probe already due, one per request, so shared rounds an interval long, with a request
   pending at the end of each, do not starve own probes; the round then starts at most one bound
@@ -492,7 +514,7 @@ internal/node/content/
       streak              time.Duration // first counting failure since the last success; -1 none
       lastProbe, lastXfer error         // for the log line
   }
-  type eventKind uint8 // probeOwn, probeShared, transferOK, transferFailed; a probe whose error wraps ErrThrottled is throttled, of either kind
+  type eventKind uint8 // probeOwn, probeShared, transferOK, transferFailed, probeDropped; a probe whose error wraps ErrThrottled is throttled, of either kind
   type event struct {
       kind   eventKind
       err    error // a probe's error, or E4's outcome.cause for a try
@@ -672,7 +694,7 @@ internal/node/content/
     `outcome` into `next` (D1). A counting failure also asks the group for a probe (D6).
   - `probe.go`: own re-admission probes, ordered behind the shared probe and paused while a failed
     shared pair's check fails too, until the next shared or check pass, a shared failure no
-    check confirms, or throttled hand-ons that span the failure window, the checks rotating across the members while paused (D3), with D3's
+    check confirms, or throttled hand-ons that span the failure window, the checks rotating across the members while the called store is unhealthy (D3), with D3's
     `ponytail:` and `decision:` at the slot.
     An own probe goes only to an unhealthy store, whose failures count whoever's call failed
     last, so its result steps the store as own evidence and leaves the group's record of whose

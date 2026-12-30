@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -1685,11 +1686,18 @@ func outage(t *testing.T, r *probeRig) (a, b, c member, end func()) {
 
 // refuseAfterAPass refuses every put probe of m's store for access but the
 // first: that pass lifts the pause of own probes an outage confirmed by a
-// check sets, so the rounds after it check the next sound store, not a
-// rotation's.
+// check sets, so the rounds after it run as they do with own probes not
+// paused.
 func refuseAfterAPass(m member) {
 	var n atomic.Int64
 	m.w.Inject(memory.Rule{Op: "health", Dir: remote.DirPut, When: func(memory.Match) bool { return n.Add(1) > 1 }}, memory.Fail(accessErr))
+}
+
+// passFailPass answers m's put probes pass, fail, pass, then fails every
+// one, counting them in n.
+func passFailPass(m member, n *atomic.Int64) {
+	passFirstAndThird := func(memory.Match) bool { k := n.Add(1); return k != 1 && k != 3 }
+	m.w.Inject(memory.Rule{Op: "health", Dir: remote.DirPut, When: passFirstAndThird}, memory.Fail(remote.ErrTransient))
 }
 
 // A called store whose probes answer throttled after an outage hands the
@@ -1709,65 +1717,410 @@ func TestThrottledHolderHandsTheProbeOn(t *testing.T) {
 	})
 }
 
-// A check store whose probes answer throttled hands the shared probe past
-// it: after an outage, with a refused and b throttled, the check moves to c,
-// whose passes find a's refusal a's alone, so c is re-admitted and a stays
-// unhealthy rather than either being held behind b. a's first probe after
-// the outage passes, so the checks run as they do with own probes not paused
+// A throttled member the rotation does not reach holds no store behind it:
+// after an outage, with a refused and b throttled, the rotation, left on b by
+// the outage's confirming check, checks a's failure on c and b is never
+// probed. c's passes find a's refusal a's alone,
+// so c is re-admitted and a stays unhealthy. a's first probe after the
+// outage passes, so the checks run as they do with own probes not paused
 // (RFC 3 §2.8).
-func TestThrottledCheckHandsTheProbeOn(t *testing.T) {
+func TestAnUnreachedThrottledMemberHoldsNoStore(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
 		r := newProbeRig(t, 1)
 		a, b, c, end := outage(t, r)
 		failHealth(b, remote.DirPut, remote.ErrThrottled)
 		end()
+		probesOfB := len(r.log.of("b", remote.DirPut))
 		refuseAfterAPass(a)
 		healed := r.healedAt(t, c, remote.DirPut, 20*interval)
 		if a.f.Healthy(remote.DirPut) {
 			t.Errorf("a's put healthy at %v, refused for access, want unhealthy: c's passes are not a's", healed)
 		}
+		if got := len(r.log.of("b", remote.DirPut)) - probesOfB; got != 0 {
+			t.Errorf("b had %d put probes after the outage by %v, want none: the rotation checks a's failure on c", got, healed)
+		}
 		r.log.noOverlap(t)
 	})
 }
 
-// Four stores after an outage, a refused and b and c throttled: the check
-// moves from b to c once, and c's throttled answer hands the shared probe on
-// to d, so d is re-admitted rather than held unhealthy behind them. a's first
-// probe after the outage passes, so the checks run as they do with own probes
-// not paused (RFC 3 §2.8).
+// Five stores after an outage, a refused and b, c and d throttled: a's
+// failure is checked on the member the rotation reaches, whose throttled
+// answer moves the check once, to the next sound member, and a second
+// throttled answer hands the shared probe on, so e is re-admitted rather
+// than held unhealthy behind them. a's first probe after the outage passes,
+// so the checks run as they do with own probes not paused (RFC 3 §2.8).
 func TestThrottledChecksHandTheProbeOn(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
 		r := newProbeRig(t, 1)
 		a, b, c, end := outage(t, r)
 		d := r.join(t, "d", "g", sharedKey, nil)
-		dOut := failHealth(d, remote.DirPut, remote.ErrTransient)
-		r.turnedAt(t, d, remote.DirPut, 4*interval)
-		failHealth(b, remote.DirPut, remote.ErrThrottled)
-		failHealth(c, remote.DirPut, remote.ErrThrottled)
+		e := r.join(t, "e", "g", sharedKey, nil)
+		var outs []func()
+		for _, m := range []member{d, e} {
+			outs = append(outs, failHealth(m, remote.DirPut, remote.ErrTransient))
+			r.turnedAt(t, m, remote.DirPut, 6*interval)
+		}
+		throttled := []string{b.name, c.name, d.name}
+		for _, m := range []member{b, c, d} {
+			failHealth(m, remote.DirPut, remote.ErrThrottled)
+		}
 		start := r.clock.Elapsed()
 		end()
-		dOut()
+		for _, out := range outs {
+			out()
+		}
 		refuseAfterAPass(a)
-		r.healedAt(t, d, remote.DirPut, 20*interval)
-		var checked bool
-		for _, e := range r.log.of("c", remote.DirPut) {
-			if e.in < start {
+		r.healedAt(t, e, remote.DirPut, start+20*interval)
+		// a's rounds are the instants a is probed at: count the throttled
+		// checks beside each, and e's probes.
+		var movedAt time.Duration = -1 // a's first round with two throttled checks
+		var last time.Duration = -1
+		for _, x := range r.log.of(a.name, remote.DirPut) {
+			if x.in < start || x.in == last {
 				continue
 			}
-			if !checked && r.log.countAt("a", remote.DirPut, e.in) == 0 {
-				t.Errorf("c's first put probe after the outage at %v has no probe of a beside it, want b's throttled check moved to c in a's round", e.in)
+			last = x.in
+			k := 0 // the throttled stores probed in the round
+			for _, name := range throttled {
+				if r.log.countAt(name, remote.DirPut, x.in) > 0 {
+					k++
+				}
 			}
-			checked = true
-			if n := r.log.countAt("d", remote.DirPut, e.in); n != 0 {
-				t.Errorf("d had %d put probes at %v, with c's throttled check, want none: the check moves once", n, e.in)
+			if k > 2 {
+				t.Errorf("%d throttled stores put-checked at %v in a's round, want at most 2: the check moves once", k, x.in)
+			}
+			if n := r.log.countAt(e.name, remote.DirPut, x.in); k == 2 && n != 0 {
+				t.Errorf("e had %d put probes at %v beside two throttled checks, want none: the second hands the shared probe on", n, x.in)
+			}
+			if k == 2 && movedAt < 0 {
+				movedAt = x.in
 			}
 		}
-		if !checked {
-			t.Errorf("c had no put probe after the outage ended, want b's throttled check moved to it")
+		if movedAt < 0 {
+			t.Fatalf("no round of a after the outage had two throttled put checks, want the first moved to a second throttled store")
+		}
+		for _, x := range r.log.of(a.name, remote.DirPut) {
+			if x.in > movedAt && x.in <= movedAt+interval {
+				t.Errorf("a put-probed at %v, the round after its two throttled checks at %v, want the shared probe handed on past a", x.in, movedAt)
+			}
 		}
 		r.log.noOverlap(t)
+	})
+}
+
+// After a key-wide outage pauses own probes, a, the called store, answers
+// pass and fail in turn while c keeps failing, and x, tripped by its window,
+// has recovered. Each pass of a lifts the pause, and its next failure, checked
+// on c, would set it again at once if the check went to the next sound store
+// every time. The rotation runs whenever a is unhealthy, so the check reaches
+// x, whose pass lifts the pause for good, and x's own probes re-admit it
+// (RFC 3 §2.8).
+func TestAnAlternatingStoreDoesNotHoldThePause(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		r := newProbeRig(t, 1)
+		a := r.join(t, "a", "g", sharedKey, nil)
+		c := r.join(t, "c", "g", sharedKey, nil)
+		x := r.join(t, "x", "g", sharedKey, nil)
+		r.tripByWindow(t, x)
+		undoA := failHealth(a, remote.DirPut, remote.ErrTransient)
+		failHealth(c, remote.DirPut, remote.ErrTransient)
+		undoX := failHealth(x, remote.DirPut, remote.ErrTransient)
+		r.turnedAt(t, c, remote.DirPut, r.clock.Elapsed()+2*interval) // the pause
+		undoA()
+		undoX()
+		var n atomic.Int64
+		a.w.Inject(memory.Rule{Op: "health", Dir: remote.DirPut, When: func(memory.Match) bool { return n.Add(1)%2 == 0 }}, memory.Fail(remote.ErrTransient))
+		r.healedAt(t, x, remote.DirPut, r.clock.Elapsed()+time.Hour)
+		r.log.noOverlap(t)
+	})
+}
+
+// cycle answers m's put probes from now on by answers, in turn: P passes, F
+// fails, T is throttled, until the test ends. The turn is read from the
+// probe log, so it holds while m's probes do not overlap (noOverlap).
+func cycle(r *probeRig, m member, answers string) {
+	from := len(r.log.of(m.name, remote.DirPut))
+	at := func(want byte) func(memory.Match) bool {
+		return func(memory.Match) bool {
+			return answers[(len(r.log.of(m.name, remote.DirPut))-from-1)%len(answers)] == want
+		}
+	}
+	m.w.Inject(memory.Rule{Op: "health", Dir: remote.DirPut, When: at('F')}, memory.Fail(remote.ErrTransient))
+	m.w.Inject(memory.Rule{Op: "health", Dir: remote.DirPut, When: at('T')}, memory.Fail(remote.ErrThrottled))
+}
+
+// After a key-wide outage pauses own probes, a and h answer pass, fail and
+// throttled in step, a's failures checked on h and h's on a, while x, tripped
+// by its window, has recovered. Were the check of an unhealthy called store
+// to go to the first healthy member whenever the last round chose another,
+// a's throttled check would hand the probe to h, h's round would choose a,
+// and a's next failure would go to h again, so the rotation never reaches x.
+// The healthy pick and the rotation take turns, so a check reaches x, whose
+// pass lifts the pause, and x's own probes re-admit it (RFC 3 §2.8).
+func TestStoresInStepDoNotHoldThePause(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		r := newProbeRig(t, 1)
+		a := r.join(t, "a", "g", sharedKey, nil)
+		x := r.join(t, "x", "g", sharedKey, nil)
+		r.tripByWindow(t, x)
+		undoX := failHealth(x, remote.DirPut, remote.ErrTransient)
+		undoA := failHealth(a, remote.DirPut, remote.ErrTransient)
+		r.turnedAt(t, a, remote.DirPut, r.clock.Elapsed()+2*interval)
+		h := r.join(t, "h", "g", sharedKey, nil)
+		undoA()
+		cycle(r, a, "PFTF")
+		cycle(r, h, "PFFT")
+		r.sleepTo(r.clock.Elapsed() + interval + time.Second) // the pause
+		undoX()
+		r.healedAt(t, x, remote.DirPut, r.clock.Elapsed()+10*time.Minute)
+		r.log.noOverlap(t)
+	})
+}
+
+// Seven stores under one key, own probes not paused: a and b unhealthy and
+// throttled, c unhealthy and failing, x unhealthy from an outage and sound
+// again, y and z healthy and throttled, h healthy and failing. Each failure
+// of h is checked on the next sound stores, a and b, whose throttled answers
+// hand the probe on to c; c's failures are checked in turn on y and z on
+// alternate rounds, the rotation taking the others, and y's and z's
+// throttled answers hand it back to h. Were h's checks to set the rotation's
+// place back to the store after h each time, the rotation would never get
+// past a and b to x, which the shared probe and its checks are then the only
+// way to re-admit (RFC 3 §2.8).
+func TestThrottledChecksOfAHealthyStoreDoNotHoldTheRotation(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		r := newProbeRig(t, 2)
+		ms, undo := map[string]member{}, map[string]func(){}
+		for _, n := range []string{"a", "b", "c", "x"} {
+			ms[n] = r.join(t, n, "g", sharedKey, nil)
+			undo[n] = failHealth(ms[n], remote.DirPut, remote.ErrTransient)
+		}
+		x := ms["x"]
+		r.turnedAt(t, x, remote.DirPut, r.clock.Elapsed()+3*interval)
+		for n, until := len(r.log.of("x", remote.DirPut)), r.clock.Elapsed()+time.Minute; len(r.log.of("x", remote.DirPut)) == n; {
+			if r.clock.Elapsed() >= until {
+				t.Fatalf("no check called x by %v, want one while it still fails", until)
+			}
+			r.sleepTo(r.clock.Elapsed() + time.Second) // until a check calls x, failing still
+		}
+		for _, n := range []string{"y", "z", "h"} {
+			ms[n] = r.join(t, n, "g", sharedKey, nil)
+		}
+		for _, n := range []string{"a", "b", "x"} {
+			undo[n]()
+		}
+		for _, n := range []string{"a", "b", "y", "z"} {
+			failHealth(ms[n], remote.DirPut, remote.ErrThrottled)
+		}
+		failHealth(ms["h"], remote.DirPut, remote.ErrTransient)
+		r.healedAt(t, x, remote.DirPut, r.clock.Elapsed()+10*time.Minute)
+		r.log.noOverlap(t)
+	})
+}
+
+// After a key-wide outage pauses own probes, a, the called store, answers
+// pass, fail, pass, while c keeps failing and x, tripped by its window, fails
+// too. The failure between the passes is checked on x, whose failure is its
+// own prefix's, so the round is dropped; the failure still ends a's run of
+// passes, so the pass after it does not pair with the one before, and no
+// store shared evidence turned is re-admitted on one pass (RFC 3 §2.8).
+func TestPassFailPassReadmitsNoStore(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		r := newProbeRig(t, 1)
+		a := r.join(t, "a", "g", sharedKey, nil)
+		c := r.join(t, "c", "g", sharedKey, nil)
+		x := r.join(t, "x", "g", sharedKey, nil)
+		r.tripByWindow(t, x)
+		undoA := failHealth(a, remote.DirPut, remote.ErrTransient)
+		failHealth(c, remote.DirPut, remote.ErrTransient)
+		failHealth(x, remote.DirPut, remote.ErrTransient)
+		r.turnedAt(t, c, remote.DirPut, r.clock.Elapsed()+2*interval)
+		undoA()
+		var n atomic.Int64
+		passFailPass(a, &n)
+		start := r.clock.Elapsed()
+		for r.clock.Elapsed() < start+2*time.Minute {
+			r.sleepTo(r.clock.Elapsed() + time.Second)
+			for _, m := range []member{a, c} {
+				if m.f.Healthy(remote.DirPut) {
+					t.Fatalf("store %q re-admitted at +%v after a's put probes answered pass, fail, pass (%d so far), want two consecutive passes first", m.name, r.clock.Elapsed()-start, n.Load())
+				}
+			}
+		}
+		if got := n.Load(); got < 3 {
+			t.Errorf("a had %d put probes in two minutes, want at least 3: the row needs its pass, fail, pass", got)
+		}
+	})
+}
+
+// After a key-wide outage, a, the called store, answers pass, fail, pass,
+// while b answers throttled: a's failure is checked on b, whose throttled
+// answer, with no other sound member to move the check to (the next after b
+// is a itself), leaves the shared probe with a and drops the round; the
+// failure still ends a's run of passes, so the pass after it does not pair
+// with the one before (RFC 3 §2.8).
+func TestAThrottledCheckEndsTheRunOfPasses(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		r := newProbeRig(t, 1)
+		a := r.join(t, "a", "g", sharedKey, nil)
+		b := r.join(t, "b", "g", sharedKey, nil)
+		undoA := failHealth(a, remote.DirPut, remote.ErrTransient)
+		undoB := failHealth(b, remote.DirPut, remote.ErrTransient)
+		r.turnedAt(t, b, remote.DirPut, r.clock.Elapsed()+2*interval)
+		if a.f.Healthy(remote.DirPut) {
+			t.Fatalf("a's put healthy after the key-wide outage, want unhealthy")
+		}
+		undoA()
+		undoB()
+		failHealth(b, remote.DirPut, remote.ErrThrottled)
+		var n atomic.Int64
+		passFailPass(a, &n)
+		for start := r.clock.Elapsed(); r.clock.Elapsed() < start+time.Minute; {
+			r.sleepTo(r.clock.Elapsed() + time.Second)
+			if a.f.Healthy(remote.DirPut) {
+				t.Fatalf("a re-admitted after %d put probes (pass, fail, pass), want two consecutive passes first", n.Load())
+			}
+		}
+		if got := n.Load(); got < 3 {
+			t.Errorf("a had %d put probes, want at least 3", got)
+		}
+	})
+}
+
+// After a key-wide outage pauses own probes, a, the called store, answers
+// pass, fail, pass. The check of its failure is held until its check store
+// leaves, so the round is dropped; the failure still ends a's run of passes,
+// so the pass after it does not pair with the one before, and no store shared
+// evidence turned is re-admitted on one pass (RFC 3 §2.8).
+func TestALeavingCheckStoreEndsTheRunOfPasses(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		r := newProbeRig(t, 1)
+		a, b, c, end := outage(t, r)
+		end()
+		var n atomic.Int64
+		release := make(chan struct{})
+		defer close(release)
+		var once atomic.Bool
+		held := make(chan member, 1)
+		for _, m := range []member{b, c} {
+			holdCheck := func(memory.Match) bool {
+				if n.Load() == 2 && once.CompareAndSwap(false, true) {
+					held <- m
+					return true
+				}
+				return false
+			}
+			m.w.Inject(memory.Rule{Op: "health", Dir: remote.DirPut, When: holdCheck}, memory.Hold(0, release))
+			failHealth(m, remote.DirPut, remote.ErrTransient) // after the hold, so a held check waits first
+		}
+		passFailPass(a, &n)
+		var left member
+		select {
+		case left = <-held:
+		case <-r.clock.After(time.Minute):
+			t.Fatalf("no check of a's failure reached b or c in a minute (%d put probes of a), want one held", n.Load())
+		}
+		r.leave(t, left)
+		stays := b
+		if left.name == b.name {
+			stays = c
+		}
+		for start := r.clock.Elapsed(); r.clock.Elapsed() < start+time.Minute; {
+			r.sleepTo(r.clock.Elapsed() + time.Second)
+			for _, m := range []member{a, stays} {
+				if m.f.Healthy(remote.DirPut) {
+					t.Fatalf("store %q re-admitted after a's put probes answered pass, fail, pass (%d so far) and %s left mid-check, want two consecutive passes first", m.name, n.Load(), left.name)
+				}
+			}
+		}
+		if got := n.Load(); got < 3 {
+			t.Errorf("a had %d put probes, want at least 3: the row needs its pass, fail, pass", got)
+		}
+	})
+}
+
+// timerClock is the bubble's clock, counting the waits armed on it, each
+// passed through to the clock: the waits a loop arms are what a row about its
+// wake-ups checks.
+type timerClock struct {
+	pool.BubbleClock
+	armed atomic.Int64
+}
+
+func (c *timerClock) After(d time.Duration) <-chan struct{} {
+	c.armed.Add(1)
+	return c.BubbleClock.After(d)
+}
+
+// A transfer's request within an interval of the last honoured one waits in
+// its slot unread: the slot neither wakes for it nor arms another wait, so a
+// store failing every transfer costs its probe loop nothing between
+// intervals (RFC 3 §2.8).
+func TestARefusedRequestDoesNotWakeTheProbe(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e := newCodec(t, envMax, remote.ChecksumNone)
+		clock := &timerClock{BubbleClock: pool.NewBubbleClock()}
+		e.cfg.UploadWorkers, e.cfg.FetchWorkers = 1, 1
+		e.cfg.Clock, e.cfg.Logger = clock, slog.New(slog.DiscardHandler)
+		s, err := pool.New(e.cfg)
+		if err != nil {
+			t.Fatalf("New(%+v) = %v, want nil", e.cfg, err)
+		}
+		defer func() {
+			if err := s.Close(); err != nil {
+				t.Errorf("Close = %v, want nil", err)
+			}
+		}()
+		id := registerStore(t, s, "a", e.codec)
+		synctest.Wait()
+		pool.AskProbe(s, id, pool.UploadHalf) // honoured: the probe runs at once
+		synctest.Wait()
+		before, probes := clock.armed.Load(), callsOf(e.mem, "health")
+		const refused = 100
+		for range refused {
+			pool.AskProbe(s, id, pool.UploadHalf)
+			synctest.Wait()
+		}
+		if n := clock.armed.Load() - before; n != 0 {
+			t.Errorf("%d requests within the interval armed %d waits, want 0: a refused request waits unread", refused, n)
+		}
+		if n := callsOf(e.mem, "health") - probes; n != 0 {
+			t.Errorf("%d requests within the interval sent %d probes, want 0", refused, n)
+		}
+	})
+}
+
+// A transfer's request made while a request honoured within the interval
+// has its round still running is honoured once the interval ends: the probe
+// runs then, not an interval after the slow round returned (RFC 3 §2.8).
+func TestARequestWithinTheIntervalIsHonouredAtItsEnd(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		r := newProbeRig(t, 1)
+		const rtt = interval / 2 // the round's length, which pushes the next scheduled probe past the interval
+		a := r.joinWith(t, "a", &probed{log: r.log, group: "a", name: "a", rtt: rtt}, syncer.ProbeKey{})
+		synctest.Wait()
+		asked := r.clock.Elapsed()
+		pool.AskProbe(r.s, a.id, pool.UploadHalf) // honoured: its round runs at once
+		r.sleepTo(asked + rtt/2)
+		pool.AskProbe(r.s, a.id, pool.UploadHalf) // within the interval: held
+		r.sleepTo(asked + interval + rtt/2)
+		var ins []time.Duration
+		for _, e := range r.log.of(a.name, remote.DirPut) {
+			ins = append(ins, e.in-asked)
+		}
+		if want := []time.Duration{0, interval}; !slices.Equal(ins, want) {
+			t.Errorf("a's put probes at %v after the first request, want %v: the held request is honoured once the interval ends", ins, want)
+		}
 	})
 }
 

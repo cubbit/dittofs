@@ -30,6 +30,7 @@ func sharedFail(at time.Duration, err error) step {
 	return step{at, event{kind: probeShared, err: err}}
 }
 func ownFail(at time.Duration, err error) step { return step{at, event{kind: probeOwn, err: err}} }
+func dropped(at time.Duration) step            { return step{at, event{kind: probeDropped}} }
 func xferOK(at time.Duration) step             { return step{at, event{kind: transferOK, start: at}} }
 func xferFail(at time.Duration, err error, counts bool) step {
 	return step{at, event{kind: transferFailed, err: err, counts: counts, start: at}}
@@ -97,6 +98,19 @@ func TestNext(t *testing.T) {
 			[]step{sharedFail(0, errProbe1), sharedFail(0, errProbe1), sharedPass(5 * time.Second),
 				sharedFail(5*time.Second, remote.ErrThrottled), sharedPass(10 * time.Second)},
 			want{n: 1, ef: effect{turnedHealthy: true}}},
+		{"a dropped failure between two passes keeps them from re-admitting",
+			[]step{sharedFail(0, errProbe1), sharedFail(0, errProbe1), sharedPass(5 * time.Second),
+				dropped(5 * time.Second), sharedPass(10 * time.Second)},
+			want{unhealthy: true, n: 1, cause: errProbe1}},
+		{"a drop between a failure and a pass confirms neither",
+			[]step{sharedFail(5*time.Second, errProbe1), dropped(5 * time.Second), sharedPass(10 * time.Second)},
+			healthy(1)},
+		{"a dropped failure counts nothing toward a turn",
+			[]step{dropped(5 * time.Second), sharedFail(10*time.Second, errProbe1)},
+			healthy(1)},
+		{"a drop leaves a run of failures as it was",
+			[]step{sharedFail(5*time.Second, errProbe1), dropped(5 * time.Second), sharedFail(10*time.Second, errProbe2)},
+			want{unhealthy: true, n: 1, cause: errProbe2, ef: effect{turnedUnhealthy: true}}},
 		{"two passes before the backoff has run do not re-admit",
 			[]step{sharedFail(10*time.Second, errProbe1), sharedFail(10*time.Second, errProbe1),
 				sharedPass(11 * time.Second), sharedPass(14*time.Second + 999*time.Millisecond)},
