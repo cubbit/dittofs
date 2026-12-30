@@ -308,7 +308,7 @@ func (n Namespace) Create(ctx context.Context, id entity.Identity, dir entity.Ha
 				return merrs.NewAlreadyExistsError(fileID.String())
 			}
 		}
-		f, err := newFile(tx, id, d, fileID, number, nf)
+		f, own, err := newFile(tx, id, d, fileID, number, nf)
 		if err != nil {
 			return err
 		}
@@ -381,6 +381,7 @@ func (n Namespace) Create(ctx context.Context, id entity.Identity, dir entity.Ha
 				return &merrs.StoreError{Code: merrs.ErrNoSpace, Message: "the new file's ACL passes the entry limit"}
 			}
 			f.Mode = f.Mode&^entity.ModeRWX | acl.Mode(f.Owner)
+			f.Mode &^= setIDRefused(id, own, f, false)
 			if err := tx.Set(aclKey(share, f.ID), encodeACL(acl)); err != nil {
 				return err
 			}
@@ -434,10 +435,11 @@ func existing(r kv.Reader, share entity.ShareID, dir entity.FileID, v, name, ver
 // owner's primary group when the credential names none, and the owner's
 // OwnGroup when it has neither. A setgid bit the caller could not have set on
 // a file of that group is cleared; a directory under a setgid directory is
-// setgid itself.
-func newFile(tx kv.Txn, id entity.Identity, d entity.File, fileID entity.FileID, number uint64, nf NewFile) (entity.File, error) {
+// setgid itself. own is that file before the owner and the group the request
+// names.
+func newFile(tx kv.Txn, id entity.Identity, d entity.File, fileID entity.FileID, number uint64, nf NewFile) (f, own entity.File, err error) {
 	now := tx.Now()
-	f := entity.File{
+	f = entity.File{
 		ID: fileID, Share: d.Share, Type: nf.Type,
 		Owner: id.Principal, Mode: nf.Mode & entity.ModePerm,
 		Birth: now, Access: now, Modify: now, Change: now,
@@ -449,22 +451,20 @@ func newFile(tx kv.Txn, id entity.Identity, d entity.File, fileID entity.FileID,
 	if f.IsDir() {
 		f.Parent = d.ID
 	}
-	group, err := createGroup(tx, id, d)
-	if err != nil {
-		return f, err
+	if f.Group, err = createGroup(tx, id, d); err != nil {
+		return f, own, err
 	}
-	f.Group = group
 	if d.Mode&entity.ModeSetgid != 0 && f.IsDir() {
 		f.Mode |= entity.ModeSetgid
 	}
 	if !f.IsDir() && f.Mode&entity.ModeSetgid != 0 && !id.Privileged && !id.InGroup(f.Group) {
 		f.Mode &^= entity.ModeSetgid
 	}
-	f, err = applyRequested(id, f, nf.Attrs)
-	if err != nil {
-		return f, err
+	own = f
+	if f, err = applyRequested(id, f, nf.Attrs); err != nil {
+		return f, own, err
 	}
-	return f, f.Validate()
+	return f, own, f.Validate()
 }
 
 // inheritedACL is the ACL a new file f gets from its directory d's stored

@@ -2610,8 +2610,11 @@ does the same:
   leaves it, by an access list the change carries or the file stores;
 - a change of the owner or group of any file but a directory **MUST** clear the same
   bits, in the transaction that makes it, whoever makes it, as Linux does. Group
-  execute counts as the change leaves it, by a mode or an access list it carries or
-  by the list the file stores.
+  execute counts if the file had it or the change leaves it, by an access list the
+  change carries or the file stores; a mode the change carries counts, as it is
+  sent, in place of the one the file had. A create that names another owner or
+  group than the file would have is judged the same, as a change that carries the
+  create's mode.
 
 The clearing is a mode change with its own `Version` ([§9.4](#9.4%20The%20change%20attribute%20and%20ctime%20never%20move%20backward)), and **MUST**
 commit before the write that causes it is staged: staged first, the rewritten

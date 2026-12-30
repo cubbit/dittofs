@@ -1758,6 +1758,19 @@ func testExecuteBesideSetID(t *testing.T, kvo Opener) {
 			t.Errorf("a 2640 file given %s with a list that lets its group execute it: %o, %v; want %o", name, got.Mode, err, c.want)
 		}
 	}
+	for name, c := range map[string]struct {
+		a    entity.Attrs
+		want uint32
+	}{
+		"another group": {entity.Attrs{}.WithGroup(team), 0o650},
+		"another owner": {entity.Attrs{}.WithOwner(alice.Principal), 0o650},
+		"neither":       {entity.Attrs{}, 0o2650},
+	} {
+		_, got := f.create(f.admin, pub, "made for "+name, metadata.NewFile{Type: entity.Regular, Mode: 0o2640, Attrs: c.a, ACL: runs})
+		if got.Mode != c.want {
+			t.Errorf("a file created 2640 naming %s, with a list that lets its group execute it: %o; want %o", name, got.Mode, c.want)
+		}
+	}
 	// The list names dave, whose rights show in the group bits once dave is not the owner.
 	mine := stored(dave, "mine", 0o2640, list(0o640, allow(dave.Principal, entity.Execute)))
 	if was, _ := files.Get(ctx, f.admin, mine); was.Mode != 0o2740 {
