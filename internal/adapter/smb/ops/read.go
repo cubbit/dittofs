@@ -118,11 +118,10 @@ type readAnswer struct {
 	readResponse
 }
 
-// EncodeWire appends the response, unless x parked and was answered no byte: a
-// parked READ that succeeds has one at least, and only one that parked holds a
-// buffer with none.
+// EncodeWire appends the response, unless x parked and ended with no answer: only
+// then does it hold a buffer whose bytes are nil.
 func (x *readAnswer) EncodeWire(v uint32, out *resources.Buf) error {
-	if x == nil || x.Data != nil && len(x.Data.B) == 0 {
+	if x == nil || x.Data != nil && x.Data.B == nil {
 		return nil
 	}
 	return x.readResponse.EncodeWire(v, out)

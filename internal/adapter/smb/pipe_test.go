@@ -206,7 +206,7 @@ func TestReadsOfEmptyPipesWaitToTheCeiling(t *testing.T) {
 	}
 	for i, id := range pipes {
 		if i < mostPending {
-			c.parks(id, fragment)
+			c.parks(id, uint32(i%2)*fragment) // a READ of no byte waits as any other
 		} else if r := c.ask(reading(id, fragment)); r.status != statusInsufficientResources || r.flags&flagAsyncCommand != 0 {
 			t.Errorf("READ %d of an empty pipe is answered %#x with flags %#x, want STATUS_INSUFFICIENT_RESOURCES in the sync form", i+1, r.status, r.flags)
 		}
@@ -219,6 +219,39 @@ func TestReadsOfEmptyPipesWaitToTheCeiling(t *testing.T) {
 		if r.status != statusCancelled {
 			t.Errorf("the READ under message ID %d of an ended session is answered %#x, want STATUS_CANCELLED", id, r.status)
 		}
+	}
+}
+
+// A parked READ of no byte is answered a success with none once a reply lands, and
+// holds up no READ behind it (RFC 22 §3.3).
+func TestAParkedReadOfNoByteIsAnswered(t *testing.T) {
+	const bodyLen = 17 // of a READ's response with no data (MS-SMB2 2.2.20)
+	c, _, _ := piping(t)
+	id := c.pipe()
+	none, some := c.parks(id, 0), c.parks(id, fragment)
+	write := c.chain(writing(id, bind(t)))
+	got := c.answers(3)
+	if r := got[none]; r.status != statusOK || len(r.body) != bodyLen || len(data(r)) != 0 {
+		t.Errorf("the READ of no byte is answered %#x and % x, want a success of %d bytes with no data", r.status, r.body, bodyLen)
+	}
+	if r := got[some]; got[write].status != statusOK || r.status != statusOK || len(data(r)) == 0 {
+		t.Errorf("the WRITE and the READ behind are answered %#x and %#x with %d bytes, want the bind's answer", got[write].status, r.status, len(data(r)))
+	}
+}
+
+// What a pipe holds unread counts for its client's address, as its trees and opens
+// do (RFC 24 §4.5). Catches a pipe opened for no address.
+func TestAPipesBytesCountForItsAddress(t *testing.T) {
+	c, _, b := piping(t)
+	id := c.pipe()
+	from := c.conn.LocalAddr().(*net.TCPAddr).AddrPort().Addr().Unmap()
+	reserved, left := b.Connection.Reserved(), b.Connection.Left(from)
+	if r := c.ask(writing(id, bind(t))); r.status != statusOK {
+		t.Fatalf("a WRITE of a bind is answered %#x", r.status)
+	}
+	held := b.Connection.Reserved() - reserved
+	if got := left - b.Connection.Left(from); held == 0 || got != held {
+		t.Errorf("a pipe that holds %d bytes takes %d of its address's share, want as many", held, got)
 	}
 }
 
