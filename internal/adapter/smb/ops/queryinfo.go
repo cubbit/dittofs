@@ -99,9 +99,15 @@ type infoClass struct {
 	run   func(query, context.Context) (information, error)
 }
 
-// fixed is a class whose information is always n bytes.
-func fixed(n int, run func(query, context.Context) (information, error)) infoClass {
-	return infoClass{least: n, most: n, run: run}
+// bounded is one of wire's structures, which knows the most it takes there.
+type bounded interface{ MaxWire(v uint32) int }
+
+// longest is the most i takes, whatever the dialect.
+func longest(i bounded) int { return i.MaxWire(wire.Dialect311) }
+
+// fixed is a class whose information is i, always as long.
+func fixed(i bounded, run func(query, context.Context) (information, error)) infoClass {
+	return infoClass{least: longest(i), most: longest(i), run: run}
 }
 
 // asking is c for an open that was granted right.

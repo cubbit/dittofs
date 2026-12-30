@@ -11,54 +11,60 @@ import (
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
-// maxPath is the longest path a class spells, and the most a name in one takes
-// (MS-FSCC 2.4.7).
-const maxPath = 65534
-
 // The fixed parts of the classes that end in a name or a list (MS-FSCC 2.4.2,
-// 2.4.33, 2.4.49), and the shortest buffer each takes, which MS-FSA pads to the
-// structure's alignment (MS-FSA 2.1.5.12).
+// 2.4.5, 2.4.35, 2.4.49), and the shortest buffer each takes: that part and one
+// character of the name, padded to the structure's alignment, that of its longest
+// field (MS-FSA 2.1.5.12).
 const (
-	allLen             = 100
-	allLeast           = 104
-	normalizedLen      = 4
-	normalizedLeast    = 8
-	streamLen          = 24
-	streamLeast        = 32
-	alternateNameLeast = 8
+	align4 = 4
+	align8 = 8
+
+	allFixed  = 100
+	nameFixed = 4 // the name's length
+
+	allLeast           = (allFixed + codeUnit + align8 - 1) &^ (align8 - 1)
+	normalizedLeast    = (nameFixed + codeUnit + align4 - 1) &^ (align4 - 1)
+	streamLeast        = (streamLen + codeUnit + align8 - 1) &^ (align8 - 1)
+	alternateNameLeast = normalizedLeast
 )
 
 // fileClasses is the file information classes (MS-FSCC 2.4).
 //
 // decision: a class asks of the open the right MS-SMB2 3.3.5.20.1 names for it,
-// and none where it names none, so the size of a file's extended attributes, its
-// streams and its size are told to an open granted nothing but SYNCHRONIZE, as
-// Windows and Samba tell them. Overturned if MS-SMB2 names a right for one.
+// and none where it names none, so a file's streams and its size are told to an
+// open granted nothing but SYNCHRONIZE, as Windows and Samba tell them, to a
+// caller who may read the file's attributes: the service asks that right of the
+// caller itself. Its extended attributes' size asks another, as eaLen says.
+// Overturned if MS-SMB2 names a right for one.
 var fileClasses = map[uint8]infoClass{
-	wire.FileBasicInfo:          fixed(40, query.basic).asking(vfs.ReadAttributes),
-	wire.FileStandardInfo:       fixed(24, query.standard),
-	wire.FileInternalInfo:       fixed(8, query.internal),
-	wire.FileEaInfo:             fixed(4, query.eaSize),
-	wire.FileAccessInfo:         fixed(4, query.access),
-	wire.FilePositionInfo:       fixed(8, query.position),
+	wire.FileBasicInfo:          fixed(&wire.FileBasicInformation{}, query.basic).asking(vfs.ReadAttributes),
+	wire.FileStandardInfo:       fixed(&wire.FileStandardInformation{}, query.standard),
+	wire.FileInternalInfo:       fixed(&wire.FileInternalInformation{}, query.internal),
+	wire.FileEaInfo:             fixed(&wire.FileEaInformation{}, query.eaSize),
+	wire.FileAccessInfo:         fixed(&wire.FileAccessInformation{}, query.access),
+	wire.FilePositionInfo:       fixed(&wire.FilePositionInformation{}, query.position),
 	wire.FileFullEaInfo:         {most: maxTransfer, right: vfs.ReadNamedAttrs, run: query.fullEa},
-	wire.FileModeInfo:           fixed(4, query.mode),
-	wire.FileAlignmentInfo:      fixed(4, query.alignment),
-	wire.FileAllInfo:            {least: allLeast, most: allLen + maxPath, right: vfs.ReadAttributes, run: query.all},
-	wire.FileAlternateNameInfo:  fixed(alternateNameLeast, query.alternateName),
+	wire.FileModeInfo:           fixed(&wire.FileModeInformation{}, query.mode),
+	wire.FileAlignmentInfo:      fixed(&wire.FileAlignmentInformation{}, query.alignment),
+	wire.FileAllInfo:            {least: allLeast, most: longest(&wire.FileAllInformation{}), right: vfs.ReadAttributes, run: query.all},
+	wire.FileAlternateNameInfo:  {least: alternateNameLeast, most: alternateNameLeast, run: query.alternateName},
 	wire.FileStreamInfo:         {least: streamLeast, most: dataStreamLen, run: query.streams},
-	wire.FileCompressionInfo:    fixed(16, query.compression),
-	wire.FileNetworkOpenInfo:    fixed(56, query.networkOpen).asking(vfs.ReadAttributes),
-	wire.FileAttributeTagInfo:   fixed(8, query.attributeTag).asking(vfs.ReadAttributes),
-	wire.FileNormalizedNameInfo: infoClass{least: normalizedLeast, most: normalizedLen + maxPath, run: query.normalizedName}.from(wire.Dialect311),
-	wire.FileIDInfo:             fixed(24, query.id).from(wire.Dialect300),
+	wire.FileCompressionInfo:    fixed(&wire.FileCompressionInformation{}, query.compression),
+	wire.FileNetworkOpenInfo:    fixed(&wire.FileNetworkOpenInformation{}, query.networkOpen).asking(vfs.ReadAttributes),
+	wire.FileAttributeTagInfo:   fixed(&wire.FileAttributeTagInformation{}, query.attributeTag).asking(vfs.ReadAttributes),
+	wire.FileNormalizedNameInfo: infoClass{least: normalizedLeast, most: longest(&wire.FileNormalizedNameInformation{}), run: query.normalizedName}.from(wire.Dialect311),
+	wire.FileIDInfo:             fixed(&wire.FileIDInformation{}, query.id).from(wire.Dialect300),
 }
 
 // dataStream is the name of a file's unnamed stream, its content.
 const dataStream = "::$DATA"
 
-// dataStreamLen is the length of its entry in a list of streams.
-const dataStreamLen = streamLen + codeUnit*len(dataStream)
+// dataStreamLen is the length of its entry in a list of streams, and streamLen that
+// of an entry's fixed part.
+const (
+	streamLen     = 24
+	dataStreamLen = streamLen + codeUnit*len(dataStream)
+)
 
 // file is the open's file, and what SMB reports of it.
 func (q query) file(ctx context.Context) (vfs.File, translate.FileInfo, error) {

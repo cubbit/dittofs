@@ -8,26 +8,27 @@ import (
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
-// The fixed parts of the classes that end in a name (MS-FSCC 2.5.9, 2.5.1), the
-// shortest buffer each takes, padded to its structure's alignment, and the most
-// a volume's label or its file system's name takes.
+// The fixed parts of the classes that end in a name (MS-FSCC 2.5.9, 2.5.1), and
+// the shortest buffer each takes, which holds one character of the name as a file
+// class's does. MS-FSA leaves the character out, and smbtorture's
+// smb2.getinfo.qfs_buffercheck wants it in FileFsAttributeInformation's.
 const (
-	volumeLen      = 18
-	volumeLeast    = 24
-	attributeLen   = 12
-	attributeLeast = 16
-	maxLabel       = 510
+	volumeFixed    = 18
+	attributeFixed = 12
+
+	volumeLeast    = (volumeFixed + codeUnit + align8 - 1) &^ (align8 - 1)
+	attributeLeast = (attributeFixed + codeUnit + align4 - 1) &^ (align4 - 1)
 )
 
 // volumeClasses is the file system information classes (MS-FSCC 2.5).
 var volumeClasses = map[uint8]infoClass{
-	wire.FileFsVolumeInfo:     {least: volumeLeast, most: volumeLen + maxLabel, run: query.volume},
-	wire.FileFsSizeInfo:       fixed(24, query.volumeSize),
-	wire.FileFsDeviceInfo:     fixed(8, query.device),
-	wire.FileFsAttributeInfo:  {least: attributeLeast, most: attributeLen + maxLabel, run: query.volumeAttributes},
-	wire.FileFsFullSizeInfo:   fixed(32, query.volumeFullSize),
-	wire.FileFsObjectIDInfo:   fixed(64, query.objectID),
-	wire.FileFsSectorSizeInfo: fixed(28, query.sectorSize),
+	wire.FileFsVolumeInfo:     {least: volumeLeast, most: longest(&wire.FileFsVolumeInformation{}), run: query.volume},
+	wire.FileFsSizeInfo:       fixed(&wire.FileFsSizeInformation{}, query.volumeSize),
+	wire.FileFsDeviceInfo:     fixed(&wire.FileFsDeviceInformation{}, query.device),
+	wire.FileFsAttributeInfo:  {least: attributeLeast, most: longest(&wire.FileFsAttributeInformation{}), run: query.volumeAttributes},
+	wire.FileFsFullSizeInfo:   fixed(&wire.FileFsFullSizeInformation{}, query.volumeFullSize),
+	wire.FileFsObjectIDInfo:   fixed(&wire.FileFsObjectIDInformation{}, query.objectID),
+	wire.FileFsSectorSizeInfo: fixed(&wire.FileFsSectorSizeInformation{}, query.sectorSize),
 }
 
 // volume answers the share as a volume: its serial number from its ID, and its
