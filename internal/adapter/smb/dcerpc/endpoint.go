@@ -161,15 +161,17 @@ func (e *Endpoint) stopped(ctx context.Context) error {
 
 // Write takes a client's bytes, cut anywhere, and answers each request they
 // complete, with c and ctx for its service calls, before it returns. Writes
-// take turns in the order they arrive; one whose ctx ends first is refused
+// take turns in the order they arrive, and those of a connection's keyless
+// pipes run one at a time between them; one whose ctx ends first is refused
 // with none of its bytes taken, and so, with ErrLimit, is one its connection
 // or the pool has no room for. One whose ctx ends later, or whose pipe is closed,
 // runs no request after the one that is running, and leaves the pipe broken, as
 // the rest of its bytes are gone.
 //
 // ponytail: a call runs inside the Write that completes its request, so a slow
-// one holds that request and those after it on the pipe. Run it apart from the
-// Write when lookups show in a profile.
+// one holds that request and those after it on the pipe, and on the connection's
+// other keyless pipes where its own is one. Run it apart from the Write when
+// lookups show in a profile.
 func (e *Endpoint) Write(ctx context.Context, c vfs.Call, b []byte) error {
 	select {
 	case <-e.turn:
@@ -177,6 +179,14 @@ func (e *Endpoint) Write(ctx context.Context, c vfs.Call, b []byte) error {
 		return ctx.Err()
 	}
 	defer func() { e.turn <- struct{}{} }()
+	if e.client.Keyless {
+		select {
+		case <-e.pipes.running:
+		case <-ctx.Done():
+			return e.stopped(ctx)
+		}
+		defer func() { e.pipes.running <- struct{}{} }()
+	}
 	if e.iface.Wrote != nil {
 		defer e.iface.Wrote(e.state)
 	}
