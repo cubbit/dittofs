@@ -1270,6 +1270,7 @@ func TestAFlushAsksForTheRightToWrite(t *testing.T) {
 	s.user(t, "alice41", "2000", s.share, entity.AccessReadWrite)
 	h := s.file(t, "f", s.alice.Principal, 0o777)
 	pc, nfs := s.smb(t, "pc", s.alice.Principal), s.nfs41(t, "a-host", 2000, 1)
+	gone := s.unnamed(t, nfs, s.file(t, "gone", s.alice.Principal, 0o777), "gone", entity.ReadData)
 	for name, c := range map[string]struct {
 		call vfs.Call
 		ref  vfs.OpenRef
@@ -1279,12 +1280,26 @@ func TestAFlushAsksForTheRightToWrite(t *testing.T) {
 		"append data":         {pc, s.opener(t, pc, "f", entity.AppendData), nil},
 		"neither":             {pc, s.opener(t, pc, "f", entity.ReadData|entity.Execute|entity.WriteAttributes), vfs.ErrAccess},
 		"no open":             {pc, vfs.Anonymous(h), nil},
-		"an NFS open to read": {nfs, s.opener(t, nfs, "f", entity.ReadData), nil},
+		"an NFS open to read": {nfs, gone, nil},
 	} {
 		if _, err := s.Commit(ctx, c.call, c.ref, 0, 0); !errors.Is(err, c.want) {
 			t.Errorf("a commit through %s: %v, want %v", name, err, c.want)
 		}
 	}
+}
+
+// unnamed opens h over NFS once its name is gone, an open that has an OpenID.
+func (s *attrs) unnamed(t *testing.T, c vfs.Call, h vfs.Handle, name string, access vfs.Access) vfs.OpenRef {
+	t.Helper()
+	s.opener(t, c, name, access) // keeps the file alive once its name goes
+	_, err := s.Unlink(t.Context(), proven(s.fs.Admin.Principal, inLab), vfs.Target{H: s.fs.Root}, []byte(name))
+	s.must(t, err)
+	r, err := s.Open(t.Context(), c, vfs.OpenRequest{H: h, Disposition: vfs.OpenExisting, Access: access})
+	s.must(t, err)
+	if r.Ref.Open == 0 {
+		t.Fatalf("an NFS open of a file with no name has no OpenID; the case this guards needs one")
+	}
+	return r.Ref
 }
 
 // A commit through an open is a flush that learns of a loss only for a
@@ -1297,16 +1312,9 @@ func TestAnUnnamedNFSOpenWithAnOpenIDDoesNotFlush(t *testing.T) {
 	s.user(t, "alice41", "2000", s.share, entity.AccessReadWrite)
 	h := s.file(t, "f", s.alice.Principal, 0o666)
 	nfs := s.nfs41(t, "a-host", 2000, 1)
-	s.opener(t, nfs, "f", entity.ReadData|entity.WriteData) // keeps the file alive once its name goes
-	_, err := s.Unlink(ctx, proven(s.fs.Admin.Principal, inLab), vfs.Target{H: s.fs.Root}, []byte("f"))
-	s.must(t, err)
-	r, err := s.Open(ctx, nfs, vfs.OpenRequest{H: h, Disposition: vfs.OpenExisting, Access: entity.ReadData | entity.WriteData})
-	s.must(t, err)
-	if r.Ref.Open == 0 {
-		t.Fatalf("an NFS open of a file with no name has no OpenID; the case this guards needs one")
-	}
+	ref := s.unnamed(t, nfs, h, "f", entity.ReadData|entity.WriteData)
 	s.content.Lose(s.fs.Share.ID, fileOf(h))
-	if _, err := s.Commit(ctx, nfs, r.Ref, 0, 0); err != nil {
+	if _, err := s.Commit(ctx, nfs, ref, 0, 0); err != nil {
 		t.Errorf("a commit through an unnamed NFS open with an OpenID across a loss: %v, want the verifier", err)
 	}
 }
