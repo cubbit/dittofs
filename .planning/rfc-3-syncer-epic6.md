@@ -645,11 +645,11 @@ pkg/syncer/
   A flight's entry is joinable only while `sched.Entry.Busy`, so one done or refused but not yet
   ended is never joined. `Waiters` is the scheduler's count per flow and class, a converted entry's
   starter on its own flow, kept in atomics beside the queue depth. A caller that leaves at a chunk
-  while another is still attached is given the chunk through the codec's `Keep`, uncapped until
-  T6.5's semaphore. `AddFlow` refuses a key once closed, so `Leave` on a closed key holds.
+  while another is still attached is given the chunk through the codec's `Keep`, outside T6.5's
+  cap, since it never iterates again to let go of a slot (a `ponytail:` at `hand`). `AddFlow` refuses a key once closed, so `Leave` on a closed key holds.
   A flight that ends with an error not a caller's to yield sends that caller's run on to be fetched
   again: another flow's closed refusal, which a get ends with whenever a close stops it before a
-  try or in a retry's backoff (the refetch half of R24 ahead of T6.5's detach), after which each
+  try or in a retry's backoff (T6.5's `cutClosed` now sends them on at the close), after which each
   caller it leaves goes on from its first missing chunk, and they join one fetch again;
   or a failure a joined caller's own get may not read (a verification failure or invalid range of
   another chunk, of its own chunk at a range not its own, as a header's wrong length gives, or
@@ -659,9 +659,11 @@ pkg/syncer/
   callers make N gets of their rests. A caller's move past a chunk never waits on the flight, so its ctx
   ends its wait while an earlier caller holds the chunk. Any other error reaches every caller, as R18 says, a destroyed block's material among
   them. A re-homed fetch keeps its
-  starter's flow for refusals and backoff, so its starter's close ends it once it is dispatched
-  and its other callers fetch again (a `decision:` at `rehome`); queued on the demanding flow or
-  in a throttled backoff, it waits for that dispatch or backoff first. `Joined` counts once per run
+  starter's flow for refusals and backoff, so its starter's close refuses its starter's callers
+  once it is dispatched (a `decision:` at `rehome`); its other callers T6.5's close cuts at once,
+  each fetching again on its own flow, while it is queued on the demanding flow or in a throttled
+  backoff too, though a fetch of the demanding flow's then waits behind it in that flow's demand
+  queue until its dispatch or its backoff's end. `Joined` counts once per run
   attached, so a call whose runs join one flight twice counts twice. A call's search for a flight
   and the listing of the one it starts are one critical section. Each flow's joined callers are
   capped at the queue length per class, outside the waiter bound (D4, amended 2026-12-26). A
@@ -721,6 +723,17 @@ pkg/syncer/
   its `ctx`; `Flow.Close` detaching other flows' callers from its flights and
   refusing its own callers joined elsewhere as closed; `fixed.go`'s detach bound (D10); `Stats`'
   `Detached`, `SpeculationPreempted` and `DetachedBuffers`. Consumed by T6.6 and E7.
+
+  As built (2026-12-30), T6.5 differs in shape in two places, and from D6 in one. A cut is decided by
+  the flight as it waits for its callers to move past a chunk, woken by each move, leave and join
+  and by the watchdog, which marks a chunk held past the detach bound only while another caller
+  waits at that tick, so callers that all held it and move between two ticks hold nobody back. A
+  caller handed every chunk it joined for waits on nothing, so a guess beside it is not preempted.
+  `Flow.Close` cuts a holder as it moves past its chunk and any other caller at once, so it keeps
+  no buffer and takes no slot; a caller of another flow cut so fetches its rest again inside its
+  call, on its own flow, as when the close's refusal ends the fetch first (T6.4), rather than being
+  yielded D6's error, and a closed flow's fetches are joined no more. The syncer's `Close` cuts
+  nobody: its running fetches finish for every caller.
 - **Acceptance criteria:**
   - Of two callers, one not returning for 5 s on the clock is detached: its bytes are unchanged
     until it iterates, its stream then ends with an error wrapping `remote.ErrTransient`, and the

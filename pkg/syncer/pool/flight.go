@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/remote"
 	"github.com/cubbit/dittofs/pkg/syncer/pool/internal/sched"
@@ -18,9 +19,9 @@ import (
 // caller's deadline ends it, and is cancelled once no caller is left, which
 // stops the store's read, or takes the fetch out of its queue.
 //
-// ponytail: a lone caller pays two channel hand-offs per chunk, the chunk
-// and its move past it. Let the caller
-// drive the codec until a first join if a benchmark shows the hand-off.
+// ponytail: a lone caller pays a channel hand-off per chunk and a take of
+// the flight's lock as it moves past it. Let the caller drive the codec until
+// a first join if a benchmark shows the hand-off.
 //
 // decision: the get runs on the flight's goroutine, which recovers no panic,
 // as an Upload's attempt runs on one of the syncer's: a panic in a store's Get
@@ -43,12 +44,23 @@ type flight struct {
 
 	starter *caller // the caller that started it
 
-	// mu guards callers, delivered, handed, the failed fields and each
-	// caller's wi. It is taken after the half's lock, never before.
+	// mu guards callers, delivered, handed, the failed fields, the hold's
+	// fields and each caller's wi, held, cut, cutErr and letGo. It is taken after the
+	// half's lock, never before.
 	mu        sync.Mutex
 	callers   []*caller
 	delivered bool // the store's stream ended whole: nothing more is to come
 	handed    int  // the chunks handed so far, to whichever callers were attached
+
+	// chunk is the hold of the chunk being handed: since when, whether the
+	// watchdog found it held past the detach bound, whether a caller moved
+	// past it, and whether one left still holding it.
+	chunk chunkHold
+
+	// wake tells the flight's goroutine, as it waits for its callers to
+	// move past a chunk, that one moved, left or joined, or that the
+	// watchdog found the chunk held past the detach bound.
+	wake chan struct{}
 
 	// failed is the error the current try's get yielded when it names its
 	// chunk, one the loop does not retry or a failed verification, and
@@ -56,12 +68,19 @@ type flight struct {
 	failed     error
 	failedHash [32]byte
 
-	// round is the callers handed the current chunk, on the flight's
-	// goroutine: a field so that handing a chunk allocates nothing.
-	round []*caller
+	// round is the callers handed the current chunk, and cuts those cut
+	// from it, on the flight's goroutine: fields so that handing a chunk
+	// allocates nothing.
+	round, cuts []*caller
 
 	err  error         // the transfer's error or refusal, set before over closes
 	over chan struct{} // closed once the flight has ended, its worker given back
+}
+
+// chunkHold is the hold of the chunk a flight is handing (see flight.chunk).
+type chunkHold struct {
+	at                   time.Duration
+	behind, passed, left bool
 }
 
 // caller is one run of a Fetch or Prefetch call attached to a flight, its
@@ -71,9 +90,9 @@ type flight struct {
 type caller struct {
 	flow  *flow
 	class sched.Class
+	ctx   context.Context   // its call's, which ends its hold on a kept buffer
 	ch    chan remote.Chunk // what the flight hands it
-	next  chan struct{}     // its move past what it was handed, buffered so it never waits on hand
-	gone  chan struct{}     // closed as it leaves
+	gone  chan struct{}     // closed as it leaves or is cut from the flight
 	got   int               // the chunks it yielded, read on its own goroutine
 
 	// Set as it attaches, before its call streams: the chunks it joined
@@ -84,10 +103,21 @@ type caller struct {
 	base  int
 	wi    int
 
+	// Under the flight's lock: held, that it was handed the chunk being
+	// handed and has not moved past it; cut, that it was cut from the flight
+	// (see cutHolders, cutClosed), its stream ending with cutErr or, when
+	// nil, its run fetched again; and letGo, which lets go of the detached
+	// buffer it was given at its cut, once, at its next iteration, its leave
+	// or its ctx's end.
+	held, cut bool
+	cutErr    error
+	letGo     func()
+
 	// again, set by stream, says the flight ended with an error that is not
-	// this caller's to yield (see foreign): its call fetches the rest of its
-	// run again.
-	again bool
+	// this caller's to yield (see foreign), or that the caller was cut to
+	// fetch again: its call fetches the rest of its run again, on its own
+	// when alone.
+	again, alone bool
 }
 
 // startFlight queues a fetch of name and want, read with census, in c's class
@@ -99,7 +129,7 @@ func (h *half) startFlight(ctx context.Context, c *caller, name remote.Name, wan
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	fl := &flight{h: h, key: flightKey{store: c.flow.store.id, name: name}, want: slices.Clone(want), census: slices.Clone(census), starter: c, callers: []*caller{c}, over: make(chan struct{})}
+	fl := &flight{h: h, key: flightKey{store: c.flow.store.id, name: name}, want: slices.Clone(want), census: slices.Clone(census), starter: c, callers: []*caller{c}, over: make(chan struct{}), wake: make(chan struct{}, 1)}
 	fl.ctx, fl.cancel = context.WithCancelCause(context.WithoutCancel(ctx))
 	fl.l = &loop{name: name, dir: remote.DirGet}
 	fl.l.attempt, fl.l.more, fl.l.demand, fl.l.requeued = fl.get, fl.more, fl.demanded, func() { h.demote(fl) }
@@ -159,27 +189,31 @@ func (fl *flight) endLocked(err error) {
 
 // hand gives c to every caller attached that wants it, its Keep cleared,
 // since only the flight may keep a buffer the codec reuses, and returns once
-// each has moved past it or left (RFC 3 §4.3), reporting whether the get
-// may pull on: a caller moved past c, or one is still attached. Otherwise
-// every caller left, and the last one's cancel ends the get. When the get
-// pulls on, a caller left at c is given c's bytes by the codec's Keep, so
-// the next chunk is decoded afresh beneath it.
+// each has moved past it, left or been cut (RFC 3 §4.3; see hold),
+// reporting whether the get may pull on: a caller moved past c, or one is
+// still attached. Otherwise every caller left, and the last one's cancel
+// ends the get. When the get pulls on, a caller left at c is given c's
+// bytes by the codec's Keep, so the next chunk is decoded afresh beneath it.
 //
-// ponytail: a chunk at which any caller left beside another takes its
-// buffer uncapped, one per such chunk. Take a slot of the detached-buffer
-// semaphore before the Keep once detaching lands.
+// ponytail: a caller that leaves its loop at a chunk beside another is
+// given that chunk's buffer outside the detached-buffer cap, one per such
+// chunk, since it never iterates again to let go of a slot and its ctx may
+// never end. Drop that Keep if a caller is held to the borrow ending when it
+// leaves its loop, or cap it if leavers are seen holding buffers.
 func (fl *flight) hand(c remote.Chunk) (moved bool) {
 	keep := c.Keep
 	c.Keep = nil
 	fl.mu.Lock()
 	fl.round = fl.round[:0]
 	for _, cr := range fl.callers {
-		if cr.wants == nil || cr.wi < len(cr.wants) && cr.wants[cr.wi].Hash == c.Hash {
+		if !cr.cut && (cr.wants == nil || cr.wi < len(cr.wants) && cr.wants[cr.wi].Hash == c.Hash) {
 			cr.wi++
+			cr.held = true
 			fl.round = append(fl.round, cr)
 		}
 	}
 	fl.handed++
+	fl.chunk = chunkHold{at: fl.h.clock.Elapsed()}
 	fl.mu.Unlock()
 	if fl.h.handHook != nil {
 		fl.h.handHook()
@@ -190,32 +224,62 @@ func (fl *flight) hand(c remote.Chunk) (moved bool) {
 		case <-cr.gone:
 		}
 	}
-	left := false
-	for _, cr := range fl.round {
-		select {
-		case <-cr.next:
-			moved = true
-		case <-cr.gone:
-			// A caller sends its move before it leaves, so one that moved
-			// on and then left has its move buffered.
-			select {
-			case <-cr.next:
-				moved = true
-			default:
-				left = true
-			}
-		}
-	}
+	kept := fl.hold(keep)
 	fl.mu.Lock()
-	moved = moved || len(fl.callers) > 0
+	moved = fl.chunk.passed || len(fl.callers) > 0
+	left := fl.chunk.left
 	fl.mu.Unlock()
-	if left && moved && keep != nil {
+	if left && moved && !kept && keep != nil {
 		keep()
 	}
 	if fl.h.handedHook != nil {
 		fl.h.handedHook()
 	}
 	return moved
+}
+
+// signal wakes the flight's goroutine if it waits in hold.
+func (fl *flight) signal() {
+	select {
+	case fl.wake <- struct{}{}:
+	default:
+	}
+}
+
+// moved records that c's loop body returned from the chunk it was handed,
+// more saying whether it iterates on, and reports whether c was cut from the
+// flight meanwhile. An iteration lets go of the detached buffer c was given
+// at its cut, if any (RFC 3 §2.2). A caller that iterates on has moved past
+// the chunk, which may wake the flight; one that left its loop still holds
+// it until its leave.
+func (fl *flight) moved(c *caller, more bool) (cut bool) {
+	fl.mu.Lock()
+	cut = c.cut
+	if more && c.held {
+		c.held, fl.chunk.passed = false, true
+	}
+	letGo := c.letGo
+	c.letGo = nil
+	fl.mu.Unlock()
+	if letGo != nil {
+		letGo()
+	}
+	if more {
+		fl.signal()
+	}
+	return cut
+}
+
+// letGo lets go of the detached buffer c was given at its cut, if any, for
+// a caller leaving.
+func (fl *flight) letGo(c *caller) {
+	fl.mu.Lock()
+	f := c.letGo
+	c.letGo = nil
+	fl.mu.Unlock()
+	if f != nil {
+		f()
+	}
 }
 
 // failedAt records err, yielded by the store's Get with hash.
@@ -302,9 +366,9 @@ func (fl *flight) finished() {
 
 // stream yields to c's loop what the flight hands it, each chunk borrowed
 // until the loop body returns, until c was handed every chunk it joined for,
-// the flight ends, yielding its error once if it has one, or the loop is
-// left or ctx ends; ctx's error is yielded once, unless c's part had ended
-// whole. c leaves the flight as stream returns, which reports whether c's
+// the flight ends, yielding its error once if it has one, c is cut from it
+// (see cutEnd), or the loop is left or ctx ends; ctx's error is yielded once,
+// unless c's part had ended whole. c leaves the flight as stream returns, which reports whether c's
 // part ended whole, with no error yielded and the loop not left, so its call
 // goes on to the rest of its want.
 func (fl *flight) stream(ctx context.Context, c *caller, yield func(remote.Chunk, error) bool) bool {
@@ -316,18 +380,36 @@ func (fl *flight) stream(ctx context.Context, c *caller, yield func(remote.Chunk
 				break
 			}
 			c.got++
-			if !yield(ch, nil) {
+			more := yield(ch, nil)
+			cut := fl.moved(c, more)
+			switch {
+			case !more:
 				return false
-			}
-			c.next <- struct{}{}
-			if c.wants != nil && c.got == len(c.wants) {
+			case c.wants != nil && c.got == len(c.wants):
+				// Served, cut or not: it was handed every chunk it asked.
+				if fl.h.servedHook != nil {
+					fl.h.servedHook()
+				}
 				return true
+			case cut:
+				return fl.cutEnd(c, yield)
 			}
 			continue
+		case <-c.gone:
+			// Only a cut closes gone while c streams.
+			return fl.cutEnd(c, yield)
 		case <-fl.over:
+			fl.mu.Lock()
+			cut := c.cut
+			fl.mu.Unlock()
+			if cut {
+				// Cut while waiting, as the flight ended: gone and over
+				// were both ready.
+				return fl.cutEnd(c, yield)
+			}
 			if fl.err != nil {
 				if fl.foreign(c) {
-					c.again = true
+					c.again, c.alone = true, !errors.Is(fl.err, errFlowClosed)
 					return true
 				}
 				err := fl.err
@@ -394,7 +476,7 @@ func (fl *flight) foreign(c *caller) bool {
 		// handed chunks is retried only once it reported its index (see
 		// more). Resume such a caller from a whole-block get that skips its
 		// chunks if a retry ever goes on without the index.
-		return !c.flow.closed.Load() && (c.wants != nil || c.got == 0 || len(fl.want) > 0 || fl.index != nil)
+		return !c.flow.closed.Load() && fl.restNamed(c)
 	}
 	hash, got := fl.errHash()
 	if c.wants == nil || !got || !errors.Is(fl.err, remote.ErrCorrupt) && !errors.Is(fl.err, remote.ErrInvalid) {
@@ -418,6 +500,15 @@ func (fl *flight) foreign(c *caller) bool {
 	return !slices.ContainsFunc(c.wants[c.got:], func(w remote.ChunkRange) bool { return w.Hash == hash && slices.Contains(asked, w) })
 }
 
+// restNamed reports whether c's rest can be named for c to fetch it again:
+// past what it got of its wants, of the flight's want for a caller attached
+// for every chunk of a range list, or of the block's index for a whole-block
+// caller handed a chunk, which the index was reported before. It reads the
+// index only then, so c's goroutine may call it while the flight runs.
+func (fl *flight) restNamed(c *caller) bool {
+	return c.wants != nil || c.got == 0 || len(fl.want) > 0 || fl.index != nil
+}
+
 // errLeft is the end of a transfer whose callers all left: it says nothing
 // about the store, so it hands health an outcome that neither counts nor says
 // ok, and it fails nothing.
@@ -430,6 +521,9 @@ var errLeft = errors.New("syncer: every caller left the fetch")
 // it was not dispatched yet, and waits for it to end; any other leaves it
 // running, its entry queued, for the callers still attached (RFC 3 §4.3).
 func (fl *flight) leave(c *caller) (delivered bool) {
+	// A cut that came as c left its loop gave it a buffer it never iterates
+	// to let go of.
+	defer fl.letGo(c)
 	if fl.detach(c) {
 		// The last caller waits for the flight it cancelled, so a stream
 		// whose last chunk it was handed, its codec not yet returned, still
@@ -451,20 +545,32 @@ func (fl *flight) leave(c *caller) (delivered bool) {
 // the lock hanging on it; the half's state is torn then, not recovered.
 // It reports whether c was the last caller.
 func (fl *flight) detach(c *caller) (last bool) {
+	fl.h.mu.Lock()
+	defer fl.h.mu.Unlock()
+	return fl.detachLocked(c)
+}
+
+// detachLocked takes c off the flight, once, whether c leaves or is cut,
+// and reports whether c was the last caller. The caller holds the half's
+// lock, not fl's.
+func (fl *flight) detachLocked(c *caller) (last bool) {
 	h := fl.h
-	h.mu.Lock()
-	defer h.mu.Unlock()
 	fl.mu.Lock()
 	i := slices.Index(fl.callers, c)
 	if i >= 0 {
 		fl.callers = slices.Delete(fl.callers, i, i+1)
 		close(c.gone)
+		// A caller leaving with the chunk it was handed is lent its
+		// bytes by hand; a cut one moved past it or was given them.
+		fl.chunk.left = fl.chunk.left || c.held
+		c.held = false
 	}
 	last = i >= 0 && len(fl.callers) == 0
 	fl.mu.Unlock()
 	if i < 0 {
 		return false
 	}
+	fl.signal()
 	// A joiner is a joined caller in the scheduler; it and a starter whose
 	// entry a join converted are callers waiting in the stats.
 	joiner := c != fl.starter

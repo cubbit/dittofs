@@ -897,7 +897,8 @@ func (h *half) watchdog(stop <-chan struct{}, first time.Duration) {
 // tick folds one second: each tracked try's bytes into its own window, and
 // each store's bytes and time in flight, those of the tries untracked since
 // the last tick included, into its store's windows, then cancels each try a
-// floor rule trips that has not returned. The caller holds the lock.
+// floor rule trips that has not returned, and marks each flight whose chunk is
+// held past the detach bound (see overdue). The caller holds the lock.
 //
 // decision: the in-flight window holds each try's time in flight, not a count
 // per second it ran in, so a try shorter than a second weighs what it ran and
@@ -919,6 +920,7 @@ func (h *half) tick(now time.Duration) {
 			tr.cancel(&tripCause{rule: rule, counts: counts})
 		}
 	}
+	h.overdue(now)
 }
 
 // fold folds the second ending at now into the windows of each store charged

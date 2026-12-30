@@ -17,6 +17,15 @@ const (
 	maxThrottledAttempts = 8
 )
 
+// The detach bound: a caller of a fetch that has not taken the next chunk
+// within it, while another caller of the fetch waits, is detached (RFC 3
+// §4.3, §2.10).
+const detachBound = 5 * time.Second
+
+// detachedMultiple is the detached-buffer cap, the chunk buffers detached
+// callers may hold in a half, in multiples of the pool (RFC 3 §2.2, §2.10).
+const detachedMultiple = 1
+
 // The verification re-gets of one fetch transfer: a chunk that fails
 // verification is got again once, within the retry bound, before the fetch
 // reports it (RFC 3 §2.4).

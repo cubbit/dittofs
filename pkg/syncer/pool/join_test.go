@@ -31,6 +31,28 @@ const joinedCallers = 7
 // good would never end: far past a get of one block over the in-memory store.
 const joinBackstop = time.Minute
 
+// fetchAfterOthers drains seq like fetchAsync, each loop body returning only
+// once every other goroutine of the bubble is blocked: a demand drained so
+// moves past each chunk after a guess beside it, so the guess never holds it
+// back, which would detach the guess (RFC 3 §4.3). In a bubble, a sleep ends
+// only once every other goroutine is durably blocked.
+func fetchAfterOthers(seq iter.Seq2[remote.Chunk, error]) <-chan result {
+	out := make(chan result, 1)
+	go func() {
+		var res result
+		for c, err := range seq {
+			if err != nil {
+				res.errs = append(res.errs, err)
+				continue
+			}
+			res.cs = append(res.cs, remote.Chunk{Hash: c.Hash, Bytes: slices.Clone(c.Bytes)})
+			time.Sleep(time.Nanosecond)
+		}
+		out <- res
+	}()
+	return out
+}
+
 // flowStats is flow f's stats in the fetch half.
 func flowStats(t *testing.T, s syncer.Syncer, f syncer.FlowID) syncer.FlowStats {
 	t.Helper()
@@ -280,7 +302,7 @@ func TestDemandJoinRehomesAQueuedPrefetch(t *testing.T) {
 		synctest.Wait()
 		done = append(done, fetchAsync(a.Fetch(t.Context(), names[2], nil, nil)))
 		synctest.Wait()
-		done = append(done, fetchAsync(b.Fetch(t.Context(), names[1], nil, nil)))
+		done = append(done, fetchAfterOthers(b.Fetch(t.Context(), names[1], nil, nil)))
 		synctest.Wait()
 
 		for _, tc := range []struct {
@@ -1257,7 +1279,7 @@ func TestDemandJoinPromotesARunningFetch(t *testing.T) {
 
 				starter := fetchAsync(fetch(t.Context(), name, nil, nil))
 				synctest.Wait()
-				joiner := fetchAsync(e.f.Fetch(t.Context(), name, nil, nil))
+				joiner := fetchAfterOthers(e.f.Fetch(t.Context(), name, nil, nil))
 				synctest.Wait()
 				close(gate)
 				synctest.Wait() // throttled and requeued, waiting out its backoff
@@ -1716,7 +1738,7 @@ func TestRehomedThrottledGuessSpendsTheReserve(t *testing.T) {
 		guess := fetchAsync(a.Prefetch(t.Context(), name, nil, nil))
 		synctest.Wait() // throttled and requeued, waiting out its backoff
 		throttled()
-		demand := fetchAsync(e.f.Fetch(t.Context(), name, nil, nil))
+		demand := fetchAfterOthers(e.f.Fetch(t.Context(), name, nil, nil))
 		synctest.Wait()
 		if ss := e.storeStats(t); ss.Rehomed != 1 {
 			t.Fatalf("Rehomed = %d, want 1, the requeued Prefetch", ss.Rehomed)

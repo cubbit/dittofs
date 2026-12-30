@@ -61,6 +61,11 @@ type half struct {
 	// set them, before any call.
 	flightHook, handHook, handedHook, endHook, startHook func()
 
+	// servedHook, when set, runs on the goroutine of a caller attached for
+	// a list of chunks once it moved past the last of them, before it
+	// leaves; only tests set it, before any call.
+	servedHook func()
+
 	// doneHook, when set, is handed under the lock, at each transfer's end,
 	// the flow its worker-time is billed to and that worker-time, the
 	// throttled tries' owed hold included; only tests set it, before any call.
@@ -72,6 +77,10 @@ type half struct {
 	onOutcome func(outcome)
 
 	pool int // the half's workers
+
+	// bufs is the detached-buffer semaphore, one slot per detached buffer
+	// (see detachedBuf); only fetches detach, so the upload half's go unused.
+	bufs chan struct{}
 
 	mu      sync.Mutex
 	s       *sched.Sched
@@ -91,6 +100,7 @@ func newHalf(i int, workers int, maxBlock int64, clock Clock) *half {
 		i:     i,
 		clock: clock,
 		pool:  workers,
+		bufs:  make(chan struct{}, detachedMultiple*workers),
 		s: sched.New(sched.Config{
 			Pool:     workers,
 			Cap:      workerCap(workers),
@@ -229,9 +239,11 @@ type storeHalf struct {
 	throttled  atomic.Int64 // nanoseconds
 	throughput atomic.Int64
 
-	// The fetch series: the callers that joined a fetch in flight, and the
-	// queued fetches a demand re-homed.
-	joined, rehomed atomic.Uint64
+	// The fetch series: the callers that joined a fetch in flight, the
+	// queued fetches a demand re-homed, the callers detached by reason, and
+	// the guesses detached for a demand.
+	joined, rehomed                           atomic.Uint64
+	detachedBehind, detachedClosed, preempted atomic.Uint64
 
 	// Health (RFC 3 §2.8): the direction's state, which only step changes,
 	// and the schedule of its own probes, under hmu; the snapshot step
@@ -328,10 +340,15 @@ func (h *half) addFlow(f *flow) {
 }
 
 // closeFlow takes the flow out of the scheduler, refusing its queued calls as
-// closed; its running ones finish.
+// closed; its running ones finish. A flow closed alone also cuts the other
+// flows' callers from its fetches and its callers from theirs (see
+// cutClosed); the syncer's Close lets every running fetch finish for all.
 func (h *half) closeFlow(f *flow) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if !f.p.closed.Load() {
+		h.cutClosed(f)
+	}
 	for _, e := range h.s.CloseFlow(sched.FlowKey(f.id)) {
 		h.refuse(e)
 	}
