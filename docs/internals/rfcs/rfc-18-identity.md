@@ -1047,7 +1047,8 @@ record's domain, and a directory record naming the installation's own name as
 its domain, later records included, are each refused at validation, naming the
 other ([RFC 13 Appendix B](rfc-13-configuration.md#Appendix%20B%20%E2%80%94%20the%20settings)).
 
-> decision: with no directory configured, any domain is local. A client that is
+> decision: with no directory applied, any domain is local; a first directory
+> record that is refused leaves none applied. A client that is
 > given no domain may send its own workgroup, as Samba's does, and refusing it
 > would refuse a right password. No other source could decide the sign-in, and
 > the response is still verified with the domain as sent. Samba's standalone
