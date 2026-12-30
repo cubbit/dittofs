@@ -3522,22 +3522,26 @@ waiter does ([RFC 14 §2.10](rfc-14-open-state.md#2.10%20Lock%20waiters)).
 does.** `Lock` and `TestLock` call it. Through an open, a lock state or a delegation it decides nothing more: open state's
 opener check, the call's principal against the open's
 ([§3.1](#3.1%20Operations)), is the whole check, as the open was authorised
-for its access when it was granted. Under no open — an anonymous `OpenRef`,
+for its access when it was granted. An open named by its ID may have been granted neither read data
+nor write data: a `Lock` or an `Unlock` through one is `ErrAccess`. Under no open — an anonymous `OpenRef`,
 NLM's — it calls `Files.Authorize` for the caller afresh, with no parent,
 wanting read data, and a caller who owns the file **MUST** be admitted without
 it, within the caller's share access. An exclusive lock asks no more than a shared one, and a test is decided as
-a shared lock. `CancelLock` and `Unlock` do not call it: they decide no right,
-as they only give up what the owner holds.
+a shared lock. `CancelLock` and `Unlock` do not call it: they decide no right
+of the caller's, as they only give up what the owner holds.
 
 > decision: a lock under no open is decided as RFC 19 §3.8's: read data or
 > ownership of the file, for a shared range, an exclusive one or a test alike.
 > Asking write data for an exclusive range would refuse the lock-then-write of
 > a file opened for read and later reopened for write. Through an open or a
 > lock state, open state's opener check is the whole check, as the open was
-> authorised for its access when granted; an unlock or a cancel decides no
-> right, as it only gives up what the owner holds. The no-open rule moves only
-> with RFC 19 §3.8's; the rest is overturned if a client is seen locking
-> through an open a range of access the open was not granted.
+> authorised for its access when granted, but for an open named by its ID, an
+> SMB client's, which locks and unlocks only where it was granted read data or
+> write data ([RFC 22 §7](rfc-22-smb.md#7.%20Byte-range%20locks)): it may have
+> been granted neither, as no NFSv4 open is. An unlock or a cancel decides no
+> right of the caller's, as it only gives up what the owner holds. The no-open
+> rule moves only with RFC 19 §3.8's; the rest is overturned if a client is seen
+> locking through an open a range of access the open was not granted.
 
 ## 6. Invariants, and the test of each
 
