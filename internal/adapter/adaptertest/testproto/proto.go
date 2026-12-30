@@ -201,6 +201,9 @@ func (p *Protocol) Tables() []*core.OpTable {
 // Header and Router alone on Bare.
 func (p *Protocol) NewConn(c *core.Conn) core.Stages {
 	cs := &connState{p: p, c: c}
+	if c != nil { // as there is none at the seam
+		c.SetSession(func() string { return p.reg.carried(cs) })
+	}
 	if p.bare {
 		return core.Stages{
 			Header:   headerCodec{c: c, up: p.up},

@@ -65,7 +65,7 @@ func TestASessionInSetupWaitsAMinute(t *testing.T) {
 		room := resources.NewBudget("connection", 1<<20)
 		var ended endings
 		r := NewRegistry(new(atomic.Uint64), func() uint64 { return 0 }, room, ended.end)
-		c := r.Connect(netip.Addr{}, func(string) {})
+		c := r.Connect(netip.Addr{})
 		in, tok := begun(t, c)
 		time.Sleep(time.Minute - time.Nanosecond)
 		if s, _, done, err := c.SignIn(t.Context(), in.ID, nil, tok); err != nil || done == nil || s != in {
@@ -128,7 +128,7 @@ func TestASessionInSetupWaitsAMinute(t *testing.T) {
 // whose keys derive from nothing, which anyone can sign for.
 func TestASignInWithNoKeyFails(t *testing.T) {
 	room := resources.NewBudget("connection", 1<<20)
-	c := NewRegistry(new(atomic.Uint64), func() uint64 { return 0 }, room, func(context.Context, *Session, bool) {}).Connect(netip.Addr{}, func(string) {})
+	c := NewRegistry(new(atomic.Uint64), func() uint64 { return 0 }, room, func(context.Context, *Session, bool) {}).Connect(netip.Addr{})
 	init := gsstest.NTLM("admin", "secret", "")
 	newMech := func() gss.Mechanism { return gss.NTLM(vfstest.Null{}, vfs.SignInStep{}, rand.Reader) }
 	tok, _, err := init.Step(t.Context(), nil)
@@ -169,7 +169,7 @@ func (m *panics) Step(ctx context.Context, in []byte) ([]byte, bool, error) {
 func TestASignInThatPanicsLeavesNoSession(t *testing.T) {
 	for legs := range 2 {
 		room := resources.NewBudget("connection", 1<<20)
-		c := NewRegistry(new(atomic.Uint64), func() uint64 { return 0 }, room, func(context.Context, *Session, bool) {}).Connect(netip.Addr{}, func(string) {})
+		c := NewRegistry(new(atomic.Uint64), func() uint64 { return 0 }, room, func(context.Context, *Session, bool) {}).Connect(netip.Addr{})
 		init, newMech := anonymous()
 		tok, _, err := init.Step(t.Context(), nil)
 		if err != nil {
@@ -208,7 +208,7 @@ func TestASignInThatPanicsLeavesNoSession(t *testing.T) {
 func TestALegTooManyChangesNothing(t *testing.T) {
 	var ended endings
 	r := endingWith(ended.end)
-	c := r.Connect(netip.Addr{}, func(string) {})
+	c := r.Connect(netip.Addr{})
 	s, tok := begun(t, c)
 	if _, _, done, err := c.SignIn(t.Context(), s.ID, nil, tok); err != nil || done == nil {
 		t.Fatalf("the last leg = done %+v, %v; want the sign-in over", done, err)

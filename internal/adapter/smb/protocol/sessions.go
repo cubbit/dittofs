@@ -84,11 +84,9 @@ func NewRegistry(ids *atomic.Uint64, epoch func() uint64, room *resources.Budget
 	return &Registry{ids: ids, epoch: epoch, room: room, end: end, byID: map[uint64]*registered{}}
 }
 
-// Connect is the sessions of a new connection from client: none. show is told
-// those it carries, as core.Conn's SetSession takes them, whenever one joins or
-// leaves.
-func (r *Registry) Connect(client netip.Addr, show func(sessions string)) *ConnSessions {
-	c := &ConnSessions{r: r, client: client, show: show, held: map[uint64]*Held{}}
+// Connect is the sessions of a new connection from client: none.
+func (r *Registry) Connect(client netip.Addr) *ConnSessions {
+	c := &ConnSessions{r: r, client: client, held: map[uint64]*Held{}}
 	c.signIns = gss.NewHeldExchanges(maxSetups, setupWait, r.room, client, func(k gss.Key) {
 		// The client went away: nothing is left at the service, so this waits for nothing.
 		_ = r.End(context.Background(), binary.BigEndian.Uint64([]byte(k)), false)
@@ -158,9 +156,6 @@ func (r *Registry) End(ctx context.Context, session uint64, logoff bool) error {
 			return ctx.Err()
 		}
 	}
-	for _, c := range on {
-		c.tell()
-	}
 	r.cleanUp(ctx, session, e, logoff)
 	return nil
 }
@@ -185,16 +180,13 @@ func (r *Registry) cleanUp(ctx context.Context, session uint64, e *registered, l
 // those bound to it.
 type ConnSessions struct {
 	r       *Registry
-	client  netip.Addr // what its sessions and sign-ins are charged for
-	show    func(sessions string)
+	client  netip.Addr     // what its sessions and sign-ins are charged for
 	signIns *gss.Exchanges // of the sessions in setup, each under its session's key
 	closed  bool           // guarded by r.mu
 
 	mu      sync.RWMutex // held alone to read, and inside r.mu to write
 	held    map[uint64]*Held
 	carried []uint64 // those of held that are set up, in the order they joined
-
-	telling sync.Mutex // taken before mu, so what show is told last is what holds
 }
 
 // Held is what the connection holds of session, with no Session in it while that
@@ -317,11 +309,7 @@ func (c *ConnSessions) join(session uint64, as func(*registered) *Held) bool {
 		c.mu.Unlock()
 	}
 	c.r.mu.Unlock()
-	if h == nil {
-		return false
-	}
-	c.tell()
-	return true
+	return h != nil
 }
 
 // Close takes the connection, which is closing, off every session it holds, and
@@ -344,7 +332,6 @@ func (c *ConnSessions) Close(ctx context.Context) {
 	c.held, c.carried = nil, nil
 	c.mu.Unlock()
 	c.r.mu.Unlock()
-	c.tell()
 	var wg sync.WaitGroup
 	for id, e := range last {
 		wg.Go(func() { c.r.cleanUp(ctx, id, e, false) })
@@ -366,14 +353,9 @@ func (c *ConnSessions) drop(session uint64) {
 	c.carried = slices.DeleteFunc(c.carried, func(id uint64) bool { return id == session })
 }
 
-// tell tells show the sessions the connection carries now.
-//
-// ponytail: each sign-in and logoff writes the whole list anew, so what a connection's
-// sign-ins cost grows with the square of its sessions; have show take a function, and
-// write the list when it is read, once hosts of thousands of sessions sign in often.
-func (c *ConnSessions) tell() {
-	c.telling.Lock()
-	defer c.telling.Unlock()
+// Carried is the sessions the connection carries now, as core.Conn's SetSession has
+// them.
+func (c *ConnSessions) Carried() string {
 	c.mu.RLock()
 	carried := slices.Clone(c.carried)
 	c.mu.RUnlock()
@@ -381,5 +363,5 @@ func (c *ConnSessions) tell() {
 	for i, id := range carried {
 		ids[i] = fmt.Sprintf("%016x", id)
 	}
-	c.show(strings.Join(ids, ","))
+	return strings.Join(ids, ",")
 }

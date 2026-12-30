@@ -37,7 +37,7 @@ type Conn struct {
 	accept     *bound                 // the bound socket that accepted it, whose removal closes it; a hook's connection names none
 	service    string                 // the first service its listener names, which the client list reports
 	since      time.Time              // accepted at
-	session    atomic.Pointer[string] // what SetSession was last told; nil before
+	session    func() string          // what SetSession was given, before the connection is listed; nil for none
 	datagram   bool                   // a datagram's connection of one record (datagram.go): no series, and no client list
 	charge     *resources.Reservation // the connection-state charge the accept loop took; nil for none
 	count      *resources.ConnLimit   // the node's connection count admission took it from, given back at the teardown; nil where admission took none, a hook's socket
@@ -302,14 +302,14 @@ func (c *Conn) Local() netip.Addr {
 // protocol's whole shape; NewConn reads its own from it.
 func (c *Conn) Settings() settings.Settings { return c.snap }
 
-// SetSession replaces the text ConnInfo.Session reports (RFC 20 section 3.4).
-// The protocol calls it whenever a session joins or leaves the connection, with
-// every session the connection then carries: each one's wire ID in hex, 16
-// digits for SMB and 32 for NFSv4.1, comma-separated, in the order bound, and
-// empty for none. The text holds no key, token, user name or principal. The
-// calls for one connection are made in the order of the changes. It is safe to
-// call while Connections reads, and core neither parses nor logs the text.
-func (c *Conn) SetSession(s string) { c.session.Store(&s) }
+// SetSession has ConnInfo.Session report what sessions answers (RFC 20 section
+// 3.4), which core asks for each time the connections are listed, whatever the
+// protocol does meanwhile. The protocol calls it once, from NewConn. The answer is
+// every session the connection carries at that moment: each one's wire ID in hex,
+// 16 digits for SMB and 32 for NFSv4.1, comma-separated, in the order bound, and
+// empty for none. The text holds no key, token, user name or principal, and core
+// neither parses nor logs it.
+func (c *Conn) SetSession(sessions func() string) { c.session = sessions }
 
 // Close ends the connection for a protocol violation the protocol finds: an
 // SMB message that fails decryption, a second NEGOTIATE, a moved continuously
