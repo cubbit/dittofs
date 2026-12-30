@@ -564,6 +564,10 @@ func TestASignInWithNoRoomSaysSo(t *testing.T) {
 	_, a := serve(t, d) // on the address its client connects from
 	c := on311(t, a)
 	negotiated, before, room := c.hash, d.Budgets.Connection.Reserved(), d.Budgets.Connection
+	first, _, err := wrapped(bare()).Step(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name string
 		fill func() (resources.Reservation, error)
@@ -577,7 +581,7 @@ func TestASignInWithNoRoomSaysSo(t *testing.T) {
 			t.Fatal(err)
 		}
 		c.session, c.hash = 0, negotiated
-		if r := c.signsIn(t, wrapped(bare())); r.status != statusInsufficientResources || !bytes.Equal(r.body, errorBody) {
+		if r := c.leg(t, first); r.status != statusInsufficientResources || !bytes.Equal(r.body, errorBody) {
 			t.Errorf("a first leg %s was answered %+v, want STATUS_INSUFFICIENT_RESOURCES with an ERROR's body", tc.name, r)
 		}
 		rest.Release()
@@ -588,6 +592,57 @@ func TestASignInWithNoRoomSaysSo(t *testing.T) {
 	c.session, c.hash = 0, negotiated
 	if r := c.signsIn(t, wrapped(bare())); r.status != 0 {
 		t.Errorf("a sign-in once there is room was answered %+v, want a success", r)
+	}
+}
+
+// A session is charged for the user and the groups its ticket names, beside its
+// fixed cost, until it ends. One whose groups there is no room for is refused with
+// STATUS_INSUFFICIENT_RESOURCES, and leaves nothing. Catches a session that costs
+// the same whatever its user is in, and one that is set up, or keeps its charge,
+// though its groups found no room.
+func TestASessionIsChargedForItsUsersGroups(t *testing.T) {
+	const (
+		cifs    = "cifs/nas.test"
+		carol   = "S-1-5-21-1-2-3-1105"
+		groups  = 300
+		sidLen  = 28      // a domain's SID with a RID (MS-DTYP 2.4.2), the least one takes
+		session = 4 << 10 // the fixed cost
+		needs   = session + (groups+1)*sidLen
+	)
+	d := newDeps(t)
+	adaptertest.CheckLeaks(t, d.Budgets)
+	svc, realm := memory.WithRealm(t, "TEST.REALM", cifs)
+	svc.AddDomainUser(t, "carol", "carol@TEST.REALM", carol)
+	d.VFS = svc
+	_, a := serve(t, d)
+	c := on311(t, a)
+	negotiated, room := c.hash, d.Budgets.Connection
+	before := room.Reserved()
+	signsIn := func() reply {
+		t.Helper()
+		k, err := gsstest.Kerberos(realm.APReq(memory.Ticket{Client: "carol", Service: cifs, End: time.Now().Add(time.Hour), UserSID: carol, Groups: groups}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.session, c.hash = 0, negotiated
+		return c.signsIn(t, gsstest.SPNEGO(gsstest.Offer{OID: gsstest.OIDKerberos, Mechanism: k}))
+	}
+	rest, err := room.ReserveFor(a.Addr(), connectionRoom/4-needs+1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := signsIn(); r.status != statusInsufficientResources {
+		t.Errorf("a sign-in whose groups there is no room for was answered %+v, want STATUS_INSUFFICIENT_RESOURCES", r)
+	}
+	rest.Release()
+	if held := room.Reserved(); held != before {
+		t.Errorf("%d bytes are charged after it, want the connection's %d", held, before)
+	}
+	if r := signsIn(); r.status != 0 {
+		t.Fatalf("a sign-in with room for them was answered %+v, want a success", r)
+	}
+	if held := room.Reserved() - before; held < needs {
+		t.Errorf("a session of a user in %d groups is charged %d bytes, want %d at least", groups, held, needs)
 	}
 }
 

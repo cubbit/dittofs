@@ -70,7 +70,7 @@ type Context struct {
 // over.
 //
 // decision: three setups that end after SignIn are not reported: one there is
-// no room to hold until its next leg, one whose client leaves before it is set
+// no room to hold, one whose client leaves before it is set
 // up, and one SignIn answered with no key it can use. The first two refuse
 // nothing of the user, who signs in again to have a session, and SignIn never
 // does the third. Overturned if an audit must pair each sign-in with a session.
@@ -95,7 +95,13 @@ func (c *Context) size() int64 {
 	if c == nil {
 		return 0
 	}
-	n := contextCost + len(c.Evidence.Name) + len(c.Guest) + len(c.Keys.Session) + len(c.Keys.Subkey) + len(c.Keys.APRep)
+	return contextCost + int64(len(c.Keys.Session)+len(c.Keys.Subkey)+len(c.Keys.APRep)) + c.IdentitySize()
+}
+
+// IdentitySize is the bytes c takes to say who the client is, its name and its
+// SIDs, which a session set up by c keeps for as long as it lasts.
+func (c *Context) IdentitySize() int64 {
+	n := len(c.Evidence.Name) + len(c.Guest)
 	for _, s := range c.Evidence.SIDs {
 		n += sidCost + subAuthorityCost*len(s.SubAuthorities)
 	}

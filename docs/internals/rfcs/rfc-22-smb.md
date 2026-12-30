@@ -782,7 +782,8 @@ one gateway node's memory; a client that loses the node signs in again.
   `SESSION_SETUP` that would start one more is answered
   `STATUS_INSUFFICIENT_RESOURCES`. So is one that would take what its client
   address's sessions hold, set up or not, past a quarter of the connection-state
-  pool ([RFC 24 §4.5](rfc-24-resources.md#4.5%20Sessions%20and%20reply%20caches)).
+  pool ([RFC 24 §4.5](rfc-24-resources.md#4.5%20Sessions%20and%20reply%20caches)),
+  and a last leg whose user's groups would, which leaves no session.
   A session in setup whose next leg does not
   arrive within **60 s** of the last is removed, and so is every one on a
   connection that closes; a later leg naming it is
