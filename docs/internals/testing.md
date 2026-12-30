@@ -1731,6 +1731,7 @@ Flags:
       --shard string                              test only shard I of N of the packages, as I/N, where a suite's packages gives patterns: dealt by a hash of the import path, after --changed or --packages narrowed them; the cell is named CELL/shard-I
       --skip strings                              skip these suites of the group
       --smb[=true|false]                          run the suite's smb option
+      --smb-pipeline-bench[=true|false]           run the suite's smb-pipeline-bench option
       --smb21[=true|false]                        run the suite's smb21 option
       --smoke[=true|false]                        run the suite's smoke option
       --stress[=true|false]                       run the suite's stress option

@@ -1,5 +1,6 @@
-// Package adaptertest holds what the adapters' tests share: the leak check,
-// and below it the test-only protocol the core is proven on.
+// Package adaptertest holds what the adapters' tests share: the leak check and
+// the pipelines' allocation gate, and below it the test-only protocol the core is
+// proven on.
 package adaptertest
 
 import (

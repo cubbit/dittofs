@@ -83,8 +83,9 @@ func WithKeytab(t testing.TB, keytab []byte) *Service {
 }
 
 // WithPassword is New whose SignIn accepts password by NTLM for "admin", the
-// share's administrator, on a server named DITTOFS and joined to no domain.
-func WithPassword(t *testing.T, password string) *Service {
+// share's administrator, on a server named DITTOFS and joined to no domain. It takes
+// a benchmark too.
+func WithPassword(t testing.TB, password string) *Service {
 	t.Helper()
 	return serve(t, creds{password: password}, entity.FoldIdentity)
 }

@@ -1,0 +1,11 @@
+internal/adapter/adaptertest/allocs_cell_test.go
+internal/adapter/adaptertest/allocs_test.go
+internal/adapter/adaptertest/allocs.go
+internal/adapter/adaptertest/leak.go
+internal/adapter/adaptertest/smbclient/client.go
+internal/adapter/core/bench_test.go
+internal/adapter/nfs/pipeline_bench_test.go
+internal/adapter/smb/pipeline_bench_test.go
+internal/adapter/smb/smb.go
+pkg/vfs/vfstest/memory/memory.go
+test/harness/plan/plan_test.go

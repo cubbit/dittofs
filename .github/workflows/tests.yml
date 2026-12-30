@@ -809,6 +809,10 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.shard == 2 }}
         run: '"$RUNNER_TEMP/dt" run unit/nfs-pipeline-bench --tier "$TIER" --ci --retry "$RETRY"'
 
+      - name: Run unit/smb-pipeline-bench
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.shard == 2 }}
+        run: '"$RUNNER_TEMP/dt" run unit/smb-pipeline-bench --tier "$TIER" --ci --retry "$RETRY"'
+
       - name: Run unit/carver-allocs
         if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.shard == 2 }}
         run: '"$RUNNER_TEMP/dt" run unit/carver-allocs --tier "$TIER" --ci --retry "$RETRY"'

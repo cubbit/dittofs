@@ -7,18 +7,11 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"os"
 	"runtime"
-	rtmetrics "runtime/metrics"
-	"slices"
-	"strconv"
-	"strings"
 	"testing"
 	"time"
 
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	"go.opentelemetry.io/otel/trace"
-	"math/rand/v2"
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsclient"
@@ -370,73 +363,11 @@ func replyResults(rec []byte, xid uint32) ([]byte, error) {
 	return rec[at+xdrWord:], nil
 }
 
-// gateRuns is how many times allocs runs a case, past AllocsPerRun's warm-up.
-const gateRuns = 1000
-
-// allocs is the allocations per request of gateRuns runs of the case on its
-// own server, tracing as tracing says. Each run waits for its request's end
-// on the server, so the last run's tail is counted. Over the same runs, the
-// warm-up's included, each request starts one goroutine, by the runtime's
-// count of goroutines created, and leaves none running once it has ended; t
-// fails otherwise (RFC 20 §6.10; RFC 24 §6.1).
-//
-// decision: both goroutine counts are the process's, averaged over the runs
-// and rounded down as AllocsPerRun rounds its count, so a goroutine the
-// process starts elsewhere meanwhile, a timer's, or the last run's own still
-// returning, is not charged to a request, and a goroutine a request starts or
-// leaves on fewer than every run passes. Overturned if a request is seen to
-// start or leave one on some runs only.
+// allocs is the allocations per request of the case on its own server, tracing
+// as tracing says.
 func (c pipelineCase) allocs(t *testing.T, b *resources.Budgets, tracing adapter.Deps) float64 {
 	t.Helper()
-	bc := newBenchConn(t, c, b, tracing)
-	before, live := goroutinesStarted(), runtime.NumGoroutine()
-	n := testing.AllocsPerRun(gateRuns, func() {
-		if err := bc.run(); err != nil {
-			t.Fatal(err)
-		}
-	})
-	if g := (goroutinesStarted() - before) / (gateRuns + 1); g != 1 {
-		t.Errorf("%s starts %d goroutines per request, want one: its request's", c.name, g)
-	}
-	if g := (runtime.NumGoroutine() - live) / (gateRuns + 1); g > 0 {
-		t.Errorf("%s leaves %d goroutines running per request once it has ended, want none", c.name, g)
-	}
-	return n
-}
-
-// goroutinesStarted is the runtime's count of the goroutines the process has
-// started.
-func goroutinesStarted() uint64 {
-	s := []rtmetrics.Sample{{Name: "/sched/goroutines-created:goroutines"}}
-	rtmetrics.Read(s)
-	return s[0].Value.Uint64()
-}
-
-// checkedIn is testdata/pipeline-allocs.txt: each case's allocations per
-// request.
-func checkedIn(t *testing.T) map[string]float64 {
-	t.Helper()
-	const file = "testdata/pipeline-allocs.txt"
-	b, err := os.ReadFile(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := map[string]float64{}
-	for line := range strings.Lines(string(b)) {
-		if strings.HasPrefix(line, "#") {
-			continue
-		}
-		fields := strings.Fields(line)
-		if len(fields) != 2 {
-			t.Fatalf("%s: %q is no case and count", file, line)
-		}
-		n, err := strconv.ParseFloat(fields[1], 64)
-		if err != nil {
-			t.Fatalf("%s: %q: %v", file, line, err)
-		}
-		want[fields[0]] = n
-	}
-	return want
+	return adaptertest.AllocsPerRecord(t, c.name, newBenchConn(t, c, b, tracing).run)
 }
 
 // NFS's pipeline allocates per request the number checked in, which may only
@@ -454,35 +385,15 @@ func TestPipelineAllocs(t *testing.T) {
 	// session does.
 	adaptertest.CheckLeaks(t, nil)
 	b := adaptertest.Budgets()
-	want := checkedIn(t)
-	src := rand.NewChaCha8([32]byte{7})
-	unsampled := adapter.Deps{Tracer: sdktrace.NewTracerProvider().Tracer("gate"), SampleRatio: 0.01, TraceIDs: func() (id trace.TraceID) {
-		binary.BigEndian.PutUint64(id[:8], src.Uint64())
-		// Bit 63 of the low eight bytes set, so the ratio rule rejects every
-		// request, the warm-up's and the setup's included.
-		binary.BigEndian.PutUint64(id[8:], src.Uint64()|1<<63)
-		return id
-	}}
+	unsampled := adaptertest.Unsampled(sdktrace.NewTracerProvider().Tracer("gate"))
+	off := map[string]float64{}
 	for _, c := range pipelineCases {
-		off := c.allocs(t, b, adapter.Deps{})
-		w, ok := want[c.name]
-		switch {
-		case !ok:
-			t.Errorf("%s allocates %v times per request, and testdata/pipeline-allocs.txt has no number for it", c.name, off)
-		case off > w:
-			t.Errorf("%s allocates %v times per request, past the %v checked in", c.name, off, w)
-		case off < w:
-			t.Errorf("%s allocates %v times per request, below the %v checked in: lower it in testdata/pipeline-allocs.txt", c.name, off, w)
-		}
-		if n := c.allocs(t, b, unsampled); n != off {
-			t.Errorf("%s unsampled at ratio 0.01 allocates %v times per request, %v with tracing off; want the same", c.name, n, off)
+		off[c.name] = c.allocs(t, b, adapter.Deps{})
+		if n := c.allocs(t, b, unsampled); n != off[c.name] {
+			t.Errorf("%s unsampled at ratio 0.01 allocates %v times per request, %v with tracing off; want the same", c.name, n, off[c.name])
 		}
 	}
-	for name := range want {
-		if !slices.ContainsFunc(pipelineCases, func(c pipelineCase) bool { return c.name == name }) {
-			t.Errorf("testdata/pipeline-allocs.txt has a number for %s, which is no case of pipelineCases: remove it", name)
-		}
-	}
+	adaptertest.CheckAllocs(t, "testdata/pipeline-allocs.txt", off)
 }
 
 // BenchmarkPipeline reports ns and allocations per request of each pipelineCases

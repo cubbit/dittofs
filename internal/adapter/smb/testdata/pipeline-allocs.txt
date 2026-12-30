@@ -1,0 +1,7 @@
+# Allocations per record sent, a chain's members together, of TestPipelineAllocs' cases,
+# in a session that signs, over a service that answers at once, with tracing off and
+# every log line dropped. A number may only fall (RFC 20 §6.10).
+create-query-info-close 94
+query-info 34
+read-64k 26
+write-64k 25

@@ -39,6 +39,11 @@ func New(d adapter.Deps, s settings.SMB) (*core.Server, error) {
 	if len(missing) > 0 {
 		return nil, fmt.Errorf("smb: %s required", strings.Join(missing, ", "))
 	}
+	return build(d, s)
+}
+
+// build is New's adapter once d and s are checked.
+func build(d adapter.Deps, s settings.SMB) (*core.Server, error) {
 	now := time.Now
 	if d.Clock != nil {
 		now = d.Clock.Now

@@ -235,9 +235,9 @@ suites:
       journal-conformance-norace:
         cmd: go test -timeout=5m -tags=journal_conformance -run=^(TestCounted_AllocationsPerCall|TestCounted_OtherCallsAllocations|TestRFC1D_StatsCostIsFlat|TestStatsAfterOpenWalksNoLock) ./pkg/journal/conformance/
         tier: pr
-      # The adapters' allocation gates, which skip under -race, NFS's pipeline gate among them.
+      # The adapters' allocation gates, which skip under -race, the pipelines' among them.
       adapter-allocs:
-        cmd: go test -timeout=5m ./internal/adapter/adaptertest/testproto/ ./internal/adapter/core/ ./internal/adapter/gss/ ./internal/adapter/nfs/ ./internal/adapter/nfs/ops/v3/ ./internal/adapter/nfs/ops/v4/ ./internal/adapter/nfs/protocol/ ./pkg/resources/ ./internal/adapter/nfs/wire/ ./internal/adapter/smb/ops/ ./internal/adapter/smb/ops/ioctl/ ./internal/adapter/smb/protocol/ ./internal/adapter/smb/wire/ ./internal/adapter/translate/
+        cmd: go test -timeout=5m ./internal/adapter/adaptertest/testproto/ ./internal/adapter/core/ ./internal/adapter/gss/ ./internal/adapter/nfs/ ./internal/adapter/nfs/ops/v3/ ./internal/adapter/nfs/ops/v4/ ./internal/adapter/nfs/protocol/ ./pkg/resources/ ./internal/adapter/nfs/wire/ ./internal/adapter/smb/ ./internal/adapter/smb/ops/ ./internal/adapter/smb/ops/ioctl/ ./internal/adapter/smb/protocol/ ./internal/adapter/smb/wire/ ./internal/adapter/translate/
       # NFS's pipeline micro-benchmark, NFSv3 and NFSv4.1 over loopback against a null service,
       # reporting ns and allocations per request on every change, without -race; ns gates nothing
       # until a baseline is checked in, and adapter-allocs gates the allocations.
@@ -245,6 +245,10 @@ suites:
       # benchmark, which a go-json cell grades as failed.
       nfs-pipeline-bench:
         cmd: go test -timeout=5m -run=^$ -bench=^BenchmarkPipeline$ -benchtime=1000x ./internal/adapter/nfs/
+        format: exit
+      # SMB's, a request or a chain at a time in a session of 3.1.1 that signs.
+      smb-pipeline-bench:
+        cmd: go test -timeout=5m -run=^$ -bench=^BenchmarkPipeline$ -benchtime=1000x ./internal/adapter/smb/
         format: exit
       # The large clone and copy steps: 512 MiB and 4 GiB through the journal,
       # which skip under -race and -short, so they never share unit's raced run.

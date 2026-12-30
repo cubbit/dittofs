@@ -3,20 +3,16 @@ package core_test
 import (
 	"context"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/netip"
-	"os"
 	"runtime"
-	rtmetrics "runtime/metrics"
-	"strconv"
-	"strings"
 	"sync/atomic"
 	"testing"
 
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	"go.opentelemetry.io/otel/trace"
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/testproto"
@@ -232,81 +228,27 @@ func (cl *client) exchange() error {
 	return nil
 }
 
-// gateRuns is how many times allocs runs a case, past AllocsPerRun's warm-up.
-const gateRuns = 1000
-
-// allocs is the allocations per record sent, its members together, of
-// gateRuns runs of the case on its own server, tracing as tracing says. Each
-// run waits for its request's end on the server before it returns, so the
-// last run's tail is counted: nothing running on its pipeline, and the reply
-// budget, which nothing else holds, back at zero, the writer having released
-// each reply once written. Over the same runs, the warm-up's included, each
-// record starts one goroutine, its request's or its chain's, by the
-// runtime's count of goroutines created, and leaves none running once its
-// request has ended; t fails otherwise (RFC 20 §6.9, §6.10; RFC 24 §6.1).
-//
-// decision: both goroutine counts are the process's, averaged over the runs
-// and rounded down as AllocsPerRun rounds its count, so a goroutine the
-// process starts elsewhere meanwhile, a timer's, or the last run's own still
-// returning, is not charged to a record, and a goroutine a request starts or
-// leaves on fewer than every run passes. Overturned if a request is seen to
-// start or leave one on some runs only.
+// allocs is the allocations per record sent, its members together, of the case
+// on its own server, tracing as tracing says. Each run waits for its request's
+// end on the server before it returns: nothing running on its pipeline, and the
+// reply budget, which nothing else holds, back at zero, the writer having
+// released each reply once written.
 func (c pipelineCase) allocs(t *testing.T, b *resources.Budgets, tracing adapter.Deps) float64 {
 	t.Helper()
 	cl := newLoopback(t, c, b, tracing).dial()
 	p := core.ConnPipeline(cl.conn)
-	before, live := goroutinesStarted(), runtime.NumGoroutine()
-	n := testing.AllocsPerRun(gateRuns, func() {
+	return adaptertest.AllocsPerRecord(t, c.name, func() error {
 		if err := cl.exchange(); err != nil {
-			t.Fatal(err)
+			return err
 		}
 		for i := 0; p.Runs() > 0 || b.Reply.Reserved() > 0; i++ {
 			if i == 1<<24 {
-				t.Fatalf("%s: the request did not end: %d running, %d reply bytes reserved", c.name, p.Runs(), b.Reply.Reserved())
+				return fmt.Errorf("%s: the request did not end: %d running, %d reply bytes reserved", c.name, p.Runs(), b.Reply.Reserved())
 			}
 			runtime.Gosched()
 		}
+		return nil
 	})
-	if g := (goroutinesStarted() - before) / (gateRuns + 1); g != 1 {
-		t.Errorf("%s starts %d goroutines per record, want one: its request's or its chain's", c.name, g)
-	}
-	if g := (runtime.NumGoroutine() - live) / (gateRuns + 1); g > 0 {
-		t.Errorf("%s leaves %d goroutines running per record once its request has ended, want none", c.name, g)
-	}
-	return n
-}
-
-// goroutinesStarted is the runtime's count of the goroutines the process
-// has started.
-func goroutinesStarted() uint64 {
-	s := []rtmetrics.Sample{{Name: "/sched/goroutines-created:goroutines"}}
-	rtmetrics.Read(s)
-	return s[0].Value.Uint64()
-}
-
-// checkedIn is testdata/allocs: each case's allocations per record sent.
-func checkedIn(t *testing.T) map[string]float64 {
-	t.Helper()
-	b, err := os.ReadFile("testdata/allocs")
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := map[string]float64{}
-	for line := range strings.Lines(string(b)) {
-		if strings.HasPrefix(line, "#") {
-			continue
-		}
-		fields := strings.Fields(line)
-		if len(fields) != 2 {
-			t.Fatalf("testdata/allocs: %q is no case and count", line)
-		}
-		n, err := strconv.ParseFloat(fields[1], 64)
-		if err != nil {
-			t.Fatalf("testdata/allocs: %q: %v", line, err)
-		}
-		want[fields[0]] = n
-	}
-	return want
 }
 
 // The pipeline's allocations per record sent, at the numbers checked in, which
@@ -327,36 +269,18 @@ func TestPipelineAllocs(t *testing.T) {
 	}
 	b := budgets()
 	adaptertest.CheckLeaks(t, b)
-	want := checkedIn(t)
-	tracer, src := sdktrace.NewTracerProvider().Tracer("gate"), seeded(7)
-	unsampled := map[string]adapter.Deps{
-		"at ratio 0": {Tracer: tracer},
-		// Bit 63 of each ID's low eight bytes is set, so the ratio rule
-		// rejects every request, the warm-up's and the dial's included.
-		"at ratio 0.01": {Tracer: tracer, SampleRatio: 0.01, TraceIDs: func() trace.TraceID {
-			id := src()
-			id[8] |= 0x80
-			return id
-		}},
-	}
+	tracer := sdktrace.NewTracerProvider().Tracer("gate")
+	unsampled := map[string]adapter.Deps{"at ratio 0": {Tracer: tracer}, "at ratio 0.01": adaptertest.Unsampled(tracer)}
 	off := map[string]float64{}
 	for _, c := range gated {
 		off[c.name] = c.allocs(t, b, adapter.Deps{})
-		w, ok := want[c.name]
-		switch {
-		case !ok:
-			t.Errorf("%s allocates %v times per record, and testdata/allocs has no number for it", c.name, off[c.name])
-		case off[c.name] > w:
-			t.Errorf("%s allocates %v times per record, past the %v checked in", c.name, off[c.name], w)
-		case off[c.name] < w:
-			t.Errorf("%s allocates %v times per record, below the %v checked in: lower it in testdata/allocs", c.name, off[c.name], w)
-		}
 		for name, d := range unsampled {
 			if n := c.allocs(t, b, d); n != off[c.name] {
 				t.Errorf("%s unsampled %s allocates %v times per record, %v with tracing off; want the same", c.name, name, n, off[c.name])
 			}
 		}
 	}
+	adaptertest.CheckAllocs(t, "testdata/allocs", off)
 	refused := pipelineCase{name: "compound-v1-refused", version: 1, err: &vfs.Delay{Cause: vfs.DelayResources}, msgs: compoundV1, status: testproto.StatusDelay}
 	if n := refused.allocs(t, b, adapter.Deps{}); n != off["compound-v1"] {
 		t.Errorf("the compound refused ErrDelay of DelayResources allocates %v times per record, %v answered success; want the same", n, off["compound-v1"])
