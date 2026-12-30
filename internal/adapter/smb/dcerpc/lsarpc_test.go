@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/oiweiwei/go-msrpc/msrpc/dtyp"
 	lsad "github.com/oiweiwei/go-msrpc/msrpc/lsad/lsarpc/v0"
@@ -174,7 +175,8 @@ func (p authority) asking(names ...string) *lsat.LookupNames3Request {
 	q := &lsat.LookupNames3Request{Policy: p.policy, Count: uint32(len(names)), TranslatedSIDs: &lsat.TranslatedSIDsEx2{},
 		LookupLevel: workstation, ClientRevision: 2}
 	for _, n := range names {
-		q.Names = append(q.Names, &dtyp.UnicodeString{Length: uint16(2 * len(n)), MaximumLength: uint16(2 * len(n)), Buffer: n})
+		size := uint16(2 * len(utf16.Encode([]rune(n)))) // in bytes, of UTF-16 (MS-DTYP 2.3.10)
+		q.Names = append(q.Names, &dtyp.UnicodeString{Length: size, MaximumLength: size, Buffer: n})
 	}
 	return q
 }
@@ -551,6 +553,14 @@ func TestNamesAreFound(t *testing.T) {
 	if status != someNotMapped {
 		t.Errorf("a lookup of some names is answered %#x, want %#x", status, uint32(someNotMapped))
 	}
+	s.AddUser(t, "Zoë", 1001) // more bytes in UTF-8 than characters
+	zoe := testDomain + "-1001"
+	if got, status := p.names3(p.asking("Zoë")); status != success || !slices.Equal(got, []found{{aUser, "REF", testDomain, zoe}}) {
+		t.Errorf("a name past ASCII is answered %s with %#x, want its SID", show(got), status)
+	}
+	if got, _, status := p.sids2(zoe); status != success || !slices.Equal(got, []found{{aUser, "REF", testDomain, "Zoë"}}) {
+		t.Errorf("its SID is answered %s with %#x, want its name", show(got), status)
+	}
 	if got, _ := p.names3(p.asking("staff")); len(got) != 1 || got[0].use != aGroup {
 		t.Errorf("a group's name is answered %s, want a group", show(got))
 	}
@@ -667,6 +677,21 @@ func TestAFailedLookupIsNoUnknownAccount(t *testing.T) {
 				t.Errorf("names are answered %s with %#x, want none and %#x", show(got), status, uint32(ntInternalError))
 			}
 		})
+	}
+}
+
+// A name with no domain whose first try fails is not answered by the second: who
+// the installation has of that name is not known (RFC 18 §4.1).
+func TestAFailedFirstTryFailsTheName(t *testing.T) {
+	s, d := memory.WithDirectory(t)
+	d.AddUser(t, "carol", nil)
+	faults := vfstest.Faults(s)
+	p := policyOf(t, faults, signedIn(s), aSignedIn)
+	for _, name := range []string{"gone", "carol"} {
+		faults.Fail(vfs.OpFind, vfs.ErrUnavailable)
+		if got, status := p.names3(p.asking(name)); status != ntInternalError || got != nil {
+			t.Errorf("%s is answered %s with %#x, want none and %#x", name, show(got), status, uint32(ntInternalError))
+		}
 	}
 }
 
