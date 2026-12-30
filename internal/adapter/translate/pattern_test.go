@@ -98,3 +98,79 @@ func TestAPatternOfManyWildcardsEnds(t *testing.T) {
 		t.Error("a name with no b matches a pattern that ends in one")
 	}
 }
+
+// spells reports whether pattern matches name, a wildcard at a time as MS-FSA
+// 2.1.4.4 words them, trying every run a * or a < could take.
+func spells(pattern, name []rune) bool {
+	if len(pattern) == 0 {
+		return len(name) == 0
+	}
+	rest, most := pattern[1:], len(name)
+	switch pattern[0] {
+	case '<':
+		for i, c := range name {
+			if c == '.' {
+				most = i + 1 // the name's last period, once the loop ends
+			}
+		}
+		fallthrough
+	case '*':
+		for n := range most + 1 {
+			if spells(rest, name[n:]) {
+				return true
+			}
+		}
+		return false
+	case '>':
+		if len(name) == 0 || name[0] == '.' {
+			return spells(rest, name)
+		}
+	case '"':
+		if len(name) == 0 {
+			return spells(rest, name)
+		}
+		if name[0] != '.' {
+			return false
+		}
+	case '?':
+	default:
+		if len(name) == 0 || name[0] != pattern[0] {
+			return false
+		}
+	}
+	return len(name) > 0 && spells(rest, name[1:])
+}
+
+// FuzzPattern: a pattern taken matches a name where spells, a second matcher that
+// keeps no places, says it does, on a share that compares case and one that does
+// not, and again after another name.
+func FuzzPattern(f *testing.F) {
+	for _, pattern := range []string{"*", "*.*", "*.", "<", "<.txt", "<b", `<"<`, ">>>.txt", "ab>", `a"`, `"a`, "a?c", "*a*b*", "readme", "..", "É?", "<<>", "a/b"} {
+		for _, name := range []string{"a", "a.b", "a.b.txt", "README", "éa", ".", "ab."} {
+			f.Add(pattern, name)
+		}
+	}
+	f.Fuzz(func(t *testing.T, pattern, name string) {
+		// No name SMB shows holds a wildcard. spells takes time that doubles with each
+		// run, so few of them and a short name.
+		if strings.ContainsAny(name, wildcards) || len(name) > 32 || strings.Count(pattern, "*")+strings.Count(pattern, "<") > 4 {
+			return
+		}
+		for _, fold := range []vfs.FoldRule{1, vfs.FoldUpcase} {
+			p, err := NewPattern(pattern, fold)
+			if err != nil {
+				continue
+			}
+			folded := func(s string) []rune { return []rune(string(fold.Fold([]byte(s)))) }
+			for _, n := range []string{name, "a.b", name} {
+				want := pattern == "*.*" || spells(folded(pattern), folded(n))
+				if got := p.Match(n); got != want {
+					t.Errorf("fold %v: %q matches %q: %t, want %t", fold, pattern, n, got, want)
+				}
+			}
+			if wild := strings.ContainsAny(pattern, `*?<>"`); p.Wild() != wild {
+				t.Errorf("%q has a wildcard: %t, want %t", pattern, p.Wild(), wild)
+			}
+		}
+	})
+}

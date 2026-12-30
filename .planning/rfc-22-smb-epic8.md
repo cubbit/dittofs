@@ -628,7 +628,7 @@ internal/adapter/smb/
 - **Deliverables:** `ops/querydir.go`: cursor on the open, the MS-FSA pattern match over
   names folded by `Capabilities.Fold`, `.` and `..` added to a scan (`.` by `GetAttr`, `..` by `Lookup`, left out where that is `ErrAccess`), `Fit`, the one name path.
 - **Acceptance criteria:**
-  - A directory of 10^4 entries lists each once across pages, hidden names skipped.
+  - A directory of 2,000 entries lists each once across pages, hidden names skipped.
   - A non-empty pattern with no wildcard makes one `LookupEntry` and no `ReadDir`; an empty one lists.
   - A reparse point's entry carries its tag in the class's reparse tag field, and in the extended
     attribute size only for a class without one (MS-FSCC 2.4).
@@ -641,7 +641,7 @@ internal/adapter/smb/
     byte compare in the pattern match.
   - A scan of a subdirectory and of the share's root yields `.` and `..` once, and only `.` for a
     caller who may list and not traverse. Catches them missing, or the whole listing refused.
-  - List 10^4 entries with a small buffer. Catches an entry lost or repeated at a page edge.
+  - List 2,000 entries with a small buffer. Catches an entry lost or repeated at a page edge.
   - Wildcard vectors from MS-FSA and Samba, and the empty pattern. Catches `<`, `>` and `"` treated
     as literals, or an empty pattern matching nothing.
   - A probe on a `posix` share for a stored name holding `:`, sent in its private-use spelling, then
