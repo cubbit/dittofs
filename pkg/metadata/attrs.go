@@ -180,7 +180,7 @@ func (f Files) setAttrs(ctx context.Context, id entity.Identity, h entity.Handle
 		// With a stored ACL a chmod merges into it, refused whole past the
 		// entry limit, and the mode stored, as after a chown, is the one the
 		// ACL implies for the file's owner, the special bits kept but for
-		// those a new execute clears below (RFC 19 §4.3). A set naming the
+		// those setIDRefused names (RFC 19 §4.3). A set naming the
 		// access list stores the list as sent instead, so a mode sent beside
 		// it merges nothing and gives only its special bits.
 		if acl != nil || a.Changes(entity.AttrMode) || next.Owner != file.Owner {
@@ -190,6 +190,7 @@ func (f Files) setAttrs(ctx context.Context, id entity.Identity, h entity.Handle
 			// the client's, defaulted only if its flags say so.
 			sent := acl != nil && acl.Parts&entity.ACLAccess != 0
 			list := entity.ACLFromMode(next.Mode&entity.ModeRWX, file.IsDir())
+			before := entity.ACLFromMode(file.Mode&entity.ModeRWX, file.IsDir())
 			if !sent {
 				list.Flags = entity.ACLDefaulted
 			}
@@ -201,6 +202,7 @@ func (f Files) setAttrs(ctx context.Context, id entity.Identity, h entity.Handle
 				if list, err = decodeACL(b); err != nil {
 					return err
 				}
+				before = list
 			}
 			if acl != nil {
 				set, err := folded(tx, *acl, next)
@@ -223,7 +225,7 @@ func (f Files) setAttrs(ctx context.Context, id entity.Identity, h entity.Handle
 			if has || acl != nil {
 				next.Mode = next.Mode&^entity.ModeRWX | list.Mode(next.Owner)
 			}
-			next.Mode &^= setIDRefused(id, file, next)
+			next.Mode &^= setIDRefused(id, file, next, sent && !sameRunners(before, list))
 		}
 		if truncating {
 			next.Mode &^= (file.Mode&^file.ClearSetID() | next.Mode&^next.ClearSetID()) &^ named
@@ -238,24 +240,47 @@ func (f Files) setAttrs(ctx context.Context, id entity.Identity, h entity.Handle
 	return out, err
 }
 
-// setIDRefused is the setuid and setgid that a change of was to next by id puts
-// in effect and id may not set: execute given beside a bit makes a program of the
-// file, as setting the bit does (RFC 7 §2.4). Setuid is in effect once anybody may
-// execute the file, setgid once its group may: it marks mandatory locking until
-// then. A directory runs nothing.
-func setIDRefused(id entity.Identity, was, next entity.File) uint32 {
+// setIDRefused is the setuid and setgid that a change of was to next by id leaves
+// in effect and id may not set, where the change gives execute: by a class of the
+// mode that gains it, or by relisted, an access list set whose entries for execute
+// are not the ones before. That makes a program of the file for more callers, as
+// setting the bit does (RFC 7 §2.4). Setuid is in effect once anybody may execute
+// the file, setgid once its group may: it marks mandatory locking until then. A
+// directory runs nothing.
+func setIDRefused(id entity.Identity, was, next entity.File, relisted bool) uint32 {
 	const execute, groupExecute = 0o111, 0o010
-	if next.IsDir() || id.Privileged {
+	if next.IsDir() || id.Privileged || !relisted && next.Mode&^was.Mode&execute == 0 {
 		return 0
 	}
-	var begun uint32
-	if id.Principal != was.Owner && was.Mode&execute == 0 && next.Mode&execute != 0 {
-		begun |= entity.ModeSetuid
+	var refused uint32
+	if id.Principal != was.Owner && next.Mode&execute != 0 {
+		refused |= entity.ModeSetuid
 	}
-	if (id.Principal != was.Owner || !id.InGroup(next.Group)) && was.Mode&groupExecute == 0 && next.Mode&groupExecute != 0 {
-		begun |= entity.ModeSetgid
+	if (id.Principal != was.Owner || !id.InGroup(next.Group)) && next.Mode&groupExecute != 0 {
+		refused |= entity.ModeSetgid
 	}
-	return begun
+	return refused
+}
+
+// sameRunners reports that a and b have the same effective entries for execute in
+// the same order, so whoever may execute a file under one may under the other. The
+// mode does not tell: its group bits show that some named principal has execute, and
+// not which.
+//
+// decision: entries that only take execute away count as giving it. Whether they do
+// depends on the groups of each caller, and the owner can set the bit again. Compare
+// what each list grants if a tool is found that narrows such a program's list and
+// needs its bit kept.
+func sameRunners(a, b entity.ACL) bool {
+	runners := func(l entity.ACL) (out []entity.ACE) {
+		for _, e := range l.Entries {
+			if e.Effective() && e.Mask&entity.Execute != 0 {
+				out = append(out, entity.ACE{Type: e.Type, Who: e.Who})
+			}
+		}
+		return out
+	}
+	return slices.Equal(runners(a), runners(b))
 }
 
 // OverwriteMarkers sets the markers of the file h names that mask names to what
@@ -733,9 +758,13 @@ func (f Files) SetACL(ctx context.Context, id entity.Identity, h entity.Handle, 
 		if err := authorize(tx, id, file, entity.WriteACL); err != nil {
 			return err
 		}
+		before, err := aclOf(tx, file)
+		if err != nil {
+			return err
+		}
 		was := file
 		file.Mode = file.Mode&^entity.ModeRWX | acl.Mode(file.Owner)
-		file.Mode &^= setIDRefused(id, was, file)
+		file.Mode &^= setIDRefused(id, was, file, !sameRunners(before, acl))
 		changed(tx, &file)
 		if err := tx.Set(aclKey(share, file.ID), encodeACL(acl)); err != nil {
 			return err

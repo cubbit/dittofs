@@ -600,12 +600,14 @@ names the group new entries take, and grants nothing to run.
 
 **Execute given beside setuid or setgid asks what setting the bit asks.** On a
 non-directory a caller who is neither the owner nor privileged sets neither bit.
-A file that already has one becomes a program that runs with it once it can be
-executed: with setuid by anybody, with setgid by its group. So a change that
-first gives that execute, by a mode, by a mode under a mask that does not name
-the bit, or by an access list, **MUST** clear the bit where its caller could not
-set it. A bit in effect before the change stays, as does one still in no effect
-after it.
+A file that has one is a program that runs with it once it can be executed: with
+setuid by anybody, with setgid by its group. So a change that gives anybody
+execute, by a mode, by a mode under a mask that does not name the bit, or by an
+access list, **MUST** clear each bit that is then in effect and that its caller
+could not set, even where others could execute the file before. A change that
+gives no execute keeps both bits, and a bit still in no effect stays. An access
+list gives execute where its entries for execute are not the ones before it in
+their order, since the mode does not show which principals they name.
 
 The offload commit appears nowhere in that table, and **MUST NOT** ([RFC 6 §5.1](rfc-6-block-metadata.md#5.1%20No%20record%20is%20written%20by%20both%20paths)).
 Offloading changes where content is, not what it is, and a File it could write
@@ -2654,7 +2656,7 @@ order; the IDs are kept as issued, because other RFCs and tests cite them.
 | N19 | An exclusive create stores its verifier in `CreateVerifier`, never in a time; a retry with the same verifier succeeds until the first `SetAttrs` clears it. |
 | N20 | A file has only the names its entries hold: no short name is generated. |
 | N21 | A directory's change info is reported with `atomic` false. |
-| N22 | A create sets `Owner` to the caller's principal and `Group` to the credential's group, the principal's primary group or, with neither, the caller's own principal, for root and anonymous the group of their own number, or to the parent's group when the parent is setgid; a directory created under a setgid parent is setgid; a non-directory keeps setgid at create or `chmod` only when the caller is in its group or privileged, and a setuid or setgid that a change's execute puts in effect only when the caller may set it; no fixed default group is ever assigned. |
+| N22 | A create sets `Owner` to the caller's principal and `Group` to the credential's group, the principal's primary group or, with neither, the caller's own principal, for root and anonymous the group of their own number, or to the parent's group when the parent is setgid; a directory created under a setgid parent is setgid; a non-directory keeps setgid at create or `chmod` only when the caller is in its group or privileged, and a setuid or setgid in effect past a change that gives execute only when the caller may set it; no fixed default group is ever assigned. |
 | N23 | `Version` is drawn from the counter of the journal at the file's primary, stored in its own transaction with a floor entry at that `Version` for every change, attribute-only ones included and only a read's move of `Access` apart ([§9.2](#9.2%20Timestamps)) — a transaction that finds the stored `Version` at or above its drawn one re-draws instead — each File's from its own journal, a new file's included, and never moves backward or repeats across restarts, moves and failovers; `Change` and server-chosen times never move backward; a client-given time is stored as given; no open suspends `Change`. |
 | N24 | An explicit `Modify` or `Access` is applied in an existence commit after every write staged before it. |
 | N25 | An unprivileged caller's write, truncate, deallocate, clone or copy into a regular file — the owner's included — and any change of the owner or group of a file that is not a directory, clears setuid, and setgid with group execute, before the change is staged. |

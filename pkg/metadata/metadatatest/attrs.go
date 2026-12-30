@@ -1620,9 +1620,9 @@ func testModeMask(t *testing.T, kvo Opener) {
 
 // RFC 7 §2.4: execute given to a file that has setuid or setgid leaves only the bits
 // its caller may set, given under a mask that names neither bit or by an access list.
-// Catches a program made of such a file by one who may not make it by setting the
-// bit, and a bit lost that was in effect before, that still is not, or that is a
-// directory's.
+// Catches a program made of such a file, or opened to more callers, by one who may
+// not make it by setting the bit, and a bit lost to a change that gives no execute,
+// that is still in no effect, or that is a directory's.
 func testExecuteBesideSetID(t *testing.T, kvo Opener) {
 	f := newFS(t, kvo, entity.FoldIdentity)
 	files := f.s.Files()
@@ -1644,8 +1644,11 @@ func testExecuteBesideSetID(t *testing.T, kvo Opener) {
 		{"another, in its group", alice, dave, regular, 0o2640, 0o010, 0o650},
 		{"another, not to its group", alice, bob, regular, 0o6640, 0o001, 0o2641},
 		{"another, read alone", alice, bob, regular, 0o6640, 0o004, 0o6644},
-		{"another, beside both in effect", alice, bob, regular, 0o6750, 0o001, 0o6751},
-		{"another, beside setuid in effect", alice, bob, regular, 0o6700, 0o010, 0o4710},
+		{"another, beside both in effect", alice, bob, regular, 0o6750, 0o001, 0o751},
+		{"another, beside setuid in effect", alice, bob, regular, 0o6700, 0o010, 0o710},
+		{"another, read alone beside both in effect", alice, bob, regular, 0o6750, 0o004, 0o6754},
+		{"its owner, not in its group, beside both in effect", alice, alice, regular, 0o6750, 0o001, 0o4751},
+		{"its owner, in its group, beside both in effect", erin, erin, regular, 0o6750, 0o001, 0o6751},
 		{"a privileged caller", alice, f.admin, regular, 0o6640, 0o110, 0o6750},
 		{"another, on a directory", alice, bob, directory, 0o6640, 0o010, 0o6650},
 	} {
@@ -1670,6 +1673,42 @@ func testExecuteBesideSetID(t *testing.T, kvo Opener) {
 			got, err := change(h, &entity.OpenGrant{File: file.ID, Granted: entity.WriteACL, Privileged: c.by.Privileged})
 			if err != nil || got.Mode != c.want {
 				t.Errorf("%s, %s: %o given to a %o file left %o, %v; want %o", c.name, form, c.give, c.mode, got.Mode, err, c.want)
+			}
+		}
+	}
+	// The mode's group bits show every named principal's rights together, so a list can
+	// give execute to one more and leave the mode as it was.
+	list := func(mode uint32, first ...entity.ACE) entity.ACL {
+		l := entity.ACLFromMode(mode, false)
+		l.Entries = append(append(first, l.Entries...), allow(bob.Principal, entity.WriteACL))
+		return l
+	}
+	denied := entity.ACE{Type: entity.ACEDeny, Mask: entity.Execute, Who: dave.Principal}
+	for name, c := range map[string]struct {
+		from, to entity.ACL
+		want     uint32
+	}{
+		"read for one more":           {list(0o750), list(0o750, allow(dave.Principal, entity.ReadData)), 0o6750},
+		"execute for one more":        {list(0o750), list(0o750, allow(dave.Principal, entity.Execute)), 0o750},
+		"execute not denied any more": {list(0o750, denied), list(0o750), 0o750},
+		"execute for another instead": {list(0o750, allow(erin.Principal, entity.Execute)), list(0o750, allow(dave.Principal, entity.Execute)), 0o750},
+		"execute given, not denied":   {list(0o750, denied), list(0o750, allow(dave.Principal, entity.Execute)), 0o750},
+		"execute for nobody":          {list(0o750), list(0o640), 0o6640},
+	} {
+		for form, set := range map[string]func(entity.Handle) (entity.File, error){
+			"by an access list": func(h entity.Handle) (entity.File, error) {
+				return files.SetAttrs(ctx, bob, h, entity.Attrs{}, nil, &entity.ACLSet{ACL: c.to, Parts: entity.ACLAccess}, nil)
+			},
+			"by a whole ACL": func(h entity.Handle) (entity.File, error) { return files.SetACL(ctx, bob, h, c.to) },
+		} {
+			h, _ := f.create(alice, pub, name+" "+form, regular(0o600))
+			must(t, errOf(files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithGroup(staff), nil, nil, nil)))
+			must(t, errOf(files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithMode(0o6750), nil, nil, nil)))
+			if file, err := files.SetACL(ctx, f.admin, h, c.from); err != nil || file.Mode != 0o6750 {
+				t.Fatalf("%s: a list set by a privileged caller left %o, %v; want 6750", name, file.Mode, err)
+			}
+			if got, err := set(h); err != nil || got.Mode != c.want {
+				t.Errorf("%s, %s, set by another than the owner: a 6750 file left %o, %v; want %o", name, form, got.Mode, err, c.want)
 			}
 		}
 	}
