@@ -473,7 +473,8 @@ internal/adapter/smb/dcerpc/
     the wait only if it merges first.
   - A peek answers at once, on an empty pipe too: connected, the bytes waiting, no message count, and
     what fits of the bytes, which stay.
-  - Parked `READ`s of one pipe are answered in the order they arrived.
+  - Parked `READ`s of one pipe are answered in the order they reached the pipe, which is the client's
+    where it waits for one to be parked before it sends the next.
   - `CANCEL`, `CLOSE`, a disconnect, a `LOGOFF`, a failed re-authentication, the connection's end
     and a drain each end a parked `READ` once; the last two answer nothing (RFC 22 §16.5).
   - However a pipe ends, its bytes return to the pool and its place to the connection.
