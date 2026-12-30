@@ -852,21 +852,51 @@ func (fs *Filesystem) SetACL(ctx context.Context, c vfs.Call, t vfs.Target, acl 
 }
 
 // Xattrs is h's xattrs, in name order; a pseudo directory holds none.
-func (fs *Filesystem) Xattrs(ctx context.Context, c vfs.Call, h vfs.Handle) ([]vfs.Xattr, error) {
+func (fs *Filesystem) Xattrs(ctx context.Context, c vfs.Call, h vfs.Handle) (xs []vfs.Xattr, err error) {
+	err = fs.readXattrs(ctx, c, vfs.OpXattrs, h, func(ctx context.Context, a *admitted) (err error) {
+		xs, err = fs.xattrs(ctx, a, h)
+		return err
+	})
+	return xs, err
+}
+
+// XattrSizes is a page of h's xattrs without their values, as the store's
+// Files.XattrSizes cuts it.
+func (fs *Filesystem) XattrSizes(ctx context.Context, c vfs.Call, h vfs.Handle, after []byte, room int) (xs []vfs.XattrSize, more bool, err error) {
+	err = fs.readXattrs(ctx, c, vfs.OpXattrSizes, h, func(ctx context.Context, a *admitted) (err error) {
+		xs, more, err = fs.meta.Files().XattrSizes(ctx, a.caller.Identity, h, after, room)
+		return storeErr(err)
+	})
+	return xs, more, err
+}
+
+// XattrValues is the xattrs of h that want names, as the store's
+// Files.XattrValues reads them.
+func (fs *Filesystem) XattrValues(ctx context.Context, c vfs.Call, h vfs.Handle, want []vfs.XattrSize) (xs []vfs.Xattr, err error) {
+	err = fs.readXattrs(ctx, c, vfs.OpXattrValues, h, func(ctx context.Context, a *admitted) (err error) {
+		xs, err = fs.meta.Files().XattrValues(ctx, a.caller.Identity, h, want)
+		return storeErr(err)
+	})
+	return xs, err
+}
+
+// readXattrs runs read once c is admitted to h and may read its xattrs. It
+// does not run it for a pseudo directory, which holds none.
+func (fs *Filesystem) readXattrs(ctx context.Context, c vfs.Call, op vfs.Op, h vfs.Handle, read func(context.Context, *admitted) error) error {
 	ctx, done, err := fs.enter(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer done()
 	a, release, err := fs.admitHandle(ctx, c, h)
 	if err != nil || a == nil {
-		return nil, fs.pseudoOnly(ctx, h, err)
+		return fs.pseudoOnly(ctx, h, err)
 	}
 	defer release()
-	if err := fs.authz.Decide(ctx, a.caller, vfs.OpXattrs, h, nil, nil, entity.ReadNamedAttrs); err != nil {
-		return nil, storeErr(err)
+	if err := fs.authz.Decide(ctx, a.caller, op, h, nil, nil, entity.ReadNamedAttrs); err != nil {
+		return storeErr(err)
 	}
-	return fs.xattrs(ctx, a, h)
+	return read(ctx, a)
 }
 
 func (fs *Filesystem) xattrs(ctx context.Context, a *admitted, h vfs.Handle) ([]vfs.Xattr, error) {

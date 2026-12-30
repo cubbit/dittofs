@@ -111,6 +111,13 @@ func (c *channel) calls() map[string]func(context.Context, vfs.Call) error {
 		},
 		"SetACL": func(ctx context.Context, v vfs.Call) error { return errOf(c.SetACL(ctx, v, file, vfs.ACL{})) },
 		"Xattrs": func(ctx context.Context, v vfs.Call) error { return errOf(c.Xattrs(ctx, v, ref.Handle)) },
+		"XattrSizes": func(ctx context.Context, v vfs.Call) error {
+			_, _, err := c.XattrSizes(ctx, v, ref.Handle, nil, 1)
+			return err
+		},
+		"XattrValues": func(ctx context.Context, v vfs.Call) error {
+			return errOf(c.XattrValues(ctx, v, ref.Handle, nil))
+		},
 		"SetXattr": func(ctx context.Context, v vfs.Call) error {
 			return errOf(c.SetXattr(ctx, v, file, x, vfs.XattrEither))
 		},

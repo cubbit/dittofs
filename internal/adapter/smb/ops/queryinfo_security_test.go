@@ -9,6 +9,8 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/smbharness"
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
+	"github.com/cubbit/dittofs/internal/adapter/translate"
+	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -39,7 +41,7 @@ func newSecured(t *testing.T) *secured {
 	f := &secured{opened: newOpened(t, 0)}
 	f.sidRig = newSIDRig(t, f.Mem)
 	f.asked = &asked{Service: f.calls}
-	f.table = Table(&Handlers{VFS: f.asked})
+	f.table = Table(&Handlers{VFS: f.asked, Replies: resources.NewWaitBudget("reply", 1<<20)})
 	f.h = f.file(t, "secured", f.alice, f.staff)
 	f.change(t, f.h, vfs.AttrChange{ACL: &vfs.ACLSet{
 		Parts: vfs.ACLAccess | vfs.ACLAudit,
@@ -178,6 +180,35 @@ func TestADescriptorIsNeverCut(t *testing.T) {
 		}
 		if status, body, _ := f.asks(t, c.v, id, askOwner|askGroup|askDACL, size); status != 0 || !bytes.Equal(body, infoBody(whole)) {
 			t.Errorf("%#x, the buffer it asked for: %#x, % x; want % x", c.v, uint32(status), body, infoBody(whole))
+		}
+	}
+}
+
+// A query charges the reply budget for the longest descriptor and its access list
+// before it reads the list, and gives it back once the answer is made. One the
+// budget has no room for reads nothing, and one that names no part is not
+// charged. RFC 24 §3.3.
+func TestADescriptorIsChargedBeforeItIsRead(t *testing.T) {
+	const most = 2 * translate.MaxDescriptor
+	f := newSecured(t)
+	id := f.open(t, "secured", readControl, 0)
+	for _, c := range []struct {
+		name    string
+		named   uint32
+		ceiling int64
+		want    core.Status
+		held    int64 // as the list is read; -1 where it is not
+	}{
+		{"the DACL", askDACL, most, 0, most},
+		{"the DACL, a byte short", askDACL, most - 1, statusInsufficientResources, -1},
+		{"nothing", 0, 1, 0, -1},
+	} {
+		budget := resources.NewWaitBudget("reply", c.ceiling)
+		f.table = Table(&Handlers{VFS: f.asked, Replies: budget})
+		held := int64(-1)
+		f.asked.before = func() { held = budget.Reserved() }
+		if status, _, _ := f.asks(t, 0x0311, id, c.named, wholeRoom); status != c.want || held != c.held || budget.Reserved() != 0 {
+			t.Errorf("%s: status %#x, %d bytes charged as the list was read and %d after; want %#x, %d and none", c.name, uint32(status), held, budget.Reserved(), uint32(c.want), c.held)
 		}
 	}
 }

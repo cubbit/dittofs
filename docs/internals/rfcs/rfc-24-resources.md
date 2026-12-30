@@ -832,6 +832,14 @@ already computes. Once its arguments are decoded, a request **MUST** reserve its
 reply bound from the reply pool before the service is called. The service and
 the engine fill that buffer and add no copy of their own
 ([RFC 17 §4.5](rfc-17-vfs.md#4.5%20No%20copies%20on%20the%20data%20path)).
+An answer an adapter builds beside that buffer, as SMB's list of extended
+attributes ([RFC 22 §9.5](rfc-22-smb.md#9.5%20Extended%20attributes)), its
+security descriptor ([RFC 22 §11](rfc-22-smb.md#11.%20Security%20descriptors)) and
+its directory listing ([RFC 22 §12.2](rfc-22-smb.md#12.2%20Case)) are, is charged to
+the reply pool too, before what it holds is read, unless it is short enough for
+the overhead to cover. That charge is tried once and never waits, since the
+request holds its reply's (§2.6); one the pool refuses is `ErrDelay` naming
+`DelayResources`.
 
 Every reply is reserved from the reply pool, the small class included: the
 receive reservation's overhead covers the request's own buffers, not its reply.

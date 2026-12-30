@@ -285,6 +285,8 @@ func TestEveryMethodIsTimedUnderItsOwnOp(t *testing.T) {
 			return err
 		}},
 		{"Xattrs", vfs.OpXattrs, "ok", func() error { _, err := svc.Xattrs(ctx, admin, f); return err }},
+		{"XattrSizes", vfs.OpXattrSizes, "ok", func() error { _, _, err := svc.XattrSizes(ctx, admin, f, nil, 0); return err }},
+		{"XattrValues", vfs.OpXattrValues, "ok", func() error { _, err := svc.XattrValues(ctx, admin, f, nil); return err }},
 		{"SetXattr", vfs.OpSetXattr, "ok", func() error {
 			_, err := svc.SetXattr(ctx, admin, vfs.Target{H: f}, entity.Xattr{Name: []byte("user.set"), Value: []byte("v")}, vfs.XattrEither)
 			return err

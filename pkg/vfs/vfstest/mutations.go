@@ -266,6 +266,16 @@ func (rec *Mutations) Xattrs(ctx context.Context, c vfs.Call, h vfs.Handle) (_ [
 	return rec.s.Xattrs(ctx, c, h)
 }
 
+func (rec *Mutations) XattrSizes(ctx context.Context, c vfs.Call, h vfs.Handle, after []byte, room int) (_ []vfs.XattrSize, _ bool, err error) {
+	defer rec.start(Mutation{Op: vfs.OpXattrSizes})(&err)
+	return rec.s.XattrSizes(ctx, c, h, after, room)
+}
+
+func (rec *Mutations) XattrValues(ctx context.Context, c vfs.Call, h vfs.Handle, want []vfs.XattrSize) (_ []vfs.Xattr, err error) {
+	defer rec.start(Mutation{Op: vfs.OpXattrValues})(&err)
+	return rec.s.XattrValues(ctx, c, h, want)
+}
+
 func (rec *Mutations) SetXattr(ctx context.Context, c vfs.Call, t vfs.Target, x vfs.Xattr, m vfs.XattrMode) (_ vfs.WCC, err error) {
 	defer rec.start(Mutation{Op: vfs.OpSetXattr, Open: t.Open})(&err)
 	return rec.s.SetXattr(ctx, c, t, x, m)

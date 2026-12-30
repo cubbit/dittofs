@@ -173,12 +173,21 @@ func decodeACL(b []byte) (entity.ACL, error) {
 func encodeXattr(value []byte) []byte { return codec.NewWriter(v1).Bytes(value).Encode() }
 
 func decodeXattr(file entity.FileID, name, b []byte) (entity.Xattr, error) {
-	r, err := open(b)
+	v, err := xattrValue(b)
 	if err != nil {
 		return entity.Xattr{}, err
 	}
-	x := entity.Xattr{File: file, Name: append([]byte(nil), name...), Value: append([]byte{}, r.Bytes()...)}
-	return x, r.Done()
+	return entity.Xattr{File: file, Name: append([]byte(nil), name...), Value: append([]byte{}, v...)}, nil
+}
+
+// xattrValue is the value of an xattr's record, a part of b.
+func xattrValue(b []byte) ([]byte, error) {
+	r, err := open(b)
+	if err != nil {
+		return nil, err
+	}
+	v := r.Bytes()
+	return v, r.Done()
 }
 
 // delta is one directory change not yet folded into the directory's
