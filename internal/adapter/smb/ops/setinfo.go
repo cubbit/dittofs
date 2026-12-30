@@ -53,21 +53,26 @@ const (
 
 // setClass is how SET_INFO serves one information class.
 type setClass struct {
-	least int        // the length of its structure, or 0 where it is a list
+	least int        // the length of its structure, which the codec knows, or 0 where it is a list
 	right vfs.Access // what the open must have been granted (MS-SMB2 3.3.5.21.1)
 	run   func(setting, context.Context) error
 }
 
 // setClasses is the file information classes SET_INFO serves (MS-FSCC 2.4).
+//
+// decision: a class asks its right of the open here, though the service judges
+// each change by the open's grant again. A set that changes nothing, as a Basic of
+// zeros, makes no call, and MS-SMB2 3.3.5.21.1 refuses that one too. Overturned if
+// every set comes to ask the service.
 var setClasses = map[uint8]setClass{
-	wire.FileBasicInfo:         {40, vfs.WriteAttributes, setting.basic},
-	wire.FileDispositionInfo:   {1, vfs.Delete, setting.disposition},
-	wire.FilePositionInfo:      {8, 0, setting.position},
+	wire.FileBasicInfo:         {longest(&wire.FileBasicInformation{}), vfs.WriteAttributes, setting.basic},
+	wire.FileDispositionInfo:   {longest(&wire.FileDispositionInformation{}), vfs.Delete, setting.disposition},
+	wire.FilePositionInfo:      {longest(&wire.FilePositionInformation{}), 0, setting.position},
 	wire.FileFullEaInfo:        {0, vfs.WriteNamedAttrs, setting.fullEa},
-	wire.FileModeInfo:          {4, 0, setting.mode},
-	wire.FileAllocationInfo:    {8, vfs.WriteData, setting.allocation},
-	wire.FileEndOfFileInfo:     {8, vfs.WriteData, setting.endOfFile},
-	wire.FileDispositionInfoEx: {4, vfs.Delete, setting.dispositionEx},
+	wire.FileModeInfo:          {longest(&wire.FileModeInformation{}), 0, setting.mode},
+	wire.FileAllocationInfo:    {longest(&wire.FileAllocationInformation{}), vfs.WriteData, setting.allocation},
+	wire.FileEndOfFileInfo:     {longest(&wire.FileEndOfFileInformation{}), vfs.WriteData, setting.endOfFile},
+	wire.FileDispositionInfoEx: {longest(&wire.FileDispositionInformationEx{}), vfs.Delete, setting.dispositionEx},
 }
 
 // setClassOf is how class of InfoType kind is set. One MS-FSCC lets a client set
@@ -266,6 +271,9 @@ func (c setting) dispositionEx(ctx context.Context) error {
 // dispose makes the delete ch asks, or takes it back. The service's one ErrInvalid
 // for it is of a named stream's open, which has no delete of its own (RFC 22
 // §12.1).
+//
+// ponytail: any ErrInvalid is taken for that one. Give the service's refusal a
+// cause of its own, a vfs.InvalidCause, when SMB opens named streams.
 func (c setting) dispose(ctx context.Context, ch vfs.AttrChange) error {
 	err := c.change(ctx, ch)
 	if errors.Is(err, vfs.ErrInvalid) {
