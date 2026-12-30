@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 	"unicode/utf16"
+	"weak"
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/smbharness"
@@ -728,6 +730,44 @@ func (m *metered) ReadDir(ctx context.Context, c vfs.Call, dir vfs.Handle, after
 		}
 	}
 	return p, err
+}
+
+// letsGo passes a listing's pages through, counting those the answer still holds
+// as the next one is read.
+type letsGo struct {
+	vfs.Service
+	last       weak.Pointer[vfs.File] // of the page read last
+	read, held int
+}
+
+func (l *letsGo) ReadDir(ctx context.Context, c vfs.Call, dir vfs.Handle, after vfs.Cursor, most int, want vfs.EntryFields) (vfs.Page, error) {
+	if runtime.GC(); l.last.Value() != nil {
+		l.held++
+	}
+	p, err := l.Service.ReadDir(ctx, c, dir, after, most, want)
+	if l.read++; len(p.Entries) > 0 {
+		l.last = weak.Make(p.Entries[len(p.Entries)-1].File)
+	}
+	return p, err
+}
+
+// An answer holds the entries it keeps, which it is charged for, and nothing of
+// the pages they were read in.
+func TestAnAnswerHoldsNoPage(t *testing.T) {
+	names := make([]string, 0, 200)
+	for i := range cap(names) / 2 {
+		names = append(names, fmt.Sprintf("a%03d", i), fmt.Sprintf("b%03d", i))
+	}
+	f := newDirectory(t, memory.New, names...)
+	pages := &letsGo{Service: f.calls}
+	f.table = Table(&Handlers{VFS: pages, Replies: resources.NewWaitBudget("reply", 1<<20)})
+	status, es := f.asks(t, search{class: ofIDBoth, room: 6000, pattern: "a*"})
+	if status != 0 || len(es) == 0 || pages.read < 2 {
+		t.Fatalf("status %#x and %d entries of %d pages, want an answer of two pages at least", uint32(status), len(es), pages.read)
+	}
+	if pages.held != 0 {
+		t.Errorf("%d of %d pages were still held as the next was read, want none", pages.held, pages.read-1)
+	}
 }
 
 // Each page of a listing is charged to the reply budget before it is read, at a

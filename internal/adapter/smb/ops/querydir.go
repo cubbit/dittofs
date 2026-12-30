@@ -258,13 +258,20 @@ const (
 	nameCopies = 3
 )
 
-// keep adds es, which the client's buffer takes, to the answer.
+// keep adds es, which the client's buffer takes, to the answer. Their files become
+// its own: a page's are one block, which any of them would hold whole.
 func (l *lister) keep(es []vfs.DirEntry) {
-	for _, e := range es {
+	var files []vfs.File
+	if l.class.want&vfs.EntryFile != 0 {
+		files = make([]vfs.File, 0, len(es))
+	}
+	for i, e := range es {
 		l.length = l.after(l.length, e)
 		l.held += int64(placeCost + nameCopies*len(e.Name))
 		if e.File != nil {
 			l.held += fileCost
+			files = append(files, *e.File)
+			es[i].File = &files[len(files)-1]
 		}
 	}
 }
@@ -317,8 +324,8 @@ func (l *lister) list(ctx context.Context, scan protocol.Scan, room int, single 
 			end = l.after(end, e)
 			return end - before
 		})
-		found = append(found, es[:n]...)
 		l.keep(es[:n])
+		found = append(found, es[:n]...)
 		if n < len(p.Entries) {
 			if len(found) == 0 {
 				return nil, scan, fmt.Errorf("%w: %d bytes for a whole entry", errInfoRoom, room)
