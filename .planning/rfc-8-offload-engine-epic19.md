@@ -250,9 +250,11 @@ rows' own assertions are RFC 8 §15's text; a row's requirement here names the l
   Every transaction that creates a block record with `encodings`, and `Prune` deleting one, writes one
   delta record `NS‖ns‖cd‖unique` (the node, its epoch and a sequence, as RFC 16 §4.4's usage deltas)
   holding ±1 per distinct (transform, version, material) the block names; it reads nothing. `Census`
-  first folds every delta into the totals `NS‖ns‖ct‖entry`, at most `K` keys a transaction, then reads
-  the totals in one view, so a read costs O(distinct entries) plus the deltas since the last read. A
-  block naming one entry twice counts once. The +1 delta is written by `kvstore`'s one function that
+  first folds the deltas it finds into the totals `NS‖ns‖ct‖entry`, at most `K` keys a transaction,
+  then sums the totals and the deltas left in one view, since a fold can take a block's prune while
+  the creation of another block under the same key is still a delta. So a read costs O(distinct
+  entries) plus the deltas since the last read. A block naming one entry twice counts once.
+  The +1 delta is written by `kvstore`'s one function that
   creates a block record, `newBlockRecord`, in the creating transaction, so the block commit today
   and, when they are built, RFC 6 §7.3's relocation target and an import's rebuilt record count by
   construction: a block written by any of them and not counted would let a census read a material
