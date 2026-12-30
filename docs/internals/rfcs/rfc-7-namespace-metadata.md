@@ -2609,7 +2609,9 @@ does the same:
   their own change, and group execute counts if the file had it or the change
   leaves it, by an access list the change carries or the file stores;
 - a change of the owner or group of any file but a directory **MUST** clear the same
-  bits, in the transaction that makes it, whoever makes it, as Linux does.
+  bits, in the transaction that makes it, whoever makes it, as Linux does. Group
+  execute counts as the change leaves it, by a mode or an access list it carries or
+  by the list the file stores.
 
 The clearing is a mode change with its own `Version` ([§9.4](#9.4%20The%20change%20attribute%20and%20ctime%20never%20move%20backward)), and **MUST**
 commit before the write that causes it is staged: staged first, the rewritten

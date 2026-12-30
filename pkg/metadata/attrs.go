@@ -49,15 +49,16 @@ func changed(tx kv.Txn, f *entity.File) {
 // written together.
 //
 // modeMask, when set, makes a's mode apply only to the bits it names, the
-// stored mode keeping the rest, as a chmod of those bits: a zero mask
-// changes none. acl, when set, is applied with a in this one transaction
-// (RFC 7 §2.6): the parts it names replace the stored ones and every other
-// part is kept. A set naming the access list asks write the ACL, stores the
-// list as sent and the mode it implies for the owner the change leaves, and
-// takes only setuid, setgid and sticky from a's mode. A set naming the audit
-// list asks the system-security right, with write the ACL in the caller's
-// share grant (RFC 19 §3.5). A set naming the fold is folded against the owner
-// and group the change leaves (entity.ACLSet.Folded).
+// stored mode keeping the rest, as a chmod of those bits, but for a setuid or
+// setgid that the change puts in effect for more callers and its caller may not
+// set (RFC 7 §2.4): a zero mask changes none. acl, when set, is applied with a
+// in this one transaction (RFC 7 §2.6): the parts it names replace the stored
+// ones and every other part is kept. A set naming the access list asks write
+// the ACL, stores the list as sent and the mode it implies for the owner the
+// change leaves, and takes only setuid, setgid and sticky from a's mode. A set
+// naming the audit list asks the system-security right, with write the ACL in
+// the caller's share grant (RFC 19 §3.5). A set naming the fold is folded
+// against the owner and group the change leaves (entity.ACLSet.Folded).
 //
 // decision: a non-owner holding write the ACL may chmod, though RFC 19 §4.1
 // refuses a non-owner's mode set ErrPerm: SetACL already lets it set the
@@ -246,17 +247,19 @@ func (f Files) setAttrs(ctx context.Context, id entity.Identity, h entity.Handle
 // are not the ones before. That makes a program of the file for more callers, as
 // setting the bit does (RFC 7 §2.4). Setuid is in effect once anybody may execute
 // the file, setgid once its group may: it marks mandatory locking until then. A
-// directory runs nothing.
+// directory runs nothing. A change of the owner or group leaves no setgid in
+// effect, whoever makes it, by the mode the whole change leaves (RFC 7 §9.6).
 func setIDRefused(id entity.Identity, was, next entity.File, relisted bool) uint32 {
 	const execute, groupExecute = 0o111, 0o010
-	if next.IsDir() || id.Privileged || !relisted && next.Mode&^was.Mode&execute == 0 {
+	given := next.Owner != was.Owner || next.Group != was.Group
+	if next.IsDir() || !given && (id.Privileged || !relisted && next.Mode&^was.Mode&execute == 0) {
 		return 0
 	}
 	var refused uint32
 	if id.Principal != was.Owner && next.Mode&execute != 0 {
 		refused |= entity.ModeSetuid
 	}
-	if (id.Principal != was.Owner || !id.InGroup(next.Group)) && next.Mode&groupExecute != 0 {
+	if (given || id.Principal != was.Owner || !id.InGroup(next.Group)) && next.Mode&groupExecute != 0 {
 		refused |= entity.ModeSetgid
 	}
 	return refused

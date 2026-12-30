@@ -1594,9 +1594,10 @@ func testModeMask(t *testing.T, kvo Opener) {
 			t.Errorf("a zero mask on a file with %s left the ACL %+v implying %o, want %+v implying 650", name, after, after.Mode(alice.Principal), before)
 		}
 	}
-	// A clear of setuid or setgid touches only bits the mask names: alice,
-	// not in staff, keeps her program's setgid under a mask of the other
-	// bits, and bob, holding write the ACL, its setuid and setgid too.
+	// A change that gives no execute clears no setuid or setgid that its mask
+	// leaves out: alice, not in staff, keeps the setgid of alice's program
+	// under a mask of the other bits, and bob, holding write the ACL, its
+	// setuid and setgid too.
 	staff := f.group("staff")
 	bob := f.member("bob", entity.Principal{})
 	prog, _ := f.create(alice, pub, "prog", regular(0o755))
@@ -1622,7 +1623,9 @@ func testModeMask(t *testing.T, kvo Opener) {
 // its caller may set, given under a mask that names neither bit or by an access list.
 // Catches a program made of such a file, or opened to more callers, by one who may
 // not make it by setting the bit, and a bit lost to a change that gives no execute,
-// that is still in no effect, or that is a directory's.
+// that is still in no effect, or that is a directory's. §9.6: one that also changes
+// the owner or group leaves neither bit in effect, whoever makes it. Catches a
+// setgid judged by a part of the change.
 func testExecuteBesideSetID(t *testing.T, kvo Opener) {
 	f := newFS(t, kvo, entity.FoldIdentity)
 	files := f.s.Files()
@@ -1684,6 +1687,8 @@ func testExecuteBesideSetID(t *testing.T, kvo Opener) {
 		return l
 	}
 	denied := entity.ACE{Type: entity.ACEDeny, Mask: entity.Execute, Who: dave.Principal}
+	inherited := allow(dave.Principal, entity.Execute)
+	inherited.Flags = entity.ACEFileInherit | entity.ACEInheritOnly
 	for name, c := range map[string]struct {
 		from, to entity.ACL
 		want     uint32
@@ -1694,6 +1699,11 @@ func testExecuteBesideSetID(t *testing.T, kvo Opener) {
 		"execute for another instead": {list(0o750, allow(erin.Principal, entity.Execute)), list(0o750, allow(dave.Principal, entity.Execute)), 0o750},
 		"execute given, not denied":   {list(0o750, denied), list(0o750, allow(dave.Principal, entity.Execute)), 0o750},
 		"execute for nobody":          {list(0o750), list(0o640), 0o6640},
+		"execute for new files alone": {list(0o750), list(0o750, inherited), 0o6750},
+		"execute before its denial": {
+			list(0o750, denied, allow(dave.Principal, entity.Execute)),
+			list(0o750, allow(dave.Principal, entity.Execute), denied), 0o750,
+		},
 	} {
 		for form, set := range map[string]func(entity.Handle) (entity.File, error){
 			"by an access list": func(h entity.Handle) (entity.File, error) {
@@ -1711,6 +1721,50 @@ func testExecuteBesideSetID(t *testing.T, kvo Opener) {
 				t.Errorf("%s, %s, set by another than the owner: a 6750 file left %o, %v; want %o", name, form, got.Mode, err, c.want)
 			}
 		}
+	}
+	// A chmod that takes execute from the stored list gives it to nobody.
+	stored := func(owner entity.Identity, name string, mode uint32, l entity.ACL) entity.Handle {
+		t.Helper()
+		h, _ := f.create(owner, pub, name, regular(0o600))
+		must(t, errOf(files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithGroup(staff), nil, nil, nil)))
+		must(t, errOf(files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithMode(mode), nil, nil, nil)))
+		must(t, errOf(files.SetACL(ctx, f.admin, h, l)))
+		return h
+	}
+	narrowed, group := stored(alice, "narrowed", 0o6750, list(0o750)), uint32(0o070)
+	if got, err := files.SetAttrs(ctx, bob, narrowed, entity.Attrs{}.WithMode(0o040), &group, nil, nil); err != nil || got.Mode != 0o6740 {
+		t.Errorf("the group's execute taken from a 6750 file with a stored list by another than the owner left %o, %v; want 6740", got.Mode, err)
+	}
+
+	team := f.group("team")
+	gina := f.member("gina", entity.Principal{}, staff, team)
+	runs := &entity.ACLSet{ACL: entity.ACLFromMode(0o650, false), Parts: entity.ACLAccess}
+	for name, c := range map[string]struct {
+		by   entity.Identity
+		kind func(uint32) metadata.NewFile
+		a    entity.Attrs
+		want uint32
+	}{
+		"to another group, by its owner, in both":  {gina, regular, entity.Attrs{}.WithGroup(team), 0o650},
+		"to another group, by a privileged caller": {f.admin, regular, entity.Attrs{}.WithGroup(team), 0o650},
+		"to another owner, by a privileged caller": {f.admin, regular, entity.Attrs{}.WithOwner(alice.Principal), 0o650},
+		"to its own group":                         {gina, regular, entity.Attrs{}.WithGroup(staff), 0o2650},
+		"a directory's, to another group":          {gina, directory, entity.Attrs{}.WithGroup(team), 0o2650},
+	} {
+		h, _ := f.create(gina, pub, name, c.kind(0o600))
+		must(t, errOf(files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithGroup(staff), nil, nil, nil)))
+		must(t, errOf(files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithMode(0o2640), nil, nil, nil)))
+		if got, err := files.SetAttrs(ctx, c.by, h, c.a, nil, runs, nil); err != nil || got.Mode != c.want {
+			t.Errorf("a 2640 file given %s with a list that lets its group execute it: %o, %v; want %o", name, got.Mode, err, c.want)
+		}
+	}
+	// The list names dave, whose rights show in the group bits once dave is not the owner.
+	mine := stored(dave, "mine", 0o2640, list(0o640, allow(dave.Principal, entity.Execute)))
+	if was, _ := files.Get(ctx, f.admin, mine); was.Mode != 0o2740 {
+		t.Fatalf("a file whose owner alone may execute it is %o, want 2740", was.Mode)
+	}
+	if got, err := files.SetAttrs(ctx, f.admin, mine, entity.Attrs{}.WithOwner(alice.Principal), nil, nil, nil); err != nil || got.Mode != 0o650 {
+		t.Errorf("given to another owner, its stored list left it %o, %v; want 650", got.Mode, err)
 	}
 }
 
