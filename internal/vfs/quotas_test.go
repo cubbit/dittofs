@@ -391,6 +391,39 @@ func TestACreateChargesItsProjectNamedOwnerAndPrimaryGroup(t *testing.T) {
 	}
 }
 
+// A create is charged to the group its file is then given: for a caller in no
+// group its own principal, and for root and anonymous, who have none on their
+// credential either, the group of their number. Catches the charge's rule and the
+// store's, which gives the file its group, drifting apart.
+func TestACreateIsChargedToTheGroupItsFileGets(t *testing.T) {
+	s, _ := newQuotas(t)
+	ctx := t.Context()
+	s.must(t, errOf(s.cp.SetGrant(ctx, entity.ShareGrant{Share: s.share, Principal: entity.Everyone, Access: entity.AccessReadWrite}, 0)))
+	s.must(t, errOf(s.cp.PutExportPolicy(ctx, entity.ExportPolicy{Share: s.share, Squash: entity.SquashNone}, 0)))
+	dir, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "open", metadata.Dir(0o777))
+	regular := vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: entity.Attrs{}.WithMode(0o644)}
+	for _, c := range []struct {
+		name  string
+		call  vfs.Call
+		group entity.Principal
+	}{
+		{"bob", proven(s.bob.Principal, inLab), s.bob.Principal},
+		{"anonymous", vfs.Call{Identity: vfs.Identity{Client: inLab}}, entity.AnonymousGroupPrincipal},
+		{"root", proven(entity.RootPrincipal, inLab), entity.RootGroupPrincipal},
+	} {
+		a, release, err := s.admit(ctx, c.call, s.share, 0)
+		s.must(t, err)
+		charge, err := s.newOwner(ctx, a, s.record(t, dir), regular)
+		release()
+		s.must(t, err)
+		made, err := s.Create(ctx, c.call, dir, []byte(c.name), regular)
+		s.must(t, err)
+		if f := s.record(t, made.Handle); charge.Group != c.group || f.Group != c.group || charge.Owner != f.Owner {
+			t.Errorf("%s: charged to %v and group %v, the file's are %v and %v; want the group %v", c.name, charge.Owner, charge.Group, f.Owner, f.Group, c.group)
+		}
+	}
+}
+
 // fullGroup is newQuotas with staff, a group whose one-inode hard limit a
 // directory it owns spends, and f, alice's file in her own group.
 func fullGroup(t *testing.T) (s *attrs, sink *quotaSink, staff entity.Principal, f vfs.Handle) {

@@ -293,7 +293,7 @@ access by itself.
 | Mode | Effect | Classic NFS name |
 |------|--------|------------------|
 | `none` | IDs pass through unchanged. | `no_root_squash` |
-| `root` **(default)** | Root (UID 0) becomes anonymous. Other IDs are unchanged. | `root_squash` |
+| `root` **(default)** | Root (UID 0) becomes anonymous, and the group of GID 0 becomes the group of GID 65534. Other IDs are unchanged. | `root_squash` |
 | `all` | Every client ID becomes anonymous. | `all_squash` |
 
 ### Set it

@@ -54,9 +54,9 @@ func charged(f vfs.File) quota.Charge {
 // newOwner is whom a create of ca in d by a charges: the owner and group the
 // new file will have, never d's own. The owner is the caller, or the one
 // the create names; the group the one it names, else d's when d has setgid,
-// else the credential's, else the caller's primary group, else the caller
-// itself, a group of one. An owner or group the caller may not name refuses
-// the create, by the store's own rule, before any quota is consulted.
+// else the credential's, else the caller's primary group, else the caller's
+// own. An owner or group the caller may not name refuses the create, by the
+// store's own rule, before any quota is consulted.
 //
 // ponytail: the store decides the new file's group again, by the same rule,
 // in the create's transaction, so a change to one rule and not the other
@@ -76,7 +76,7 @@ func (fs *Filesystem) newOwner(ctx context.Context, a *admitted, d vfs.File, ca 
 		c.Group = u.Primary
 	}
 	if c.Group.IsZero() {
-		c.Group = id.Principal
+		c.Group = id.Principal.OwnGroup()
 	}
 	// The store refuses an owner or group the caller may not name, so the
 	// create is judged here first: the quota of one it may not name never

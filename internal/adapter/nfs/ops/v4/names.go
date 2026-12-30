@@ -34,7 +34,7 @@ func newNames(svc vfs.Service, c vfs.Call) translate.Names { return names{svc: s
 // or mangle such a who; the fallback then is to refuse the NFS ACL write of a
 // file holding an unspellable entry, never to drop it.
 func (n names) Who(ctx context.Context, p vfs.Principal) (string, error) {
-	group := p.Kind == vfs.PrincipalGroup
+	group := p.IsGroup()
 	if n.c.Identity.Proof < vfs.ProofSecret {
 		scheme := vfs.SchemeUID
 		if group {

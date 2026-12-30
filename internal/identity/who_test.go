@@ -27,8 +27,9 @@ func newWhos(t *testing.T) *whos {
 
 // The who schemes spell as the owner schemes do, else by the SID at the
 // domain, and a principal no record holds as the null SID; who holds users,
-// who_group groups, and either a well-known principal. Each spelling but the
-// null SID finds its principal back.
+// root and anonymous, who_group groups and those of gid 0 and 65534, and either
+// any other well-known principal. Each spelling but the null SID finds its
+// principal back.
 func TestWhoSpell(t *testing.T) {
 	w := newWhos(t)
 	ctx := context.Background()
@@ -43,7 +44,13 @@ func TestWhoSpell(t *testing.T) {
 		{w.unnamedGroup, pid.SchemeWhoGroup, "3001"},
 		{w.sidNamed, pid.SchemeWho, "4000"},
 		{entity.RootPrincipal, pid.SchemeWho, "0"},
-		{entity.AnonymousPrincipal, pid.SchemeWhoGroup, "65534"},
+		{entity.AnonymousPrincipal, pid.SchemeWho, "65534"},
+		{entity.RootPrincipal, pid.SchemeWhoGroup, ""},
+		{entity.AnonymousPrincipal, pid.SchemeWhoGroup, ""},
+		{entity.RootGroupPrincipal, pid.SchemeWhoGroup, "0"},
+		{entity.AnonymousGroupPrincipal, pid.SchemeWhoGroup, "65534"},
+		{entity.RootGroupPrincipal, pid.SchemeWho, ""},
+		{entity.AnonymousGroupPrincipal, pid.SchemeWho, ""},
 		{entity.OwnerRights, pid.SchemeWho, "S-1-3-4@corp.example"},
 		{entity.OwnerRights, pid.SchemeWhoGroup, "S-1-3-4@corp.example"},
 		{entity.Everyone, pid.SchemeWho, "S-1-1-0@corp.example"},
@@ -77,7 +84,8 @@ func TestWhoSpell(t *testing.T) {
 // Find reads a well-formed S-…@domain by its SID, in the applied domain and
 // in the scheme's own kind, and any other who as the owner schemes do: a
 // malformed SID is a name. A miss naming a SID is counted under sid, any
-// other under owner.
+// other under owner. Catches gid 0 or 65534 taken for root or anonymous, whose
+// entry would match nobody who is only in the group, and the other way round.
 func TestWhoFind(t *testing.T) {
 	w := newWhos(t)
 	ctx := context.Background()
@@ -97,6 +105,16 @@ func TestWhoFind(t *testing.T) {
 		{pid.SchemeWhoGroup, "alice@corp.example", w.aliceGroup, ""},
 		{pid.SchemeWho, "1500", w.alice, ""},
 		{pid.SchemeWhoGroup, "1500", w.aliceGroup, ""},
+		{pid.SchemeWho, "0", entity.RootPrincipal, ""},
+		{pid.SchemeWho, "65534", entity.AnonymousPrincipal, ""},
+		{pid.SchemeWhoGroup, "0", entity.RootGroupPrincipal, ""},
+		{pid.SchemeWhoGroup, "65534", entity.AnonymousGroupPrincipal, ""},
+		{pid.SchemeWhoGroup, "S-1-22-2-0@corp.example", entity.RootGroupPrincipal, ""},
+		// Root and anonymous are no groups, and their groups no users.
+		{pid.SchemeWho, "S-1-22-2-0@corp.example", entity.Principal{}, "sid"},
+		{pid.SchemeWho, "S-1-22-2-65534@corp.example", entity.Principal{}, "sid"},
+		{pid.SchemeWhoGroup, "S-1-22-1-0@corp.example", entity.Principal{}, "sid"},
+		{pid.SchemeWhoGroup, "S-1-5-7@corp.example", entity.Principal{}, "sid"},
 		// A number no record holds names no ACL entry.
 		{pid.SchemeWho, "1600", entity.Principal{}, "owner"},
 		{pid.SchemeWhoGroup, "1600", entity.Principal{}, "owner"},

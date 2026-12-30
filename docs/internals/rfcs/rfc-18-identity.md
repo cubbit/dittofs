@@ -230,12 +230,19 @@ so a principal matched by privilege would grant nothing anyone walks.
 | `0x0B` | built-in users | as authenticated users |
 | `0x0C` | **anonymous** | a caller whose `Principal` is it: a `None` caller, an anonymous or guest session, a caller squashed under a policy whose `Anonymous` is it (§6.2) |
 | `0x0D` | **root** | a caller whose `Principal` is it: a claimed uid 0, or a name an operator linked to it (§4.2) |
+| `0x0E` | **root's group** | a caller with it among its groups: a claimed gid 0 no share root-squashes (§6.2), or root whose groups are its closure (§6.3) |
+| `0x0F` | **anonymous's group** | a caller with it among its groups: a claimed gid 65534, a claimed gid 0 on a root-squashed share (§6.2), or anonymous whose groups are its closure, as a squashed caller's are (§6.3) |
 
-- **Anonymous** holds uid and gid 65534, reserved to it. It is never
-  `authenticated`, never `admin` and never privileged.
-- **Root** holds uid and gid 0, reserved to it. It is privileged where a share
-  leaves it unsquashed (§6.5), and owns what it creates there, as the superuser
-  does on a POSIX server.
+- **Anonymous** holds uid 65534, reserved to it, and its group gid 65534. It is
+  never `authenticated`, never `admin` and never privileged.
+- **Root** holds uid 0, reserved to it, and its group gid 0. It is privileged
+  where a share leaves it unsquashed (§6.5), and owns what it creates there, as
+  the superuser does on a POSIX server.
+- **Neither group has a record**, so no user is made a member of one and no grant
+  names one. The closure of root and of anonymous (§6.3) is its own group, so a
+  squashed caller is in anonymous's; a claimed uid 0 or 65534 no share squashes is
+  in the groups it claims, as any caller is. A file one of them creates holding no
+  group is given its group.
 - A caller whose `Authenticated` is unset matches neither authenticated users
   nor built-in users, though an entry naming its own principal does; what that
   means for a tree's ACL is
@@ -251,6 +258,14 @@ so a principal matched by privilege would grant nothing anyone walks.
 > server with `no_root_squash`. Overturned if a deployment needs root on one
 > host told apart from root on another; that is a per-host link, not a second
 > rule.
+
+> decision: gid 0 and 65534 are principals of their own, not root and anonymous
+> under another number, as every other gid is a principal apart from the uid
+> equal to it. As one principal, an ACL entry for the user and one for the group
+> are stored as the same entry, which then matches either only the user or
+> everyone holding the gid, and one of the two is not what was set. Samba keeps
+> them apart, as `S-1-22-1-0` and `S-1-22-2-0`, and so does the Linux kernel's NFS
+> server. Overturned if a protocol spells the two with one name.
 
 **Administrator is not a kind.** A principal is an administrator of a share
 when that share's grant names it `admin`, and that counts only for a proof of
@@ -334,9 +349,9 @@ the API returns it as [RFC 23 §5.2](rfc-23-control-plane.md#5.2%20Roles) says.
    transaction that writes the record. An allocated ID **MUST NOT** be
    allocated again, even after its principal is deleted.
 3. A uid or gid the operator assigns, or the directory supplies, **MAY** be any
-   value no current principal holds. 0 is root's and 65534 anonymous's
-   (§2.1): neither is ever allocated, and either is refused for any other
-   principal. 4294967295, `(uid_t)-1`, which `chown(2)` reads as "leave
+   value no current principal holds. 0 is root's and 65534 anonymous's, or as a
+   gid its group's (§2.1): neither is ever allocated, and either is refused for
+   any other principal. 4294967295, `(uid_t)-1`, which `chown(2)` reads as "leave
    unchanged", is no principal's: it is refused for every principal, and an
    `identity.id_range` that reaches it is refused. A directory entry whose
    `uidNumber` or `gidNumber` is one of these three,
@@ -444,7 +459,8 @@ other groups: if alice is in `Accounts` and `Accounts` is in `Finance`, alice is
 in both. This full set is the **closure**: the `Membership` records of the store
 ([RFC 16 §2.3](rfc-16-metadata-store.md#2.3%20Server-wide%20and%20control-plane%20entities)),
 nested groups included, and the groups a directory or a verified PAC reports
-(§5, §3.4).
+(§5, §3.4). Root and anonymous, which have no `Membership` record, are each in the
+group of their own number (§2.1).
 
 - The closure **MUST** be computed whole, or not at all. A partial list is not
   merely incomplete; it can grant access. A file whose ACL says "deny `Finance`
@@ -1688,13 +1704,14 @@ match its directory's realm.
 ### 4.3 uid and gid
 
 - A uid maps to the user holding it in the `uid` index, a gid to the group in
-  the `gid` index; uid and gid 0 map to root and 65534 to anonymous (§2.1). With
+  the `gid` index; uid 0 maps to root and 65534 to anonymous, and those gids to
+  their groups (§2.1). With
   a directory configured, a claimed uid or gid with no row is asked of the
   directory by `uidNumber` or `gidNumber`, and an entry that answers is minted
   as a directory principal under §5.5's guards. That lookup is the
   `attributes` ID source's. Under `sssd`, §4.7's one rule maps a number
-  claimed, set or shown in place of these bullets: 0 and 65534 keep root and
-  anonymous, a number outside the span goes through the index as here, and
+  claimed, set or shown in place of these bullets: 0 and 65534 are mapped as
+  here, a number outside the span goes through the index as here, and
   the directory is never asked by number. Such lookups are
   capped per client address, and such mints per node (§7.3).
 - **An `AUTH_SYS` uid with no principal behind it**, after that lookup, maps
@@ -2142,7 +2159,7 @@ remapped (`identity_mints_remapped_total`).
 client claims it (§4.3's credential), sets it (a `chown`'s `sattr3`, a
 decimal owner string, an ACL entry naming a number) or the installation shows
 it. It is never asked of the directory by `uidNumber` or `gidNumber`, and 0
-and 65534 keep §4.3's root and anonymous whatever the span:
+and 65534 map as §4.3 says whatever the span:
 
 - a number inside `[range_min, range_max)` names only the principal, a user
   for a uid and a group for a gid, whose own SID's formula ID it is under the
@@ -2704,7 +2721,7 @@ Squashing replaces the mapped principal with the policy's `Anonymous`:
 | Squash | Replaced |
 | --- | --- |
 | `none` | nothing |
-| `root` | a caller mapped to root (§2.1): a claimed uid 0, or a name linked to root |
+| `root` | a caller mapped to root (§2.1): a claimed uid 0, or a name linked to root. Of any other claimed caller, only a claimed gid 0, below |
 | `all` | every caller |
 
 - `None` callers, and principals with no file spelling (§2.4), are the share's
@@ -2717,9 +2734,15 @@ Squashing replaces the mapped principal with the policy's `Anonymous`:
 - **Only a squash replaces the whole principal; a claimed uid 65534 alone does
   not.** It maps to anonymous (§2.1) and, unsquashed, keeps its claimed gids as
   any claimed uid does, as the Linux kernel NFS server passes it through.
+- **A root squash reads a claimed gid 0 as gid 65534**, the primary gid and each
+  supplementary one, as the Linux kernel NFS server does with its default
+  `anongid`. The caller stays the
+  principal its uid maps to, with its other groups, and is in anonymous's group
+  in place of root's. It is that group whatever the share's `Anonymous` is.
 - **Anonymous is a principal, not a number.** It defaults to the well-known
   anonymous principal (§2.1). An operator who wants the effect of
-  `anonuid=1000,anongid=1000` names the user whose uid is 1000. A deleted
+  `anonuid=1000,anongid=1000` on the callers it squashes names the user whose uid
+  is 1000. A deleted
   `Anonymous` fails admission closed: calls the policy would squash are refused.
 - Squashing applies to every protocol alike; `all` over SMB makes every session
   act as anonymous on that share. The default for a new share is `root`.
@@ -2761,11 +2784,14 @@ the principal before or after the squash depends on what the proof proved:
 
 | Proof kind | Groups |
 | --- | --- |
-| `Claimed` | the claimed gid and supplementary gids, each mapped (§4.3); with `ManageGIDs` (deferred, §3.2), the mapped principal's closure instead, which for a directory principal includes the directory's groups |
+| `Claimed` | the claimed gid and supplementary gids, each mapped (§4.3), a gid 0 read as 65534 under a root squash (§6.2); with `ManageGIDs` (deferred, §3.2), the mapped principal's closure instead, which for a directory principal includes the directory's groups |
 | `Secret` or `Ticket` | the closure of the principal's store memberships (§2.5), unioned with the groups of the evidence's verified SIDs and, for a directory principal, the directory's groups |
-| squashed, `None`, a principal with no file spelling | the `Anonymous` principal's closure |
+| squashed, `None`, a principal with no file spelling | the `Anonymous` principal's closure; for the well-known anonymous, its own group (§2.1) |
 
 - The closure is computed whole or the call fails (§2.5).
+- **A squashed caller holds gid 65534**, as the Linux kernel NFS server gives it
+  `anongid`: an entry naming that group, a deny above all, reaches the callers a
+  share squashed to the well-known anonymous.
 - **The groups of the evidence's verified SIDs** are, for each SID, the
   principal it maps to and that principal's store closure, so a deny entry
   naming a parent group of a PAC's group still matches. Each group is listed
@@ -3172,7 +3198,7 @@ alice's still signs in as alice.
 | --- | --- | --- |
 | ID1 | Every comparison of identity compares `PrincipalID`s, never a spelling, and every cache of a caller is keyed by everything it was derived from. | §10 one uid, two proofs; client in the key |
 | ID2 | No ID given to a principal is given to another: `PrincipalID`, allocated uid, gid and RID alike. | §10 no reuse (RFC 16's suite) |
-| ID3 | No uid or gid is ever a default; every user with a file spelling has a uid and a SID, every group a gid and a SID; a principal with no uid acts on files as `Anonymous` and no grant names it. 0 is root's and 65534 anonymous's alone. | §10 one uid, two proofs; SID-less directory; no file spelling |
+| ID3 | No uid or gid is ever a default; every user with a file spelling has a uid and a SID, every group a gid and a SID; a principal with no uid acts on files as `Anonymous` and no grant names it. 0 is root's and 65534 anonymous's alone, or as a gid its group's. | §10 one uid, two proofs; SID-less directory; no file spelling |
 | ID4 | A SID never changes once given. | §10 SID-less directory |
 | ID5 | A store or directory error is never read as "no such principal", and never yields a session, a guest, anonymous or a default grant; a failed sign-in yields no session. | §10 error is not "unknown"; no map to guest |
 | ID6 | `Admin` is set only from a share grant, for a proof of `Secret` or above; `Claimed` and `None` callers are never `authenticated`. | §10 admin needs proof |
@@ -3253,7 +3279,7 @@ RFC 16's conformance suite's, not repeated here.
 | --- | --- | --- | --- |
 | one uid, two proofs | 2 | Create two directory users with no uid, alice in group `Finance`, bob not. Assert their allocated uids differ, and that an operator write giving bob alice's uid fails. On a share admitting `sec=krb5` and `AUTH_SYS`, alice reads over Kerberos a file whose ACL grants `Finance` only: granted. From another host, over `AUTH_SYS`, send alice's uid with no gids: refused, the caller not `authenticated`, and the caller cache missed. | a defaulted uid; a cache keyed on numbers |
 | client in the key | 2 | A share admits host A read-write and host B read-only and refuses host C. Send identical `AUTH_SYS` claims from A, then B, then C: A writes, B is refused writes with `ErrReadOnly`, C is refused admission, and no call hit an entry another host built. | the read-only narrowing shared across hosts |
-| root | 2 | `Squash = none`, `AUTH_SYS` uid 0 with no user record: `chown` succeeds, and a file root creates is owned by root. `Squash = root`: refused. A directory entry with `uidNumber` 0: minted with an allocated uid. | root acting as anonymous; a directory supplying uid 0 |
+| root | 2 | `Squash = none`, `AUTH_SYS` uid 0 with no user record: `chown` succeeds, and a file root creates is owned by root. `Squash = root`: refused; and alice claiming gid 0 is held by a deny naming gid 65534, and not by one naming gid 0. A directory entry with `uidNumber` 0: minted with an allocated uid. | root acting as anonymous; a directory supplying uid 0 |
 | stale grace | 1 | Resolve alice and bob; stop the directory. Within the grace both sign in, counted stale; carol, never resolved, is refused; past the grace alice is refused. With the grace zero, alice is refused as soon as her entry passes the TTL. Warm 100 users, stop the directory and step past the TTL with `directory_unreachable` raised: each signs in within the grace while the delaying fault wrapper counts at most one query per 10 seconds on the injected clock; while it is raised, dave, never resolved, is refused `ErrUnavailable` at once, with no query and no timeout waited out; restart the directory: the next probe clears the condition. | fail-open on outage, or no grace; an outage that queries per expired entry and times every sign-in out; a cold sign-in holding a slot for a timeout during an outage |
 | disabled directory account | 1 | A directory user signs in over Kerberos with a PAC. Disable them in the directory and step past the TTL: refused. Repeat with the directory down past the TTL plus the grace: refused. Repeat with the entry deleted: refused, outcome `disabled`. | a PAC keeping a disabled account in |
 | disabled and deleted local sign-in | 1 | Over NTLM, a local user whose record is `Disabled` signs in with its right password: `ErrLogonFailure`, outcome `disabled`. Mark another deleted with `DeleteUser`'s first transaction and sign it in with its right password: `ErrLogonFailure`, outcome `logon_failure`, as an unknown name's (§3.7). | the two outcomes swapped; a marked user still found by name |

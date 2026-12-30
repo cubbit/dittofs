@@ -149,25 +149,25 @@ const (
 	ACLDefaulted     = entity.ACLDefaulted
 
 	EntryRights = entity.EntryRights
-
-	PrincipalGroup = entity.PrincipalGroup // a Principal's Kind when it names a group
 )
 
 // The well-known principals an ACL entry names, each the store's.
 var (
-	Owner              = entity.Owner
-	OwnerGroup         = entity.OwnerGroup
-	Everyone           = entity.Everyone
-	OwnerRights        = entity.OwnerRights
-	CreatorOwner       = entity.CreatorOwner
-	CreatorGroup       = entity.CreatorGroup
-	AuthenticatedUsers = entity.AuthenticatedUsers
-	Administrators     = entity.Administrators
-	System             = entity.System
-	Network            = entity.Network
-	BuiltinUsers       = entity.BuiltinUsers
-	AnonymousPrincipal = entity.AnonymousPrincipal
-	RootPrincipal      = entity.RootPrincipal
+	Owner                   = entity.Owner
+	OwnerGroup              = entity.OwnerGroup
+	Everyone                = entity.Everyone
+	OwnerRights             = entity.OwnerRights
+	CreatorOwner            = entity.CreatorOwner
+	CreatorGroup            = entity.CreatorGroup
+	AuthenticatedUsers      = entity.AuthenticatedUsers
+	Administrators          = entity.Administrators
+	System                  = entity.System
+	Network                 = entity.Network
+	BuiltinUsers            = entity.BuiltinUsers
+	AnonymousPrincipal      = entity.AnonymousPrincipal
+	RootPrincipal           = entity.RootPrincipal
+	RootGroupPrincipal      = entity.RootGroupPrincipal
+	AnonymousGroupPrincipal = entity.AnonymousGroupPrincipal
 )
 
 // The protocols an NFS request is labelled with: NFSv3 with MOUNT, NFSv4, and

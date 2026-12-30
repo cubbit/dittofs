@@ -32,9 +32,12 @@ func machine(ids ...entity.ProtocolID) entity.User {
 func testWellKnownUserRefused(t *testing.T, kvo Opener) {
 	s, _ := newStore(t, kvo)
 	cp := s.ControlPlane()
-	for _, p := range []entity.Principal{entity.RootPrincipal, {Kind: entity.PrincipalSpecial, ID: entity.NewPrincipalID()}} {
+	for _, p := range []entity.Principal{entity.RootPrincipal, entity.RootGroupPrincipal, {Kind: entity.PrincipalSpecial, ID: entity.NewPrincipalID()}} {
 		if _, err := cp.PutUser(ctx, entity.User{Principal: p, Name: "root"}, 0, entity.Alloc{}); !isCode(err, merrs.ErrInvalidArgument) {
 			t.Errorf("PutUser of %v: %v, want invalid argument", p, err)
+		}
+		if _, err := cp.PutGroup(ctx, entity.Group{Principal: p, Name: "root"}, 0, entity.Alloc{}); !isCode(err, merrs.ErrInvalidArgument) {
+			t.Errorf("PutGroup of %v: %v, want invalid argument", p, err)
 		}
 	}
 	// Nor is a bare number's principal, which is spelled from its ID alone.
@@ -50,9 +53,9 @@ func testWellKnownUserRefused(t *testing.T, kvo Opener) {
 	}
 }
 
-// uid and gid 0 and 65534 are root's and anonymous's by rule, and
-// 4294967295, (uid_t)-1, is no principal's: no write gives them to a user or
-// group, so no index row maps them to one.
+// uid 0 and 65534 are root's and anonymous's by rule, the same gids their
+// groups', and 4294967295, (uid_t)-1, is no principal's: no write gives them to
+// a user or group, so no index row maps them to one.
 func testReservedIDsRefused(t *testing.T, kvo Opener) {
 	s, _ := newStore(t, kvo)
 	cp, p := s.ControlPlane(), s.Principals()

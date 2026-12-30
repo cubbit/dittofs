@@ -131,15 +131,15 @@ func TestTheOwnerClearsSetIDAfterChmodZero(t *testing.T) {
 	}
 }
 
-// chmod(2)'s setgid rule for the owner of a file whose group is gid 65534,
-// which uid 65534 maps to as well: claiming uid 65534 with gid 65534 it is in
-// the file's group and keeps setgid; claiming uid 65534 with gid 65533 it is
-// not, and the bit is cleared while the rest of the mode is set.
+// chmod(2)'s setgid rule for the owner of a file whose owner and group are uid
+// and gid 65534: claiming gid 65534 it is in the file's group and keeps setgid;
+// claiming gid 65533 it is not, and the bit is cleared while the rest of the
+// mode is set.
 func TestChmodByAnOwnerOutsideNogroupClearsSetgid(t *testing.T) {
 	c := newClaimedShare(t)
 	ctx := t.Context()
 	h := c.file(t, "f", entity.AnonymousPrincipal, 0o755)
-	_, err := c.fs.Store.Files().SetAttrs(ctx, c.fs.Admin, h, entity.Attrs{}.WithGroup(entity.AnonymousPrincipal), nil, nil, nil)
+	_, err := c.fs.Store.Files().SetAttrs(ctx, c.fs.Admin, h, entity.Attrs{}.WithGroup(entity.AnonymousGroupPrincipal), nil, nil, nil)
 	c.must(t, err)
 	for _, row := range []struct {
 		name string
@@ -165,7 +165,7 @@ func TestChmodByAnOwnerOutsideNogroupClearsSetgid(t *testing.T) {
 func TestCreateByNobodyOutsideNogroupClearsSetgid(t *testing.T) {
 	c := newClaimedShare(t)
 	ctx := t.Context()
-	_, err := c.fs.Store.Files().SetAttrs(ctx, c.fs.Admin, c.dir, entity.Attrs{}.WithGroup(entity.AnonymousPrincipal).WithMode(0o2777), nil, nil, nil)
+	_, err := c.fs.Store.Files().SetAttrs(ctx, c.fs.Admin, c.dir, entity.Attrs{}.WithGroup(entity.AnonymousGroupPrincipal).WithMode(0o2777), nil, nil, nil)
 	c.must(t, err)
 	for _, row := range []struct {
 		name string
@@ -179,8 +179,8 @@ func TestCreateByNobodyOutsideNogroupClearsSetgid(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: create 02755: %v", row.name, err)
 		}
-		if got := c.record(t, r.Handle); got.Mode != row.want || got.Group != entity.AnonymousPrincipal {
-			t.Errorf("%s: created file's mode %o, group %v; want %o, anonymous", row.name, got.Mode, got.Group, row.want)
+		if got := c.record(t, r.Handle); got.Mode != row.want || got.Group != entity.AnonymousGroupPrincipal {
+			t.Errorf("%s: created file's mode %o, group %v; want %o, anonymous's", row.name, got.Mode, got.Group, row.want)
 		}
 	}
 }

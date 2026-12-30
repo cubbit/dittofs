@@ -969,7 +969,7 @@ func testUsageFollowsOwner(t *testing.T, kvo Opener) {
 }
 
 // A bare number's usage is its own: a uid and the gid of the same number,
-// 12 and 13 beside root and anonymous, whose IDs a bare number's form sits
+// 13 and 14 beside root and its group, whose IDs a bare number's form sits
 // next to, each total only its own files, before the fold and after it.
 func testUsageOfBareNumbers(t *testing.T, kvo Opener) {
 	f := newFS(t, kvo, entity.FoldIdentity)
@@ -980,9 +980,9 @@ func testUsageOfBareNumbers(t *testing.T, kvo Opener) {
 		bytes        int64
 	}{
 		{u(1000), g(1000), 1 << 20},
-		{u(12), g(13), 2 << 20},
-		{entity.RootPrincipal, entity.AnonymousPrincipal, 4 << 20},
-		{u(13), g(12), 8 << 20},
+		{u(13), g(14), 2 << 20},
+		{entity.RootPrincipal, entity.RootGroupPrincipal, 4 << 20},
+		{u(14), g(13), 8 << 20},
 	} {
 		h, made := f.create(f.admin, f.root, fmt.Sprint("f", i), metadata.NewFile{Type: entity.Regular, Mode: 0o644,
 			Attrs: entity.Attrs{}.WithOwner(c.owner).WithGroup(c.group)})

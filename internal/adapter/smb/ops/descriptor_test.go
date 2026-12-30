@@ -216,9 +216,25 @@ func TestAnEntryNamingNoPrincipalIsRefused(t *testing.T) {
 			}
 		}
 	}
-	re := r.refused(t, sdBytes(0, nil, nil, nil, aclBytes(aceBytes(sdDeny, 0, 0x1, sidBytes(22, 1, 0)))), daclPart)
-	if re.Reason != "deny_unmatched" || !errors.Is(re, vfs.ErrInvalid) {
-		t.Errorf("a deny naming root: %+v, want deny_unmatched", re)
+}
+
+// A deny naming root, or root's group, is set as it is sent, each for its own
+// principal. Catches one refused as an entry no caller matches, and the two
+// taken for one another.
+func TestADenyNamingRootIsSet(t *testing.T) {
+	r := newSIDRig(t, memory.New(t))
+	for name, c := range map[string]struct {
+		sid []byte
+		who vfs.Principal
+	}{
+		"root":         {sidBytes(22, 1, 0), vfs.RootPrincipal},
+		"root's group": {sidBytes(22, 2, 0), vfs.RootGroupPrincipal},
+	} {
+		s, n := r.set(t, sdBytes(0, nil, nil, nil, aclBytes(aceBytes(sdDeny, 0, 0x1, c.sid))), daclPart)
+		want := []vfs.ACE{{Type: vfs.ACEDeny, Mask: vfs.ReadData, Who: c.who}}
+		if !slices.Equal(s.ACL.ACL.Entries, want) || n != (translate.Normalised{}) {
+			t.Errorf("a deny naming %s sets %+v, %+v; want %+v and nothing changed", name, s.ACL.ACL.Entries, n, want)
+		}
 	}
 }
 

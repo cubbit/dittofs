@@ -59,15 +59,23 @@ func TestMachinePrincipalText(t *testing.T) {
 	}
 }
 
-func TestRootPrincipal(t *testing.T) {
-	if want := (PrincipalID{15: 0x0D}); RootPrincipal.ID != want || RootPrincipal.Kind != PrincipalSpecial {
-		t.Fatalf("root = %v, want special %x", RootPrincipal, want)
+// The principals of uid and gid 0 and 65534 are stored in file records and ACLs, so
+// each one's number is fixed; the group of 65534 is the last well-known one.
+func TestReservedPrincipals(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		p    Principal
+		id   byte
+	}{{"anonymous", AnonymousPrincipal, 0x0C}, {"root", RootPrincipal, 0x0D}, {"root's group", RootGroupPrincipal, 0x0E}, {"anonymous's group", AnonymousGroupPrincipal, 0x0F}} {
+		if want := (Principal{PrincipalSpecial, PrincipalID{15: c.id}}); c.p != want {
+			t.Errorf("%s = %v, want %v", c.name, c.p, want)
+		}
+		if !c.p.WellKnown() {
+			t.Errorf("%s is not well-known", c.name)
+		}
 	}
-	if !RootPrincipal.WellKnown() {
-		t.Error("root is not well-known")
-	}
-	if (Principal{PrincipalSpecial, PrincipalID{15: 0x0E}}).WellKnown() {
-		t.Error("0x0E is well-known; root is the last")
+	if (Principal{PrincipalSpecial, PrincipalID{15: 0x10}}).WellKnown() {
+		t.Error("0x10 is well-known; anonymous's group is the last")
 	}
 }
 
@@ -76,8 +84,8 @@ func TestRootPrincipal(t *testing.T) {
 // well-known's, not a minted one's. Zero is no bare number.
 func TestNumericIDs(t *testing.T) {
 	wellKnown := []Principal{Owner, OwnerGroup, Everyone, OwnerRights, CreatorOwner, CreatorGroup, AuthenticatedUsers,
-		Administrators, System, Network, BuiltinUsers, AnonymousPrincipal, RootPrincipal}
-	for _, n := range []uint32{1, 12, 13, 1000, 65533, 65534, NoID - 1} {
+		Administrators, System, Network, BuiltinUsers, AnonymousPrincipal, RootPrincipal, RootGroupPrincipal, AnonymousGroupPrincipal}
+	for _, n := range []uint32{1, 12, 13, 14, 15, 1000, 65533, 65534, NoID - 1} {
 		u, g := NumericUser(n), NumericGroup(n)
 		if u.ID == g.ID {
 			t.Errorf("NumericUser(%d) and NumericGroup(%d) share the ID %x", n, n, u.ID)

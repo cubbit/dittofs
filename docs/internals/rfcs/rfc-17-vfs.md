@@ -669,11 +669,11 @@ names them from `pkg/vfs`: the entry kinds `ACEAllow`, `ACEDeny`, `ACEAudit`
 and `ACEAlarm`; the entry flags `ACEFileInherit`, `ACEDirInherit`,
 `ACENoPropagate`, `ACEInheritOnly`, `ACESuccessfulAccess`, `ACEFailedAccess`
 and `ACEInherited`; the list flags `ACLProtected`, `ACLAutoInherited` and
-`ACLDefaulted`; `EntryRights`, the fourteen rights an entry holds;
-`PrincipalGroup`, a `Principal`'s kind for a group; and, as variables, the
+`ACLDefaulted`; `EntryRights`, the fourteen rights an entry holds; and, as variables, the
 well-known principals `Owner`, `OwnerGroup`, `Everyone`, `OwnerRights`,
 `CreatorOwner`, `CreatorGroup`, `AuthenticatedUsers`, `Administrators`,
-`System`, `Network`, `BuiltinUsers`, `AnonymousPrincipal` and `RootPrincipal`. `FilesystemInfo` and its `Capabilities` are the exception: `pkg/vfs`
+`System`, `Network`, `BuiltinUsers`, `AnonymousPrincipal`, `RootPrincipal`,
+`RootGroupPrincipal` and `AnonymousGroupPrincipal`. `FilesystemInfo` and its `Capabilities` are the exception: `pkg/vfs`
 declares them as RFC 7's, with two fields on the first and three on the second
 that the service fills (below).
 

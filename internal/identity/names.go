@@ -66,13 +66,34 @@ var wellKnownSIDs = []struct {
 	{entity.System, sid.WellKnownSystem},
 	{entity.AnonymousPrincipal, sid.WellKnownAnonymous},
 	{entity.RootPrincipal, sid.WellKnownUnixRoot},
+	{entity.RootGroupPrincipal, sid.WellKnownUnixRootGroup},
+	{entity.AnonymousGroupPrincipal, sid.WellKnownUnixAnonymousGroup},
 }
 
-// anonymousID is the uid and gid the well-known anonymous holds by rule.
+// anonymousID is the uid the well-known anonymous holds by rule, and the gid its
+// group does.
 const anonymousID = 65534
 
-// reservedIDs is the uid and gid each of root and anonymous holds by rule.
-var reservedIDs = map[uint32]entity.Principal{0: entity.RootPrincipal, anonymousID: entity.AnonymousPrincipal}
+// reservedIDs are the uids and gids the well-known principals hold by rule:
+// under each number, root or anonymous as a uid and its group as a gid.
+var reservedIDs = map[uint32]struct{ user, group entity.Principal }{
+	0:           {entity.RootPrincipal, entity.RootGroupPrincipal},
+	anonymousID: {entity.AnonymousPrincipal, entity.AnonymousGroupPrincipal},
+}
+
+// reservedID is the number p holds by rule, a gid when p is a group; false for
+// any other principal.
+func reservedID(p entity.Principal) (uint32, bool) {
+	if p.Kind != entity.PrincipalSpecial {
+		return 0, false
+	}
+	for n, holder := range reservedIDs {
+		if p == holder.user || p == holder.group {
+			return n, true
+		}
+	}
+	return 0, false
+}
 
 // deferred refuses a scheme Spell and Find do not serve yet.
 //
@@ -204,7 +225,8 @@ func (s *Server) Spell(ctx context.Context, p entity.Principal, scheme identity.
 }
 
 // spellWellKnown spells a well-known principal: root and anonymous by their
-// reserved uid and gid, in the owner schemes too, and each with a SID by it.
+// reserved uid, their groups by the gid, in the owner schemes too, and each with
+// a SID by it.
 //
 // decision: anonymous's owner string is 65534, never nobody@domain, since
 // Find would resolve that name to a local user named nobody. Overturned if a
@@ -212,16 +234,12 @@ func (s *Server) Spell(ctx context.Context, p entity.Principal, scheme identity.
 func spellWellKnown(p entity.Principal, scheme identity.Scheme) (identity.Spelling, error) {
 	switch scheme {
 	case identity.SchemeOwner, identity.SchemeOwnerGroup:
-		for n, holder := range reservedIDs {
-			if holder == p {
-				return identity.Spelling{Scheme: scheme, Text: strconv.FormatUint(uint64(n), 10)}, nil
-			}
+		if n, ok := reservedID(p); ok && p.IsGroup() == (scheme == identity.SchemeOwnerGroup) {
+			return identity.Spelling{Scheme: scheme, Text: strconv.FormatUint(uint64(n), 10)}, nil
 		}
 	case identity.SchemeUID, identity.SchemeGID:
-		for n, holder := range reservedIDs {
-			if holder == p {
-				return identity.Spelling{Scheme: scheme, Num: n}, nil
-			}
+		if n, ok := reservedID(p); ok && p.IsGroup() == (scheme == identity.SchemeGID) {
+			return identity.Spelling{Scheme: scheme, Num: n}, nil
 		}
 	case identity.SchemeSID:
 		for _, w := range wellKnownSIDs {
@@ -275,8 +293,11 @@ func (s *Server) find(ctx context.Context, sp identity.Spelling, o identity.Find
 		// minted, and a file owned by the bare number would not be that
 		// user's once the mint gives the user a principal of its own.
 		// Overturned with the decision above, once Find asks the directory.
-		if p, ok := reservedIDs[sp.Num]; ok {
-			return p, nil
+		if holder, ok := reservedIDs[sp.Num]; ok {
+			if sp.Scheme == identity.SchemeGID {
+				return holder.group, nil
+			}
+			return holder.user, nil
 		}
 		if st := s.state.Load(); st.sssd() {
 			return s.findSSSD(ctx, st, sp)

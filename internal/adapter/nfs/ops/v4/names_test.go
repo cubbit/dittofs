@@ -66,8 +66,9 @@ func sent(typ, flags uint32, who string) translate.NFSv4ACE {
 }
 
 // Every principal kind of RFC 21 §11.3's who table is spelled as the table
-// says, for a claimed and a proven call, with the group flag for a group
-// and GROUP@ alone, and resolves back to the same principal; a deleted
+// says, for a claimed and a proven call, with the group flag for a group,
+// gid 0's and 65534's among them, and GROUP@ alone, and resolves back to the
+// same principal; a deleted
 // principal is the null SID and its entry is left out of a set and counted.
 // A who spelled by SID is counted as one.
 func TestEveryPrincipalKindHasAWho(t *testing.T) {
@@ -87,6 +88,8 @@ func TestEveryPrincipalKindHasAWho(t *testing.T) {
 		{p: vfs.Network, claimed: "NETWORK@", proven: "NETWORK@"},
 		{p: vfs.AnonymousPrincipal, claimed: "ANONYMOUS@", proven: "ANONYMOUS@"},
 		{p: vfs.RootPrincipal, claimed: "0", proven: "0"},
+		{p: vfs.RootGroupPrincipal, claimed: "0", proven: "0", group: true},
+		{p: vfs.AnonymousGroupPrincipal, claimed: "65534", proven: "65534", group: true},
 		{p: vfs.OwnerRights, claimed: at("S-1-3-4"), proven: at("S-1-3-4"), sid: true},
 		{p: vfs.BuiltinUsers, claimed: at("S-1-5-32-545"), proven: at("S-1-5-32-545"), sid: true},
 		{p: vfs.Administrators, claimed: at("S-1-5-32-544"), proven: at("S-1-5-32-544"), sid: true},
@@ -174,36 +177,27 @@ func TestTheGroupFlagPicksTheNamespace(t *testing.T) {
 	}
 }
 
-// 0 without the group flag is root with no lookup; with it, it is gid 0,
-// which Find resolves as any other gid; and root reads as 0 without the
-// group flag.
-func TestZeroIsRootWithoutTheGroupFlag(t *testing.T) {
+// 0 without the group flag is root and with it root's group, each with no
+// lookup; 65534 with it is anonymous's group, which Find is asked for as any
+// other gid.
+func TestTheGroupFlagPicksRootOrItsGroup(t *testing.T) {
 	r := newACLRig(t, memory.New(t))
 	n := r.names(r.admin)
-	set := func(flags uint32) (vfs.ACLSet, error) {
-		s, _, err := translate.ACLFromNFSv4(t.Context(), []translate.NFSv4ACE{sent(ace4Allow, flags, "0")}, 0, translate.AttrDACL, n)
+	set := func(who string, flags uint32) (vfs.ACLSet, error) {
+		s, _, err := translate.ACLFromNFSv4(t.Context(), []translate.NFSv4ACE{sent(ace4Allow, flags, who)}, 0, translate.AttrDACL, n)
 		return s, err
 	}
 	r.svc.Fail(vfs.OpFind, vfs.ErrUnavailable)
-	if s, err := set(0); err != nil || s.ACL.Entries[0].Who != vfs.RootPrincipal {
-		t.Errorf("0 without the group flag sets %+v, %v; want root", s.ACL.Entries, err)
+	for flags, want := range map[uint32]vfs.Principal{0: vfs.RootPrincipal, ace4Group: vfs.RootGroupPrincipal} {
+		if s, err := set("0", flags); err != nil || s.ACL.Entries[0].Who != want {
+			t.Errorf("0 with flags %#x sets %+v, %v; want %v", flags, s.ACL.Entries, err, want)
+		}
 	}
-	if _, err := set(ace4Group); !errors.Is(err, vfs.ErrUnavailable) {
-		t.Errorf("0 with the group flag under a failing Find: %v, want Find's ErrUnavailable", err)
+	if _, err := set("65534", ace4Group); !errors.Is(err, vfs.ErrUnavailable) {
+		t.Errorf("65534 with the group flag under a failing Find: %v, want Find's ErrUnavailable", err)
 	}
 	if left := r.svc.Disarm(); len(left) != 0 {
-		t.Errorf("faults left armed: %v, want Find's fired by 0 with the group flag alone", left)
-	}
-	want, err := r.mem.Find(t.Context(), r.admin, vfs.Spelling{Scheme: vfs.SchemeGID, Num: 0})
-	if err != nil {
-		t.Fatalf("Find of gid 0: %v", err)
-	}
-	if s, err := set(ace4Group); err != nil || s.ACL.Entries[0].Who != want {
-		t.Errorf("0 with the group flag sets %+v, %v; want gid 0's holder %v", s.ACL.Entries, err, want)
-	}
-	v, _, _, err := translate.NFSv4FromACL(t.Context(), vfs.ACL{Entries: []vfs.ACE{allow(vfs.RootPrincipal)}}, translate.AttrDACL, n)
-	if err != nil || v[0].Who != "0" || v[0].Flags&ace4Group != 0 {
-		t.Errorf("root reads as %+v, %v; want 0 without the group flag", v, err)
+		t.Errorf("faults left armed: %v, want Find's fired by 65534 alone", left)
 	}
 }
 

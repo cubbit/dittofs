@@ -543,7 +543,8 @@ func TestEveryPrincipalKindAndTheOrderReadOverNFSv4(t *testing.T) {
 	}{
 		{vfs.Owner, "OWNER@", 0}, {vfs.OwnerGroup, "GROUP@", ace4Group}, {vfs.Everyone, "EVERYONE@", 0},
 		{vfs.AuthenticatedUsers, "AUTHENTICATED@", 0}, {vfs.Network, "NETWORK@", 0}, {vfs.AnonymousPrincipal, "ANONYMOUS@", 0},
-		{vfs.RootPrincipal, "0", 0}, {vfs.OwnerRights, f.at("S-1-3-4"), 0},
+		{vfs.RootPrincipal, "0", 0}, {vfs.RootGroupPrincipal, "0", ace4Group}, {vfs.AnonymousGroupPrincipal, "65534", ace4Group},
+		{vfs.OwnerRights, f.at("S-1-3-4"), 0},
 		{f.alice.Identity.Evidence.Principal, f.at("alice"), 0}, {staff, f.at("staff"), ace4Group},
 	}
 	var set []vfs.ACE

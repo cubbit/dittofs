@@ -82,7 +82,7 @@ func (s ACLSet) Check() error {
 	case s.Parts&(ACLAccess|ACLAudit) == 0:
 		detail = "a set names neither list"
 	case !sent.Valid():
-		detail = "an entry is of the wrong list, names nobody or an unknown special principal, or denies root"
+		detail = "an entry is of the wrong list, or names nobody or an unknown special principal"
 	case !sent.Fits():
 		detail = "a list holds more entries than an ACL may"
 	default:
@@ -411,10 +411,10 @@ func (a ACL) grants(who ...Principal) AccessMask {
 	return allow
 }
 
-// named reports a named principal (RFC 19 §2.3): a user, a group, root or
-// Administrators, each matching only some callers.
+// named reports a named principal (RFC 19 §2.3): a user, a group, gid 0's and
+// 65534's among them, root or Administrators, each matching only some callers.
 func (p Principal) named() bool {
-	return p.Kind != PrincipalSpecial || p == RootPrincipal || p == Administrators
+	return p.Kind != PrincipalSpecial || p.IsGroup() || p == RootPrincipal || p == Administrators
 }
 
 // everyoneLike reports a principal of RFC 19 §2.3's other class, matching
@@ -645,8 +645,7 @@ func (a ACL) LimitsOwner() bool {
 // deny in Entries, audit and alarm in Audit, each naming a principal an
 // entry may hold. An entry of any kind naming a special principal that is
 // not well known is invalid (RFC 19 §2.8): no caller matches it, so a deny
-// would fail open, and any other entry has no ID to store. A deny naming
-// root is invalid too, for the same reason a deny naming the unknown one is.
+// would fail open, and any other entry has no ID to store.
 //
 // decision: an entry naming a bare number (NumericUser, NumericGroup) is
 // valid here, though none is made; such an entry counts in Mode's classes
@@ -658,12 +657,6 @@ func (a ACL) LimitsOwner() bool {
 func (a ACL) Valid() bool {
 	for _, e := range a.Entries {
 		if (e.Type != ACEAllow && e.Type != ACEDeny) || !e.Who.nameable() {
-			return false
-		}
-		// decision: a deny naming root is refused like an unknown one, since no
-		// access check matches root until resolution maps a claimed uid 0 to
-		// it. Accept it once the check matches root's callers.
-		if e.Type == ACEDeny && e.Who == RootPrincipal {
 			return false
 		}
 	}

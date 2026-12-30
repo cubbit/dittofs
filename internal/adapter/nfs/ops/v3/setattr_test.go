@@ -281,7 +281,7 @@ func TestSetattrByNobodyOutsideNogroupClearsSetgid(t *testing.T) {
 	g := newRig(t)
 	g.rn.Mem.OpenToEveryone(t)
 	h := g.create(t, g.rn.Mem.Store.Root, "f", vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o755)})
-	if _, err := g.rn.Mem.SetAttr(t.Context(), g.admin, vfs.Target{H: h}, vfs.AttrChange{Attrs: vfs.Attrs{}.WithOwner(vfs.AnonymousPrincipal).WithGroup(vfs.AnonymousPrincipal)}); err != nil {
+	if _, err := g.rn.Mem.SetAttr(t.Context(), g.admin, vfs.Target{H: h}, vfs.AttrChange{Attrs: vfs.Attrs{}.WithOwner(vfs.AnonymousPrincipal).WithGroup(vfs.AnonymousGroupPrincipal)}); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range []struct {

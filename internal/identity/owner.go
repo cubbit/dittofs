@@ -224,13 +224,16 @@ func whoOwner(scheme identity.Scheme) identity.Scheme {
 	return identity.SchemeOwner
 }
 
-// whoKind reports whether a who scheme holds p: who a user or a machine,
-// who_group a group, and either a well-known principal, which is neither.
+// whoKind reports whether a who scheme holds p: who a user, a machine, root or
+// anonymous, who_group a group, and either any other well-known principal,
+// which is neither.
 func whoKind(p entity.Principal, scheme identity.Scheme) bool {
 	if p.Kind == entity.PrincipalSpecial {
-		return true
+		if _, reserved := reservedID(p); !reserved {
+			return true
+		}
 	}
-	return (scheme == identity.SchemeWhoGroup) == (p.Kind == entity.PrincipalGroup)
+	return (scheme == identity.SchemeWhoGroup) == p.IsGroup()
 }
 
 // atDomain spells text at the applied State's NFSv4 domain.
@@ -270,8 +273,9 @@ func (s *Server) spellWho(p entity.Principal, scheme identity.Scheme, name strin
 	return sp, nil
 }
 
-// spellWhoWellKnown spells a well-known principal in a who scheme: root and
-// anonymous by their reserved numbers, any other by its SID at the domain.
+// spellWhoWellKnown spells a well-known principal in a who scheme: root,
+// anonymous and their groups by their reserved numbers, any other by its SID at
+// the domain.
 // OWNER@ and GROUP@ have neither and are ErrUnknownPrincipal.
 func (s *Server) spellWhoWellKnown(p entity.Principal, scheme identity.Scheme) (identity.Spelling, error) {
 	if sp, err := spellWellKnown(p, whoOwner(scheme)); err == nil {
@@ -288,8 +292,9 @@ func (s *Server) spellWhoWellKnown(p entity.Principal, scheme identity.Scheme) (
 // findWho finds the principal a who names: a well-formed S-…@domain by its
 // SID when the domain is the applied one, ASCII letters folded; any other as
 // the owner scheme finds it, but a number no record holds, which is
-// ErrUnknownPrincipal. A user is found only in who, a group only in
-// who_group, and a well-known principal in either.
+// ErrUnknownPrincipal. A user, root and anonymous are found only in who, a
+// group, gid 0's and 65534's among them, only in who_group, and any other
+// well-known principal in either.
 func (s *Server) findWho(ctx context.Context, sp identity.Spelling) (entity.Principal, error) {
 	d, domain, ok := whoSID(sp.Text)
 	if !ok {

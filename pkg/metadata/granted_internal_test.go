@@ -117,9 +117,10 @@ func TestGrantedMatchesPerRightDecision(t *testing.T) {
 	staff, eng := entity.NewGroup(), entity.NewGroup()
 	pool := []entity.Principal{alice, bob, staff, eng, entity.Owner, entity.OwnerGroup, entity.Everyone,
 		entity.OwnerRights, entity.AuthenticatedUsers, entity.Administrators, entity.AnonymousPrincipal,
-		entity.System, entity.CreatorOwner, entity.Network, entity.BuiltinUsers}
-	users := []entity.Principal{alice, bob, entity.AnonymousPrincipal}
-	groups := []entity.Principal{staff, eng}
+		entity.System, entity.CreatorOwner, entity.Network, entity.BuiltinUsers,
+		entity.RootPrincipal, entity.RootGroupPrincipal, entity.AnonymousGroupPrincipal}
+	users := []entity.Principal{alice, bob, entity.AnonymousPrincipal, entity.RootPrincipal}
+	groups := []entity.Principal{staff, eng, entity.RootGroupPrincipal, entity.AnonymousGroupPrincipal}
 	rights := []entity.AccessMask{entity.ReadData, entity.WriteData, entity.AppendData, entity.Execute,
 		entity.Delete, entity.DeleteChild, entity.ReadAttributes, entity.WriteAttributes, entity.ReadACL,
 		entity.WriteACL, entity.WriteOwner, entity.ReadNamedAttrs, entity.WriteNamedAttrs, entity.Synchronize,

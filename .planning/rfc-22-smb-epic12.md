@@ -126,14 +126,14 @@ Sources are RFC 22 sections unless they name another document.
 | R12 | In a list the set names, an entry, of any kind, naming a well-known principal with no row in RFC 18 §2.1's table is refused. One naming a principal of the table is stored, a deny for `SYSTEM` included. | MUST | §11, RFC 19 §2.8 | T12.2 |
 | R13 | In a list the set names, an entry whose SID no principal holds refuses the set. An error of the lookup itself is passed on as it is and never read as an unknown principal. No SID of a part the set does not name is looked up. | MUST | §11, RFC 19 §2.8 | T12.2 |
 | R14 | No entry is left out of a set, except one naming the null SID, which is left out and counted. | MUST NOT | RFC 19 §2.8, §5.2 | T12.2, T12.3 |
-| R15 | Reading both lists of an ACL as a descriptor and writing them back leaves every caller the same rights on the file, the same accesses audited, and the files later created below it deciding the same, until the owner, group, mode or ACL next changes, within §11's five limits. The stored entries and `Mode` may differ. | MUST | §11, RFC 19 §5.1, Z8 | T12.4b |
+| R15 | Reading both lists of an ACL as a descriptor and writing them back leaves every caller the same rights on the file, the same accesses audited, and the files later created below it deciding the same, until the owner, group, mode or ACL next changes, within §11's four limits. The stored entries and `Mode` may differ. | MUST | §11, RFC 19 §5.1, Z8 | T12.4b |
 | R16 | The translation is a set of stateless functions that import the standard library and `pkg/vfs` alone, do no lookup of their own and decide nothing about access. | MUST | RFC 19 §5.1, RFC 20 §2.3 | T12.1, T12.2 |
 
 ### 3.2 Principals by SID
 
 | # | Requirement | Kind | Source | Subtasks |
 |---|-------------|------|--------|----------|
-| R17 | Each well-known principal has the SID of §16.3's table, root's `S-1-22-1-0` included, and each maps back to the same principal. | invariant | §16.3 | T12.3 |
+| R17 | Each well-known principal has the SID of §16.3's table, root's `S-1-22-1-0` and its group's `S-1-22-2-0` included, and each maps back to the same principal. | invariant | §16.3 | T12.3 |
 | R18 | Every principal an entry can name is spelled by a SID, and none is left out of a read. | MUST | RFC 19 §5.2 | T12.3 |
 | R19 | A deleted principal, or a bare number, is shown as `S-1-0-0`. | invariant | RFC 19 §5.2, RFC 18 §4.4 | T12.3 |
 | R20 | A SID is spelled and found through the service's `Spell` and `Find`, for the caller of the request, but for a quota query's lookups, which carry no identity (T12.5). | invariant | §16.3, Appendix E.1, RFC 19 §5.1 | T12.3, T12.5 |
@@ -420,8 +420,8 @@ internal/adapter/nfs/ops/v4/acl.go   its GetACL call [T12.4a]
     queried and written back. Every caller of a small fixed set (the owner, a member of the group,
     one holding the group deny-only, an administrator, a stranger, an anonymous one) is granted the
     same rights before and after, and so on a child created below. The owner and the group are drawn
-    from a user, a group, one user as both, Administrators and a deleted principal. §11's limits and
-    a deny naming root (O9) are apart. Catches a lost flag, a reordered entry, or a rule that takes
+    from a user, a group, one user as both, Administrators and a deleted principal. §11's limits
+    are apart. Catches a lost flag, a reordered entry, or a rule that takes
     a grant away.
   - One fixed ACL for each form that comes back changed, with the entries expected: a named allow
     for the owner, `deny OWNER@`, an inherit-only `OWNER@`, a deny naming the owner before `CREATOR
@@ -595,7 +595,6 @@ A suggestion only: one pull request per subtask works as well.
   group, the fold in the store, no inherited entry recomputed at a set, and the answers of a small
   buffer, an unknown quota SID and a quota set.
 - **O8.** Settled: the SMB plan carries this document's figures.
-- **O9.** On `develop` an entry naming root matches nobody, where RFC 18 §2.1 has it match root's
-  callers, so a set with a deny naming root is `ErrInvalid`, by a `decision:` in
-  `pkg/metadata/entity/acl.go`. RFC 19 §2.8 stores it. A file of root's with a deny for `OWNER@`
-  reads as such a deny, so writing back what was read is refused. Owner: #9091, before T12.5 closes.
+- **O9.** Settled: a deny naming root is stored, as RFC 19 §2.8 has it, and the check matches root by
+  the caller's principal, so what is read of a file of root's with a deny for `OWNER@` can be written
+  back.

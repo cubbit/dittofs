@@ -104,4 +104,12 @@ func TestIdentityInGroup(t *testing.T) {
 	if !id.InGroup(id.Principal) {
 		t.Error("a principal is its own group of one")
 	}
+	for _, c := range []struct{ user, group Principal }{{RootPrincipal, RootGroupPrincipal}, {AnonymousPrincipal, AnonymousGroupPrincipal}} {
+		if (Identity{Principal: c.user}).InGroup(c.group) {
+			t.Errorf("%v holding no gid is in %v, the group of its own number", c.user, c.group)
+		}
+		if holder := (Identity{Principal: id.Principal, Groups: []Principal{c.group}}); !holder.InGroup(c.group) || holder.InGroup(c.user) {
+			t.Errorf("a caller holding %v's gid: in it %v, in %v %v; want true, false", c.group, holder.InGroup(c.group), c.user, holder.InGroup(c.user))
+		}
+	}
 }

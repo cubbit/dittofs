@@ -2972,7 +2972,8 @@ auditing off, so both protocols gate them alike
 | --- | --- |
 | owner, group, everyone | `OWNER@`, `GROUP@`, `EVERYONE@` |
 | authenticated users, network, anonymous | `AUTHENTICATED@`, `NETWORK@`, `ANONYMOUS@` |
-| root | `0` on every call: root has no record name for an owner string |
+| root, root's group | `0` on every call, with the group flag for the group: neither has a record name for an owner string |
+| anonymous's group | `65534` on every call, with the group flag |
 | owner rights, built-in users, administrators, system, creator owner, creator group | the SID's string form at the domain of [RFC 18 §4.5](rfc-18-identity.md#4.5%20NFSv4%20owner%20strings), such as `S-1-3-4@example.com` |
 | a user or group | RFC 18 §4.5's owner string for the call's proof kind — `name@domain` on a proven caller, the decimal uid or gid on a claimed one — with the group flag for a group; a principal that has a SID and no owner string is spelled by its SID, as above |
 | a deleted principal | the null SID, `S-1-0-0@domain` |
