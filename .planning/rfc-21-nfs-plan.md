@@ -77,8 +77,8 @@ channel down, and `Connect` clearing it (#5090 1.5); A3, RFC 17's admission exem
 calls, `MNT` and `EXPORT` from the minimums by `HostCall` and entry method (#5090 2.3; restated from `Call.Protocol` by #5725); A4, RFC
 20 §2.5 placing the folders §4.1 builds beyond it, and NFS v3, MOUNT, NLM and NSM served as one
 unit. The cookie verifier needs none (D16).
-**Pending Marco:** who records RFC 21 §14's six `nfs_*` series and RFC 21 §11.7's three
-`adapter_*` series NFS alone produces (§6.1, point 4; #5090 (a)).
+**Settled:** RFC 21 §14's `nfs_*` series and RFC 21 §11.7's three `adapter_*` series NFS alone
+produces are recorded by `core`, from what NFS code reports to it (§6.1, point 4; #5090 (a)).
 **Settled with the user:** D10, D11 and D12 (§4.2), and the layout (§4.1), which RFC 20 §2.5
 places by amendment A4 (§6.2, point 8).
 
@@ -248,9 +248,9 @@ initiator comes with `gss`'s Kerberos side (S6c), in E13.
    NFS code records none and supplies names through its tables, so spans are RFC 21 §11.7's. Of
    RFC 21 §11.7's series, those `core` sees are recorded by `core`; `adapter_translation_refused_total`,
    `adapter_record_decode_failures_total` and `adapter_record_replays_total`, which only NFS code
-   can count, and RFC 21 §14's six `nfs_*` series, are recorded only as point 4 of §6.1 settles them;
-   until then no subtask adds a recorder to NFS code, and the epic that owns each producer is named
-   there. No
+   can count, and RFC 21 §14's `nfs_*` series, are recorded by `core` from what NFS code reports, as
+   point 4 of §6.1 settles; no subtask adds a recorder to NFS code, and the epic that owns each
+   producer is named there. No
    label, attribute or log line carries a path, a name, an owner string, a principal or a client
    address (RFC 25 §5.4).
 4. **Profiling: leaks, allocations and contention.** Every test that runs the pipeline ends with
@@ -1262,15 +1262,20 @@ follows the RFC as written.
    share's Kerberos minimums`.
 4. **Who records the series only NFS code can count** (#5090 (a); RFC 20 §10, RFC 25 §2.1). RFC 20
    §10 has `core` record every metric and protocol code none, while only NFS code knows what RFC 21
-   §14's six `nfs_*` series count, and also the reason a translation refused an input, an `Adapter`
+   §14's `nfs_*` series count, and also the reason a translation refused an input, an `Adapter`
    bytes decode failure and a `CREATE_SESSION` replay, behind RFC 21 §11.7's
    `adapter_translation_refused_total`, `adapter_record_decode_failures_total` and
    `adapter_record_replays_total`; `core/metrics.go` registers none of these three. Options: (a)
    `core` derives them, from a count or reason each stage or row reports through a surface RFC 20
    §4.7 adds; (b) RFC 20 §10 amended so a protocol records series `core` hands it a recorder for.
-   Pending Marco. Their producers: `nfs_sessions`, `nfs_slots_in_use`, `nfs_badsession_total` and the
+   Settled as (a): a protocol reports an `Event`, and `core` counts it under the series it holds for
+   that event (RFC 20 §4.7's `Listener.Report`). `nfs_cb_slots_retired_total` and
+   `nfs_cb_unhandled_status_total` (E10) are the first two. An `Event` only counts up, so how the
+   gauges among these are reported, `nfs_sessions`, `nfs_slots_in_use`, `nfs_gss_contexts` and
+   `nfs_nlm_waiters`, is still open. The other producers: `nfs_sessions`, `nfs_slots_in_use`, `nfs_badsession_total`,
+   `nfs_conn_not_bound_total`, `nfs_retry_uncached_total` and the
    two record series E8, `nfs_cb_path_down_total` E10, `nfs_gss_contexts` E13, `nfs_nlm_waiters` E11,
-   the translation series E3, E5, E6 and E9; each adds its series once this settles, about 0.5
+   the translation series E3, E5, E6 and E9; each adds its series, about 0.5
    man-days each, inside its epic's figure.
 5. **RFC 21 §11.5's `ErrUnknownPrincipal` NFSv3 cell and §5.2's byte-0 tag list** (#5090 (b), (c)).
    The edits were to go in this pull request, but `develop`'s RFC 21 has no `ErrUnknownPrincipal` row
@@ -1370,7 +1375,7 @@ Each row is one of [RFC 20's plan](rfc-20-adapters-plan.md)'s deferral ledger (i
 | end-to-end benchmark, nightly tracking, a `core` soak | E16 |
 | a `FlowControl` conformance check each protocol's `Flow` passes | E8 |
 | `Deps.Retry`: RFC 21's `DESTROY_SESSION` the NFS half | E8 |
-| `adapter_translation_refused_total`, `adapter_record_decode_failures_total`, `adapter_record_replays_total` | who records them is §6.1, point 4, pending Marco; their producers E3, E5, E6, E9 (translation) and E8 (record) |
+| `adapter_translation_refused_total`, `adapter_record_decode_failures_total`, `adapter_record_replays_total` | `core` records them (§6.1, point 4); their producers E3, E5, E6, E9 (translation) and E8 (record) |
 | `grace` and `nfs_clients` API endpoints | not here: §6.6, unowned (RFC 23 defines no endpoint) |
 | `DelegationRecallTimeout`, `CallbackTimeout`, `MaxDelegations`, `DirDelegBatchWindowMs`, `MaxClients`, the read and write sizes and slot limits, the lock grace setting | D11: dropped as RFC 21 and RFC 14 fix each |
 | the share-policy gates (D23): the flavour and Kerberos-level policy and the netgroup allowlist | built on `feat/storage-v2` in `internal/vfs/admission.go`; E3, E4, E9 and E13's rows drive it; the row leaves on this plan's merge |
@@ -1468,7 +1473,7 @@ What this plan knowingly does not build. Each row cites the section that defers 
 | §11.4 (open state) | E8 (clients, `Adapter` bytes), E9 (opens, locks), E10 (grants), E11 (NLM) |
 | §11.5 (errors) | E3 (`core`'s refusals, status layers), each handler epic (its rows), E10 (drain), E16 (totality); D4 in E4 |
 | §11.6 (testing) | golden vectors: E3, E4, E5; fuzz targets: E6, E8, E9, E11; drain test: E10; total mapping and cross-protocol: E16 |
-| §11.7, §14 (monitoring, observability) | rule 3; the recorder of §14's series and §11.7's three: §6.1, point 4 |
+| §11.7, §14 (monitoring, observability) | rule 3; how §14's series and §11.7's three are recorded: §6.1, point 4 |
 | §12 (invariants) | N1: E3, E11; N2: E8 (one node); N3: E8, E13; N4: E9; N5: E8; N6: E10 (one node); N7: E4, E5; N8: E4, E5; N9: E5; N10: rule 13, E8; N11: E8; N12: E9; N13: E8, E16; N14: E10, E16; N15: E11; N16: E5, E6, E16 (§8.1 ctime); N17: E4, E16; N18: E8; N19: E4, E5; N20: E8; N21: E11; N22: E12, E16; N23: E4, E12, E16; N24: E9, E10, E16; N25: §6.6 (RFC 27); N26: E3, every translation; N27: E8 |
 | §13 (conformance) | each row in the epic whose **Done when** names it; cluster steps: §6.6 |
 | §15 (open questions) | q5: D10 (§6.1, point 6); the others not planned |

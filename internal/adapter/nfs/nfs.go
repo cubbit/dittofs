@@ -166,12 +166,14 @@ func build(d adapter.Deps, s settings.NFS, w wiring) (*Server, error) {
 		gssClock = nodeNow{d.Clock}
 	}
 
+	p := protocol.New(t, d.Budgets, h.Sessions, gssClock,
+		protocol.SignIn(d.VFS), protocol.TLSConfigs(tls.get), protocol.Logger(d.Logger))
 	srv, err := core.NewServer(d, s, core.Listener{
 		Services: []string{"nfs", "mount", "nlm", "nsm"},
 		Network:  "tcp",
 		Port:     s.Port,
-		Protocol: protocol.New(t, d.Budgets, h.Sessions, gssClock,
-			protocol.SignIn(d.VFS), protocol.TLSConfigs(tls.get), protocol.Logger(d.Logger)),
+		Protocol: p,
+		Report:   p.ReportTo,
 	}, core.Listener{
 		// decision: NLM has no duplicate-request cache over UDP, as over TCP,
 		// so a datagram duplicated or retransmitted runs again. TEST, UNLOCK,

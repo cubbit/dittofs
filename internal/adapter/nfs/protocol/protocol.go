@@ -136,6 +136,14 @@ func New(t Tables, b *resources.Budgets, reg *Sessions, c Clock, opts ...Option)
 	return p
 }
 
+// ReportTo has the sessions' back channels report what they handle on their own
+// to count. A protocol with no sessions reports nothing.
+func (p *Protocol) ReportTo(count func(core.Event)) {
+	if p.reg != nil {
+		p.reg.count = count
+	}
+}
+
 // Framer is the record marking every connection reads and writes.
 func (p *Protocol) Framer() core.Framer { return framer{} }
 

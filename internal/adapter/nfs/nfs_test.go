@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -242,6 +243,31 @@ func recorded(t *testing.T, m *metrics.Registry, name, protocol string) float64 
 		}
 	}
 	return sum
+}
+
+// The adapter New builds has its back channels' counters exported at 0 before
+// anything is counted (RFC 21 section 14).
+func TestNewExportsTheBackChannelCounters(t *testing.T) {
+	d := leakChecked(t)
+	srv, err := New(d, nfsSettings(allVersions))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.Stop(context.Background()) })
+	mfs, err := d.Metrics.Registry().Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]int{}
+	for _, mf := range mfs {
+		if strings.HasPrefix(mf.GetName(), "dittofs_nfs_cb_") {
+			got[mf.GetName()] = len(mf.GetMetric())
+		}
+	}
+	want := map[string]int{"dittofs_nfs_cb_slots_retired_total": 2, "dittofs_nfs_cb_unhandled_status_total": 1}
+	if !maps.Equal(got, want) {
+		t.Errorf("a new adapter exports the back channel series %v, want %v", got, want)
+	}
 }
 
 // New opens nothing; Start binds one TCP listener at a port the system picks,
