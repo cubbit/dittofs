@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/node/apiv1/client"
 	"github.com/cubbit/dittofs/test/harness/registry"
 )
@@ -77,7 +78,7 @@ type Server struct {
 	f       registry.Fixture
 	data    string
 	server  string    // {server}
-	shares  []string  // the shares' names, without a leading /; the first is {share}
+	shares  []string  // the shares' names; the first is {share}
 	nfsPort int       // 0 when the fixture serves no NFS
 	smbPort int       // 0 when the fixture serves no SMB
 	mount   string    // {mount}, once the fixture makes it
@@ -98,6 +99,8 @@ type Server struct {
 	users        map[string]string // each fixture user's ID, by name
 	shareIDs     map[string]string // each share's ID, by name
 	log          *os.File          // dfs.log, dfs init's and dfs start's output
+
+	smbFlags map[string]apiv1.SMBShare // each share's, by name, as a shares file gives them; nil without one
 
 	cmd     *exec.Cmd // dfs start, or the sudo above it, while it runs
 	pid     int       // dfs's own

@@ -23,11 +23,8 @@ func Unsupported(f *registry.Fixture, goos string) string {
 // yet, or returns "".
 //
 // decision: a DittoFS fixture that mounts its share over SMB is refused, since
-// the node serves no SMB mount; one on the S3 profile, since the fixture's
-// remote store is one no share's blocks could reach; and one naming a shares
-// file, since a share's settings are written only through the settings API,
-// which refuses them while the node's settings table declares no section at a
-// share's scope.
+// the node serves no SMB mount, and one on the S3 profile, since the fixture's
+// remote store is one no share's blocks could reach.
 // Each such cell would otherwise run against a server answering none of its
 // tests. A fixture with namespaced clients that serves no NFS is refused too,
 // before Start changes the host's network for clients with nothing to reach.
@@ -43,8 +40,6 @@ func Unserved(f *registry.Fixture) string {
 		return "dt mounts no share over SMB yet"
 	case f.Profile == "badger-s3":
 		return "dt creates no remote store a share's blocks reach yet, so it sets up no S3 profile"
-	case f.Shares != "":
-		return "dt sets no share settings yet, so it reads no shares file"
 	case f.Client != "" && !f.NFS.Serves():
 		return "dt sets up namespaced clients only for a server that serves NFS"
 	}

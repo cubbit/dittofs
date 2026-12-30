@@ -541,7 +541,7 @@ func TestServerCrash(t *testing.T) {
 func configured(t *testing.T, s *Server, when string, want map[string]string) string {
 	t.Helper()
 	ctx := t.Context()
-	uids, ids := map[string]uint32{}, map[string]string{}
+	uids := map[string]uint32{}
 	for u, err := range s.client.Users().List(ctx, nil) {
 		if err != nil {
 			t.Fatalf("%s: listing the users: %v", when, err)
@@ -549,9 +549,7 @@ func configured(t *testing.T, s *Server, when string, want map[string]string) st
 		if u.Spec.UID != nil {
 			uids[u.Spec.Name] = *u.Spec.UID
 		}
-		ids[u.ID] = u.Spec.Name
 	}
-	ids[entity.Everyone.ID.String()] = everyone
 	for name, uid := range map[string]uint32{User: UserUID, User2: User2UID} {
 		if got, ok := uids[name]; !ok || got != uid {
 			t.Errorf("%s: the user %s has UID %d (held: %v), want %d", when, name, got, ok, uid)
@@ -576,17 +574,135 @@ func configured(t *testing.T, s *Server, when string, want map[string]string) st
 	if len(ours) != 1 || ours[0] != id {
 		t.Fatalf("%s: the shares not being removed are %v, want %s (%s) alone", when, ours, Share, id)
 	}
-	got := map[string]string{}
-	for g, err := range s.client.Grants(id).List(ctx, nil) {
-		if err != nil {
-			t.Fatalf("%s: listing the grants on %s: %v", when, Share, err)
-		}
-		got[ids[g.ID]] = g.Spec.Access
-	}
-	if !maps.Equal(got, want) {
+	if got := grantsOn(t, s, id); !maps.Equal(got, want) {
 		t.Errorf("%s: the grants on %s are %v, by user, want %v", when, Share, got, want)
 	}
 	return id
+}
+
+// grantsOn reads the grants on the share whose ID is id through the client:
+// each one's access, by its user's name, or everyone's, or else by its ID.
+func grantsOn(t *testing.T, s *Server, id string) map[string]string {
+	t.Helper()
+	names := map[string]string{entity.Everyone.ID.String(): everyone}
+	for u, err := range s.client.Users().List(t.Context(), nil) {
+		if err != nil {
+			t.Fatalf("listing the users: %v", err)
+		}
+		names[u.ID] = u.Spec.Name
+	}
+	got := map[string]string{}
+	for g, err := range s.client.Grants(id).List(t.Context(), nil) {
+		if err != nil {
+			t.Fatalf("listing the grants on the share %s: %v", id, err)
+		}
+		got[cmp.Or(names[g.ID], g.ID)] = g.Spec.Access
+	}
+	return got
+}
+
+// Each share of a shares file has, on a real node, the flags the file gives
+// it, and {user}'s admin grant alone, so {user2} holds none and is refused;
+// over NFS too, everyone reads it. {user} owns its root and writes there. A
+// reset waits until the share it deletes is gone, files and all, and gives
+// back an empty one under the same name, with the same flags and grants, that
+// takes a file at once. Without the wait the new share shares its namespace
+// with files still being deleted; without the flags a test after the first
+// reset runs on a plain share.
+func TestServerSharesFile(t *testing.T) {
+	bin := buildDfs(t)
+	t.Setenv("DITTOFS_LOGGING_LEVEL", "error") // would hide the API's address from dt
+	path := sharesFile(t, `- name: first
+- { name: sealed, smb-encrypt: true }
+- { name: listed, smb-access-based-enumeration: true, smb-continuously-available: true }
+`)
+	flags := map[string]apiv1.SMBShare{"first": {}, "sealed": {Encrypt: true}, "listed": {AccessBasedEnumeration: true, ContinuouslyAvailable: true}}
+	for _, tc := range []struct {
+		name   string
+		nfs    registry.NFS
+		grants map[string]string
+	}{
+		{"SMB alone", registry.NFS{}, map[string]string{User: "admin"}},
+		{"SMB and NFS", registry.NFS{Version: "export"}, map[string]string{User: "admin", everyone: "read"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+			defer cancel()
+			s := startFixture(t, ctx, bin, registry.Fixture{Profile: "badger", SMB: registry.SMB{Enabled: true}, NFS: tc.nfs, Shares: path, Reset: "each"})
+			if got := s.Placeholders()["share"]; got != "first" {
+				t.Errorf("{share} is %q, want first, the file's first share", got)
+			}
+			asTheFileHas := func(when string) {
+				t.Helper()
+				for name, want := range flags {
+					policy, err := s.client.ExportPolicies().Get(ctx, s.shareIDs[name])
+					if err != nil {
+						t.Fatalf("%s: reading the export policy of %s: %v", when, name, err)
+					}
+					if policy.Spec.SMB != want {
+						t.Errorf("%s: the share %s has the SMB flags %+v, want %+v", when, name, policy.Spec.SMB, want)
+					}
+					if got := grantsOn(t, s, s.shareIDs[name]); !maps.Equal(got, tc.grants) {
+						t.Errorf("%s: the grants on %s are %v, by user, want %v", when, name, got, tc.grants)
+					}
+				}
+			}
+			asTheFileHas("after the start")
+			var c *nfsclient.Client
+			cred := nfsclient.AuthSys(UserUID, UserUID) // {user}
+			if tc.nfs.Serves() {
+				c = dialNFS(t, s)
+			}
+			for name := range flags {
+				var left []string
+				if c != nil {
+					root := mountRoot(t, c, cred, "/"+name)
+					for i := range 5 {
+						left = append(left, fmt.Sprintf("left-%d", i))
+						fh, _ := createOverNFS(t, c, cred, root, left[i])
+						if status := writeOverNFS(t, c, cred, fh); status != nfs3OK {
+							t.Fatalf("a WRITE to %s as {user} answered %d, want OK (0)", name, status)
+						}
+					}
+				}
+				old := s.shareIDs[name]
+				if err := s.Reset(ctx, name); err != nil {
+					t.Fatalf("Reset of %s: %v", name, err)
+				}
+				if s.shareIDs[name] == old {
+					t.Errorf("after Reset the share %s is still %s, want it created again", name, old)
+				}
+				if sh, err := s.client.Shares().Get(ctx, old); err == nil {
+					t.Errorf("after Reset the old share %s is still there, %s, want it gone", old, sh.Status.State)
+				}
+				if c == nil {
+					continue
+				}
+				root := mountRoot(t, c, cred, "/"+name)
+				for _, file := range left {
+					if status := lookupOverNFS(t, c, cred, root, file); status != nfs3NoEnt {
+						t.Errorf("after Reset, LOOKUP of %s in %s answered %d, want no such file (%d)", file, name, status, nfs3NoEnt)
+					}
+				}
+				fh, _ := createOverNFS(t, c, cred, root, "left-0")
+				if status := writeOverNFS(t, c, cred, fh); status != nfs3OK {
+					t.Errorf("after Reset, a WRITE to %s answered %d, want OK (0)", name, status)
+				}
+			}
+			asTheFileHas("after a reset of each share")
+			// A test that deleted its share itself leaves nothing to delete.
+			if err := s.removeShare(ctx, s.shareIDs["sealed"]); err != nil {
+				t.Fatalf("removing the share sealed: %v", err)
+			}
+			if err := s.Reset(ctx, "sealed"); err != nil {
+				t.Fatalf("Reset of a share already gone: %v", err)
+			}
+			asTheFileHas("after a reset of a share already gone")
+			if err := s.Reset(ctx, "missing"); err == nil {
+				t.Error("Reset of a share the file doesn't have: accepted, want it refused")
+			}
+		})
+	}
 }
 
 // state is every user, share and grant the server holds, one sorted line
@@ -1089,13 +1205,15 @@ func TestLogFailureOutlivesACleanRun(t *testing.T) {
 	}
 }
 
-// The NFSv3 procedures and status the spare test drives.
+// The NFSv3 procedures and statuses the tests drive.
 const (
 	nfs3Prog      = 100003
 	nfs3Vers      = 3
+	nfs3Lookup    = 3
 	nfs3Create    = 8
 	nfs3Write     = 7
 	nfs3OK        = 0
+	nfs3NoEnt     = 2
 	mount3Prog    = 100005
 	mount3Vers    = 3
 	mount3MNT     = 1
@@ -1127,6 +1245,17 @@ func TestServerReadyJournalTakesWrite(t *testing.T) {
 // byte to it over NFSv3, and returns the WRITE's status.
 func writeThroughServer(t *testing.T, s *Server) uint32 {
 	t.Helper()
+	c := dialNFS(t, s)
+	// The share squashes nobody, so root keeps root and may create at its
+	// root, which a new share leaves owned by root and not world-writable.
+	cred := nfsclient.AuthSys(0, 0)
+	fh, _ := createOverNFS(t, c, cred, mountRoot(t, c, cred, Share), "spares-write")
+	return writeOverNFS(t, c, cred, fh)
+}
+
+// dialNFS connects to the fixture's NFS adapter, until the test ends.
+func dialNFS(t *testing.T, s *Server) *nfsclient.Client {
+	t.Helper()
 	vals := s.Placeholders()
 	addr, err := netip.ParseAddrPort(net.JoinHostPort(vals["server"], vals["nfs-port"]))
 	if err != nil {
@@ -1136,11 +1265,14 @@ func writeThroughServer(t *testing.T, s *Server) uint32 {
 	if err != nil {
 		t.Fatalf("dialling the NFS adapter: %v", err)
 	}
-	defer func() { _ = c.Close() }()
-	// The share squashes nobody, so root keeps root and may create at its
-	// root, which a new share leaves owned by root and not world-writable.
-	cred := nfsclient.AuthSys(0, 0)
-	fh, _ := createOverNFS(t, c, cred, mountRoot(t, c, cred, Share), "spares-write")
+	t.Cleanup(func() { _ = c.Close() })
+	return c
+}
+
+// writeOverNFS writes one byte to the file fh over NFSv3, as cred, and
+// returns the WRITE's status.
+func writeOverNFS(t *testing.T, c *nfsclient.Client, cred nfsclient.Auth, fh []byte) uint32 {
+	t.Helper()
 	var w nfswire.Writer
 	w.Opaque(fh)
 	w.Uint64(0)
@@ -1158,6 +1290,27 @@ func writeThroughServer(t *testing.T, s *Server) uint32 {
 	status, err := r.Uint32()
 	if err != nil {
 		t.Fatalf("reading the WRITE's status: %v", err)
+	}
+	return status
+}
+
+// lookupOverNFS looks name up in the directory dir over NFSv3, as cred, and
+// returns the LOOKUP's status.
+func lookupOverNFS(t *testing.T, c *nfsclient.Client, cred nfsclient.Auth, dir []byte, name string) uint32 {
+	t.Helper()
+	var w nfswire.Writer
+	w.Opaque(dir)
+	w.String(name)
+	reply, err := c.Do(t.Context(), nfsclient.Call{Prog: nfs3Prog, Vers: nfs3Vers, Proc: nfs3Lookup, Cred: cred, Args: w.Bytes()})
+	if err != nil {
+		t.Fatalf("LOOKUP %s: %v", name, err)
+	}
+	if reply.Denied || reply.Stat != 0 {
+		t.Fatalf("LOOKUP %s: denied=%v accept stat=%d", name, reply.Denied, reply.Stat)
+	}
+	status, err := nfswire.NewReader(reply.Body).Uint32()
+	if err != nil {
+		t.Fatalf("reading LOOKUP %s's status: %v", name, err)
 	}
 	return status
 }
@@ -1265,16 +1418,7 @@ func TestServerSelfCreatesWithItsGID(t *testing.T) {
 		t.Fatalf("Start: %v\n%s\ndfs.log:\n%s", err, w.String(), log)
 	}
 	t.Cleanup(func() { _ = s.Stop() })
-	vals := s.Placeholders()
-	addr, err := netip.ParseAddrPort(net.JoinHostPort(vals["server"], vals["nfs-port"]))
-	if err != nil {
-		t.Fatalf("the NFS address: %v", err)
-	}
-	c, err := nfsclient.Dial(ctx, addr)
-	if err != nil {
-		t.Fatalf("dialling the NFS adapter: %v", err)
-	}
-	defer func() { _ = c.Close() }()
+	c := dialNFS(t, s)
 	cred := nfsclient.AuthSys(uid, gid)
 	if _, got := createOverNFS(t, c, cred, mountRoot(t, c, cred, Share), "self-gid"); got != gid {
 		t.Errorf("a file self created over AUTH_SYS with gid %d carries gid %d, want %d", gid, got, gid)
@@ -1301,16 +1445,7 @@ func TestServerGroupsHoldTheirGIDs(t *testing.T) {
 		t.Fatalf("Start: %v\n%s\ndfs.log:\n%s", err, w.String(), log)
 	}
 	t.Cleanup(func() { _ = s.Stop() })
-	vals := s.Placeholders()
-	addr, err := netip.ParseAddrPort(net.JoinHostPort(vals["server"], vals["nfs-port"]))
-	if err != nil {
-		t.Fatalf("the NFS address: %v", err)
-	}
-	c, err := nfsclient.Dial(ctx, addr)
-	if err != nil {
-		t.Fatalf("dialling the NFS adapter: %v", err)
-	}
-	defer func() { _ = c.Close() }()
+	c := dialNFS(t, s)
 	cred := nfsclient.AuthSys(0, gid)
 	if _, got := createOverNFS(t, c, cred, mountRoot(t, c, cred, Share), "group-gid"); got != gid {
 		t.Errorf("a file root created over AUTH_SYS with gid %d carries gid %d, want %d", gid, got, gid)

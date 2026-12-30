@@ -59,12 +59,12 @@ func wantVers(nfs registry.NFS) string {
 	return ""
 }
 
-// mountShare mounts the share from server over NFS, at nfs's version and
+// mountShare mounts the first share from server over NFS, at nfs's version and
 // with its options, on a new directory, {mount}, and checks that the kernel
 // has it mounted there at that version. With a namespaced client, the client
 // mounts it.
 func (s *Server) mountShare(ctx context.Context, server string, nfs registry.NFS) error {
-	opts, err := s.mountAt(ctx, "nfs", mountOptions(nfs, s.nfsPort, s.clients != nil), server+":"+Share)
+	opts, err := s.mountAt(ctx, "nfs", mountOptions(nfs, s.nfsPort, s.clients != nil), server+":/"+s.shares[0])
 	if err != nil {
 		return err
 	}

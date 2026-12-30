@@ -7,8 +7,10 @@
 #
 # Skipped: smb2.hold-oplock (waits 5 minutes for oplock events, no real test) and
 # smb2.hold-sharemode (blocks until SIGINT) are interactive hold tests. smb2.bench and
-# smb2.create.bench-path-contention-shared are benchmarks (below). To run one by hand, add
-# its line and name it: dt run smbtorture/badger-s3 NAME.
+# smb2.create.bench-path-contention-shared are benchmarks (below).
+# smb2.change_notify_disabled wants a share that answers no CHANGE_NOTIFY, which only Samba
+# can be set to: on any other its watch waits, for a change nobody makes, until its limit. To
+# run one by hand, add its line and name it: dt run smbtorture/badger-s3 NAME.
 
 # Top-level tests, whose reported names need no prefix.
 smb2.connect
@@ -48,7 +50,6 @@ smb2.acls_non_canonical share=smbnoncanon prefix=acls_non_canonical
 # they flake to failure, and because they normally pass, none are known failures, so a
 # flaked run surfaces as a spurious new failure. Benchmarks exercise no protocol
 # behaviour the functional suites don't already cover.
-smb2.change_notify_disabled share=change_notify_disabled prefix=change_notify_disabled
 smb2.charset prefix=charset
 smb2.compound prefix=compound
 smb2.compound_async prefix=compound_async

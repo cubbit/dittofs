@@ -918,11 +918,11 @@ ordinary user with passwordless sudo (§3).
 share is the default `{share}`.
 
 ```yaml
-# test/smb-conformance/shares.yaml: four of the eight shares bootstrap.sh creates
-- name: /smbbasic                                # the share smbtorture runs on unless told otherwise
-- { name: /smbencrypted, encrypt-data: true }
-- { name: /hideunread, access-based-enumeration: true }
-- { name: /smbnoncanon, acl-canonicalize-inherited: false }
+# test/smb-conformance/shares.yaml: four of its eight shares
+- name: smbbasic                                 # the share smbtorture runs on unless told otherwise
+- { name: smbencrypted, smb-encrypt: true }
+- { name: hideunread, smb-access-based-enumeration: true }
+- { name: smbpersistent, smb-continuously-available: true }
 ```
 
 In a `shares` file, `{user}` owns each share's root and holds the `admin` grant on it, as

@@ -250,7 +250,7 @@ func TestFixtureResetEach(t *testing.T) {
     cmd: "echo {test} {share} {smb-port} {user2}"
     tests: list.txt
     fixture: { profile: memory, smb: true, shares: smb/shares.yaml, reset: each }
-`, withBins(map[string]string{"go.mod": goModule["go.mod"], "smb/shares.yaml": "- name: /one\n- name: /two\n", "list.txt": "a share=two\nb\n"}))
+`, withBins(map[string]string{"go.mod": goModule["go.mod"], "smb/shares.yaml": "- name: one\n- name: two\n", "list.txt": "a share=two\nb\n"}))
 	rep, out := runTarget(t, root, r, "r", false, start)
 	var steps []string
 	for _, line := range strings.Split(out, "\n") {
