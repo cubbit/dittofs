@@ -1670,8 +1670,10 @@ answers:
    compared as user names are (§4.6, §5.1), and then the principal holding that
    entry's `dir` spelling — never a principal found by name alone. A ticket
    whose user part is not equal to the entry's name so compared, as `jose`
-   where the directory has `josé`, maps to none. A KDC may issue one to a
-   client that asks for no canonical name (RFC 6806);
+   where the directory has `josé`, maps to none, and a `krb` link for that name
+   is refused, since writing it asks the directory the same question (below). A
+   KDC may issue such a ticket to a client that asks for no canonical name
+   (RFC 6806);
 4. otherwise none: a user name is refused (§3.3), a machine name minted (§2.4).
 
 A realm in the name **MUST** be compared as the KDC spells it, case and all,
