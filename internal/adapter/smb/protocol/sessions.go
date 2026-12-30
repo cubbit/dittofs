@@ -85,8 +85,9 @@ func (r *Registry) Find(session uint64) (*Session, bool) {
 }
 
 // Renew puts s, a session signed in anew, in the place of the one of its ID on
-// every connection that holds it, which keeps its keys, its trees and its opens.
-// It is false for a session that is not set up, or is ending.
+// every connection that holds it, which keeps its keys and its opens. s takes its
+// epoch, its address and its trees from that one. It is false for a session that
+// is not set up, or is ending.
 //
 // decision: a session signed in anew is a new Session, put in place whole, so a
 // request runs under one identity from its start to its end (RFC 20 §4.4).
@@ -98,7 +99,7 @@ func (r *Registry) Renew(s *Session) bool {
 	if e == nil || e.session == nil || len(e.on) == 0 {
 		return false
 	}
-	s.Trees = e.session.Trees
+	s.Epoch, s.Addr, s.Trees = e.session.Epoch, e.session.Addr, e.session.Trees
 	e.session = s
 	for _, c := range e.on {
 		h := *c.Held(s.ID)
@@ -204,12 +205,12 @@ func (c *ConnSessions) Start() (*Session, error) {
 // ended meanwhile: end is not called for that one, so whoever began it at the
 // service ends it there.
 func (c *ConnSessions) SetUp(h Held) bool {
-	h.Files = &FileIDs{}
-	h.Session.Trees = NewTrees(c.r.room, h.Session.Addr, h.Files)
 	return c.join(h.Session.ID, func(e *registered) *Held {
 		if e.session != nil || len(e.on) == 0 {
 			return nil
 		}
+		h.Files = &FileIDs{}
+		h.Session.Trees = NewTrees(c.r.room, h.Session.Addr, h.Files)
 		e.session = h.Session
 		return &h
 	})

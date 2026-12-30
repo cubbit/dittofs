@@ -274,9 +274,9 @@ func (r serving) end(session uint64) { _ = r.End(context.Background(), session, 
 // noSessions is a registry whose sessions have nothing to end at the service.
 func noSessions() *Registry { return endingWith(func(context.Context, *Session, bool) {}) }
 
-// endingWith is a registry with room for 256 sessions, whose end is end.
+// endingWith is a registry of epoch 7 with room for 256 sessions, whose end is end.
 func endingWith(end func(ctx context.Context, s *Session, logoff bool)) *Registry {
-	return NewRegistry(new(atomic.Uint64), func() uint64 { return 0 }, resources.NewBudget("connection", 1<<20), end)
+	return NewRegistry(new(atomic.Uint64), func() uint64 { return 7 }, resources.NewBudget("connection", 1<<20), end)
 }
 
 func TestRegistryConforms(t *testing.T) {
@@ -510,22 +510,23 @@ func TestASessionThatIsEndingIsNotSetUp(t *testing.T) {
 }
 
 // A session signed in anew is the one found, and the one ended at the service, from
-// then on, with the trees it had. Catches a renewal the registry keeps on the
-// connections alone, so the end is of the identity before it, one that loses the
-// session's trees, and a LOGOFF told to the service as a lost connection.
+// then on, with the epoch, the address and the trees it had. Catches a renewal the
+// registry keeps on the connections alone, so the end is of the identity before it,
+// one that loses the session's trees, one whose end names another session to the
+// service, and a LOGOFF told to the service as a lost connection.
 func TestARenewedSessionIsTheOneEnded(t *testing.T) {
 	var ended *Session
 	var asLogoff bool
 	r := serving{endingWith(func(_ context.Context, s *Session, logoff bool) { ended, asLogoff = s, logoff })}
-	id := r.setUp(r.connect(), Held{})
+	id := r.setUp(r.Connect(netip.MustParseAddr("192.0.2.1"), func(string) {}), Held{})
 	before, _ := r.Find(id)
-	trees := before.Trees
+	ref, client, trees := before.Ref(), before.Addr, before.Trees
 	now := &Session{ID: id, Kind: SessionGuest}
 	if !r.Renew(now) {
 		t.Fatal("a session that is set up is not renewed")
 	}
-	if found, _ := r.Find(id); found != now || found.Trees != trees {
-		t.Errorf("found as %+v, want as renewed, %+v, with trees %p", found, now, trees)
+	if found, _ := r.Find(id); found != now || found.Ref() != ref || found.Addr != client || found.Trees != trees {
+		t.Errorf("found as %+v, want as renewed, %+v, named %+v, of %v, with trees %p", found, now, ref, client, trees)
 	}
 	r.end(id)
 	if ended != now || !asLogoff {
@@ -641,7 +642,7 @@ func TestAClosedConnectionTakesNoSession(t *testing.T) {
 // A connection shows the sessions that are set up on it or bound to it, in the
 // order they joined, and one no more once it ends. Catches a session shown before
 // its sign-in, one left once it is gone, one shown on another's connection, and one
-// set up or bound a second time, shown twice.
+// set up or bound a second time, shown twice or with its trees gone.
 func TestAConnectionShowsItsSessions(t *testing.T) {
 	r := serving{noSessions()}
 	var onA, onB string
@@ -658,8 +659,9 @@ func TestAConnectionShowsItsSessions(t *testing.T) {
 	a.SetUp(Held{Session: late})
 	shows("with two set up, the later one first", "0000000000000002,0000000000000001", "")
 	b.Bind(2, nil)
-	if a.SetUp(Held{Session: late}) || b.Bind(2, nil) {
-		t.Error("a session is set up again, or bound again to one connection")
+	trees := late.Trees
+	if a.SetUp(Held{Session: late}) || b.Bind(2, nil) || late.Trees != trees {
+		t.Error("a session is set up again, or bound again to one connection, or loses its trees to a second setup")
 	}
 	r.setUp(b, Held{})
 	shows("with one bound", "0000000000000002,0000000000000001", "0000000000000002,0000000000000003")
