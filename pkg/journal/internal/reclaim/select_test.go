@@ -225,6 +225,42 @@ func TestSelectSkipsClaimed(t *testing.T) {
 	}
 }
 
+// A selection answers whether a claim was what kept a candidate from it, for a
+// caller that waits on that claim: a pin must not read as one, for its end
+// wakes no such wait.
+func TestSelectReportsOnlyARefusedClaim(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		keep func(t *testing.T, f *selFixture, pins *Pins, seg core.SegmentID)
+		want bool
+	}{
+		{"claimed elsewhere", func(t *testing.T, f *selFixture, _ *Pins, seg core.SegmentID) {
+			if !f.set.Claim(seg) {
+				t.Fatalf("Claim(%d) = false, want true", seg)
+			}
+		}, true},
+		{"pinned", func(t *testing.T, _ *selFixture, pins *Pins, seg core.SegmentID) {
+			if !pins.Pin(seg) {
+				t.Fatalf("Pin(%d) = false, want true", seg)
+			}
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSelFixture(t)
+			seg := f.sealedSeg(t, map[core.ShareTag]int64{selTag: 100})
+			pins := NewPins()
+			tc.keep(t, f, pins, seg)
+			got, refused := f.over(unread.New(nil), pins).selectSkipping(Scope{Segments: []core.SegmentID{seg}}, 1, nil)
+			if len(got) != 0 {
+				t.Fatalf("candidates = %v, want none", ids(got))
+			}
+			if refused != tc.want {
+				t.Errorf("refused = %v, want %v", refused, tc.want)
+			}
+		})
+	}
+}
+
 func TestSuspectUnread(t *testing.T) {
 	const at, ln = 100, 50
 	ctx := context.Background()

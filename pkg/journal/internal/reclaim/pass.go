@@ -44,11 +44,15 @@ type Retirer interface {
 // appended — the payload its content copies moved and the records its
 // carries placed — and the storage its retirements returned. The units a
 // pass ran count once each, whatever each ended in: freed stays zero for a
-// unit whose source it did not retire.
+// unit whose source it did not retire. ClaimRefused reports a pass that ran
+// no unit because a candidate's claim was not to be had: another holder has
+// it, or the segment retired under the selection. Such a pass says nothing of
+// what the candidate holds.
 type Outcome struct {
-	Segments int
-	Bytes    int64
-	Freed    int64
+	Segments     int
+	Bytes        int64
+	Freed        int64
+	ClaimRefused bool
 }
 
 // Pass is the repack pass: units of one source segment each — select, copy,
@@ -281,8 +285,11 @@ func (p *Pass) Run(ctx context.Context, budget int64, scope Scope) (Outcome, err
 		if out.Bytes >= budget {
 			return out, nil
 		}
-		cands := p.sel.selectSkipping(scope, 1, refused)
+		cands, claimRefused := p.sel.selectSkipping(scope, 1, refused)
 		if len(cands) == 0 {
+			// Once a unit ran, the refused claim may be the run's own, held
+			// over a source that stayed.
+			out.ClaimRefused = claimRefused && out.Segments == 0
 			return out, nil
 		}
 		seg := cands[0].ID

@@ -11,6 +11,7 @@
 package memory
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"net/netip"
@@ -59,6 +60,7 @@ type Service struct {
 type creds struct {
 	keytab   []byte
 	password string
+	now      time.Time  // what the identity server's clock reads, time.Unix(0, 0) when zero
 	domain   *Directory // the one the server is joined to
 }
 
@@ -81,6 +83,13 @@ func New(t *testing.T) *Service {
 func WithKeytab(t testing.TB, keytab []byte) *Service {
 	t.Helper()
 	return serve(t, creds{keytab: keytab}, entity.FoldIdentity)
+}
+
+// WithKeytabAt is WithKeytab whose identity server's clock reads now, for
+// tickets a real KDC issued.
+func WithKeytabAt(t *testing.T, keytab []byte, now time.Time) *Service {
+	t.Helper()
+	return serve(t, creds{keytab: keytab, now: now}, entity.FoldIdentity)
 }
 
 // WithPassword is New whose SignIn accepts password by NTLM for "admin", the
@@ -144,7 +153,7 @@ func over(t testing.TB, fs *metadatatest.FS, c creds, faults *kvtest.FaultKV) *S
 	if c.domain != nil {
 		sp, domain = c.domain.join(t, fs.Store.ControlPlane())
 	}
-	srv := identitymem.With(t, fs.Store, c.keytab, sp, domain)
+	srv := identitymem.With(t, fs.Store, c.keytab, sp, domain, cmp.Or(c.now, time.Unix(0, 0)))
 	unserved := new(sync.Map)
 	running := func(share entity.ShareID) bool { _, out := unserved.Load(share); return !out }
 	f, err := ivfs.New(ivfs.Deps{Meta: fs.Store, Open: tab, Engine: content, Identity: srv, Auth: srv, Names: srv, Clock: clock, Running: running})

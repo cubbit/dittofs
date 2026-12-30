@@ -471,6 +471,7 @@ func (s *Sessions) Create(cl vfs.ClientID, sp Spec) (*Session, error) {
 	if sp.Callback != nil && backSlots > 0 {
 		c := sp.Callback
 		sess.Back = NewBackChannel(sess.ID, sp.Minor, c.Program, c.Flavour, c.Cred, backSlots, s.clk)
+		sess.Back.MaxOps = back.MaxOps
 
 		if s.log != nil {
 			sess.Back.log = s.log

@@ -168,6 +168,33 @@ type query struct {
 	open protocol.Open
 	req  *queryInfoRequest
 	v    uint32
+
+	h      *Handlers // whose reply budget charge charges
+	beside *besideReply
+}
+
+// besideReply is what a class's answer holds beside the reply that carries it.
+type besideReply struct {
+	length int // the answer's as encoded, 0 where its class does not say
+	cost   resources.Reservation
+}
+
+// smallAnswer is the longest answer whose values and encoding the overhead
+// charged with every reply covers (RFC 24 §3.1).
+const smallAnswer = 4 << 10
+
+// charge charges the reply budget for an answer of n bytes beside its reply:
+// its values as read and the answer as encoded, before either is there. A
+// second charge takes the first's place.
+func (q query) charge(ctx context.Context, n int) error {
+	q.beside.cost.Release()
+	q.beside.length = n
+	if n <= smallAnswer {
+		return nil
+	}
+	cost, err := q.h.chargeBeside(ctx, q.call, 2*int64(n))
+	q.beside.cost = cost
+	return err
 }
 
 // queryInfoBound is the most a QUERY_INFO's reply takes: what its class answers,
@@ -175,7 +202,7 @@ type query struct {
 // have to take. A request the handler refuses reserves no information.
 func queryInfoBound(r *core.Request, a *queryInfoRequest, _ int) (int, bool) {
 	c, err := classOf(a.InfoType, a.Class, r.Version)
-	if err != nil {
+	if err != nil || a.OutputBufferLength > maxTransfer {
 		return queryInfoLen, true
 	}
 	return max(queryInfoLen+int(min(int64(c.most), int64(a.OutputBufferLength))), wire.TooSmallLen), true
@@ -190,9 +217,9 @@ func queryInfoBound(r *core.Request, a *queryInfoRequest, _ int) (int, bool) {
 // data, where SMB 3.1.1 has an empty error context say so. Add it with the
 // first error whose client reads one.
 //
-// ponytail: only the reply is charged to a budget, not what a class reads and
-// encodes to fill it. Encode into the reply's own buffer, and charge what is read
-// for it before it is read.
+// ponytail: an answer is encoded beside the reply that carries it, which its
+// class charges where it can pass smallAnswer. Encode into the reply's own buffer
+// once a profile shows the copy.
 func (h *Handlers) queryInfo(ctx context.Context, r *core.Request, a queryInfoRequest) (queryInfoAnswer, error) {
 	s := r.State.(*protocol.State)
 	o, err := openOf(s, wire.FileID{Persistent: a.Persistent, Volatile: a.Volatile})
@@ -216,11 +243,13 @@ func (h *Handlers) queryInfo(ctx context.Context, r *core.Request, a queryInfoRe
 	if room < c.least {
 		return queryInfoAnswer{}, fmt.Errorf("%w: %d bytes for class %d", errInfoRoom, room, a.Class)
 	}
-	info, err := c.run(query{vfs: h.VFS, call: r.Call, s: s, open: o, req: &a, v: r.Version}, ctx)
+	var beside besideReply
+	defer beside.cost.Release()
+	info, err := c.run(query{vfs: h.VFS, call: r.Call, s: s, open: o, req: &a, v: r.Version, h: h, beside: &beside}, ctx)
 	if err != nil && !errors.Is(err, errInfoCut) {
 		return queryInfoAnswer{}, afterCall(s, o, err)
 	}
-	var out resources.Buf
+	out := resources.Buf{B: make([]byte, 0, beside.length)}
 	if bad := info.EncodeWire(r.Version, &out); bad != nil {
 		return queryInfoAnswer{}, bad
 	}

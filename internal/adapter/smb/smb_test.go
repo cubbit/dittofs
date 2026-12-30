@@ -421,7 +421,7 @@ type echoResponse struct {
 // credits.
 func serveEcho(t *testing.T, d adapter.Deps, credits uint16, call func(context.Context, *core.Request, echoRequest) (echoResponse, error)) (*core.Server, net.Conn) {
 	t.Helper()
-	tb := ops.Table(&ops.Handlers{VFS: d.VFS, Now: time.Now})
+	tb := ops.Table(&ops.Handlers{VFS: d.VFS, Now: time.Now, Replies: d.Budgets.Reply})
 	row := core.Row(cmdEcho, "ECHO", core.NeedsNegotiated, call)
 	row.Versions = tb.Ops[cmdEcho].Versions
 	tb.Ops[cmdEcho] = row

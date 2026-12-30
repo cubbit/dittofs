@@ -193,11 +193,13 @@ func (s *Selector) Done(ids ...core.SegmentID) {
 }
 
 // claim takes the segment's claim for this selector, refusing when it is gone,
-// held elsewhere, or pinned. The pin is read after the claim: Pin reads the
-// claim under the pins' lock, so a pin and a claim racing cannot both stand.
-func (s *Selector) claim(id core.SegmentID) bool {
+// held elsewhere, or pinned. took reports the claim is the selector's now, and
+// claimed that the set granted it, which a pin then gave back when took is
+// false. The pin is read after the claim: Pin reads the claim under the pins'
+// lock, so a pin and a claim racing cannot both stand.
+func (s *Selector) claim(id core.SegmentID) (took, claimed bool) {
 	if !s.segs.Claim(id) {
-		return false
+		return false, false
 	}
 	s.mu.Lock()
 	s.mine[id] = struct{}{}
@@ -207,9 +209,9 @@ func (s *Selector) claim(id core.SegmentID) bool {
 	}
 	if s.pins.Pinned(id) {
 		s.Done(id)
-		return false
+		return false, true
 	}
-	return true
+	return true, true
 }
 
 // Select returns up to limit candidates inside scope, the least live first and
@@ -235,15 +237,18 @@ func (s *Selector) claim(id core.SegmentID) bool {
 // move the tests to selectSkipping with a nil skip set, if it keeps no other
 // caller.
 func (s *Selector) Select(scope Scope, limit int) []Candidate {
-	return s.selectSkipping(scope, limit, nil)
+	got, _ := s.selectSkipping(scope, limit, nil)
+	return got
 }
 
 // selectSkipping is Select that leaves out every segment in skip before it
 // tries the segment's claim, so a claim another holder took on one of them
-// is never touched.
+// is never touched. refused reports that it left out a candidate whose claim
+// it could not take: another holder has it, or the segment retired since the
+// listing. A candidate left out for its pin is not reported.
 func (s *Selector) selectSkipping(
 	scope Scope, limit int, skip map[core.SegmentID]struct{},
-) []Candidate {
+) (got []Candidate, refused bool) {
 	var out []Candidate
 	rows := s.segs.Snapshot()
 	if s.afterSnapshot != nil {
@@ -311,16 +316,18 @@ func (s *Selector) selectSkipping(
 	// The snapshot is id-ascending, so a stable sort keeps the oldest first
 	// among equals.
 	slices.SortStableFunc(out, func(a, b Candidate) int { return cmp.Compare(a.Live, b.Live) })
-	got := out[:0]
+	got = out[:0]
 	for _, c := range out {
 		if limit >= 0 && len(got) >= limit {
 			break
 		}
-		if s.claim(c.ID) {
+		took, claimed := s.claim(c.ID)
+		if took {
 			got = append(got, c)
 		}
+		refused = refused || !claimed
 	}
-	return got
+	return got, refused
 }
 
 // UnreadLive reports whether seg holds an unread record that something still

@@ -25,7 +25,7 @@ import (
 // ErrUnavailable.
 func New(t testing.TB, st *metadata.Store) *identity.Server {
 	t.Helper()
-	return With(t, st, nil, nil, nil)
+	return With(t, st, nil, nil, nil, time.Unix(0, 0))
 }
 
 // Domain is the Active Directory domain With's server is joined to: how its
@@ -41,13 +41,13 @@ type Domain struct {
 // With is New whose SignIn accepts what it is given the secrets for: with
 // keytab, in MIT's keytab format and the State's only keytab version, the
 // tickets of the realm the keytab is for, issued for the clock's time; with sp,
-// the passwords whose NT hashes sp sealed in st. Either may be nil. Each
-// attempt's logon event is dropped. With a domain, whose credential sp sealed, it
-// finds that domain's accounts; it holds no machine password, so no sign-in
-// is passed to a controller.
-func With(t testing.TB, st *metadata.Store, keytab []byte, sp *secrets.Provider, d *Domain) *identity.Server {
+// the passwords whose NT hashes sp sealed in st. Either may be nil. Its clock
+// reads now. Each attempt's logon event is dropped. With a domain, whose
+// credential sp sealed, it finds that domain's accounts; it holds no machine
+// password, so no sign-in is passed to a controller.
+func With(t testing.TB, st *metadata.Store, keytab []byte, sp *secrets.Provider, d *Domain, now time.Time) *identity.Server {
 	t.Helper()
-	deps := identity.Deps{Store: st, Clock: sim.NewTestClock(time.Unix(0, 0)), Secrets: sp,
+	deps := identity.Deps{Store: st, Clock: sim.NewTestClock(now), Secrets: sp,
 		Logons: identity.LogLines(slog.New(slog.DiscardHandler))}
 	if d != nil {
 		deps.Directory = d.Dial

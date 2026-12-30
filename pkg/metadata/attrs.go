@@ -727,18 +727,7 @@ func (f Files) SetACL(ctx context.Context, id entity.Identity, h entity.Handle, 
 func (f Files) Xattrs(ctx context.Context, id entity.Identity, h entity.Handle) iter.Seq2[entity.Xattr, error] {
 	return func(yield func(entity.Xattr, error) bool) {
 		var xs []entity.Xattr
-		err := f.s.kv.View(ctx, func(r kv.Reader) error {
-			share, _, err := h.Parse()
-			if err != nil {
-				return err
-			}
-			_, file, err := resolveIn(r, share, h)
-			if err != nil {
-				return err
-			}
-			if err := authorize(r, id, file, entity.ReadNamedAttrs); err != nil {
-				return err
-			}
+		err := f.viewXattrs(ctx, id, h, func(r kv.Reader, file entity.File) (err error) {
 			xs, err = xattrsOf(r, file)
 			return err
 		})
@@ -752,6 +741,102 @@ func (f Files) Xattrs(ctx context.Context, id entity.Identity, h entity.Handle) 
 			}
 		}
 	}
+}
+
+// viewXattrs runs fn over h's file in one snapshot, once id may read its
+// xattrs. As a View, it may run fn more than once.
+func (f Files) viewXattrs(ctx context.Context, id entity.Identity, h entity.Handle, fn func(kv.Reader, entity.File) error) error {
+	return f.s.kv.View(ctx, func(r kv.Reader) error {
+		share, _, err := h.Parse()
+		if err != nil {
+			return err
+		}
+		_, file, err := resolveIn(r, share, h)
+		if err != nil {
+			return err
+		}
+		if err := authorize(r, id, file, entity.ReadNamedAttrs); err != nil {
+			return err
+		}
+		return fn(r, file)
+	})
+}
+
+// XattrSizes lists a file's xattrs whose names sort after after, all of them
+// where it is nil, in name order and without their values. It stops once the
+// names and values of those listed pass room bytes, the last one of them
+// included, and more is whether it did, so that others may be left.
+//
+// ponytail: a value is read to learn its length, one at a time. Keep the
+// length beside the name once a profile shows files that hold many large ones.
+func (f Files) XattrSizes(ctx context.Context, id entity.Identity, h entity.Handle, after []byte, room int) (xs []entity.XattrSize, more bool, err error) {
+	err = f.viewXattrs(ctx, id, h, func(r kv.Reader, file entity.File) error {
+		xs, more = nil, false
+		prefix, left := xattrsPrefix(file.Share, file.ID), room
+		var from []byte
+		if after != nil {
+			from = xattrKey(file.Share, file.ID, after)
+		}
+		for row, err := range r.Scan(prefix, from) {
+			if err != nil {
+				return err
+			}
+			name, _, err := keys.ReadString(row.Key[len(prefix):])
+			if err != nil {
+				return err
+			}
+			v, err := xattrValue(row.Value)
+			if err != nil {
+				return err
+			}
+			xs = append(xs, entity.XattrSize{Name: bytes.Clone(name), Size: len(v)})
+			left -= len(name) + len(v)
+			if more = left < 0; more {
+				return nil
+			}
+		}
+		return nil
+	})
+	return xs, more, err
+}
+
+// xattrBatch is how many values XattrValues reads at once, and so how many
+// that have outgrown their Size it can hold before it leaves them out.
+const xattrBatch = 16
+
+// XattrValues answers the xattrs of a file that want names, in want's order
+// and from one snapshot, without those the file does not hold and those whose
+// value is longer than want's Size: so it answers no more bytes than want
+// counts, and a short answer tells its caller the file changed since the
+// listing want is from.
+func (f Files) XattrValues(ctx context.Context, id entity.Identity, h entity.Handle, want []entity.XattrSize) (xs []entity.Xattr, err error) {
+	err = f.viewXattrs(ctx, id, h, func(r kv.Reader, file entity.File) error {
+		xs = nil
+		for batch := range slices.Chunk(want, xattrBatch) {
+			ks := make([][]byte, len(batch))
+			for i, x := range batch {
+				ks[i] = xattrKey(file.Share, file.ID, x.Name)
+			}
+			vs, err := r.GetMany(ks)
+			if err != nil {
+				return err
+			}
+			for i, b := range vs {
+				if b == nil {
+					continue
+				}
+				v, err := xattrValue(b)
+				if err != nil {
+					return err
+				}
+				if len(v) <= batch[i].Size {
+					xs = append(xs, entity.Xattr{File: file.ID, Name: batch[i].Name, Value: v})
+				}
+			}
+		}
+		return nil
+	})
+	return xs, err
 }
 
 func xattrsOf(r kv.Reader, f entity.File) ([]entity.Xattr, error) {

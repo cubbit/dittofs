@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -408,15 +409,23 @@ func TestDatagramAddrsAndReconfigure(t *testing.T) {
 	b := budgets()
 	adaptertest.CheckLeaks(t, b)
 	p := testproto.New(adapter.Deps{}).Bare()
-	srv, err := core.NewServer(adapter.Deps{Budgets: b}, on("127.0.0.1"), tcp(p, 0, "nlm", "nsm"), udp(p, 0, "nlm", "nsm"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	stopAtEnd(t, srv)
-	if err := srv.Start(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	addrs := srv.Addrs()
+	var srv *core.Server
+	var addrs map[adapter.Socket][]netip.AddrPort // before the change
+	onFreePort(t, func() error {
+		var err error
+		if srv, err = core.NewServer(adapter.Deps{Budgets: b}, on("127.0.0.1"), tcp(p, 0, "nlm", "nsm"), udp(p, 0, "nlm", "nsm")); err != nil {
+			t.Fatal(err)
+		}
+		stopAtEnd(t, srv)
+		if err := srv.Start(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		addrs = srv.Addrs()
+		if err = srv.Reconfigure(t.Context(), on("127.0.0.1", "127.0.0.2")); err != nil {
+			_ = srv.Stop(context.Background())
+		}
+		return err
+	})
 	if len(addrs) != 4 {
 		t.Fatalf("Addrs = %v, want nlm and nsm over tcp and over udp", addrs)
 	}
@@ -437,9 +446,6 @@ func TestDatagramAddrsAndReconfigure(t *testing.T) {
 		}
 	}
 
-	if err := srv.Reconfigure(t.Context(), on("127.0.0.1", "127.0.0.2")); err != nil {
-		t.Fatal(err)
-	}
 	if got := srv.Addrs()[udpKey("nlm")]; !slices.Equal(got, at("127.0.0.1", "127.0.0.2")) {
 		t.Errorf("Addrs[nlm over udp] after adding 127.0.0.2 = %v, want %v, at the port the listener holds", got, at("127.0.0.1", "127.0.0.2"))
 	}
@@ -450,10 +456,11 @@ func TestDatagramAddrsAndReconfigure(t *testing.T) {
 	}
 
 	hold, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(at("127.0.0.3")[0]))
-	if err != nil {
+	if err == nil {
+		t.Cleanup(func() { _ = hold.Close() })
+	} else if !errors.Is(err, syscall.EADDRINUSE) { // held by another process, it is taken all the same
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = hold.Close() })
 	if err := srv.Reconfigure(t.Context(), on("127.0.0.1", "127.0.0.2", "127.0.0.3")); err == nil {
 		t.Error("Reconfigure adding 127.0.0.3, its UDP port taken, succeeded; want refused")
 	}

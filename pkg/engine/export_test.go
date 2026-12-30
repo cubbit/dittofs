@@ -16,6 +16,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/syncer"
+	"github.com/cubbit/dittofs/pkg/workqueue"
 )
 
 // SetFlowForTest opens carved reads of share s on flow f, as offload's attach
@@ -199,6 +200,12 @@ func (e *Engine) WaitRaises(t testing.TB) {
 
 		runtime.Gosched()
 	}
+}
+
+// RaisesWaiting is how many version limit raises wait on the test clock to
+// retry, as WaitRaises tells it. TrackRaisesForTest is called first.
+func (e *Engine) RaisesWaiting() int {
+	return openTimers(e.raising.timers)
 }
 
 // MarkRaisedForTest records shard as raised by this process, as Start does.
@@ -441,6 +448,20 @@ func (e *Engine) DueNow(j Journal, f entity.FileID) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.due[f] != nil && g.due[f].now
+}
+
+// GroupCommitWaits reports whether journal j's group commit waits with its
+// timer set and has looked at every write noted before this call.
+func (e *Engine) GroupCommitWaits(j Journal) bool {
+	g := e.groupCommitFor(j, marks{})
+	if g.idleOrPark() != nil {
+		return false
+	}
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	return g.parkTimer != nil
 }
 
 // Due reports whether f is on journal j's due set.
@@ -779,6 +800,7 @@ func (e *Engine) HoldRemovalLoop(j Journal) (run func()) {
 	}
 	g.ctx, g.cancel = context.WithCancel(withRetryingOwner(context.Background()))
 	g.removals = newRemovalLoop(e)
+	g.queue = newJournalQueue(e, "held")
 
 	if e.gcs == nil {
 		e.gcs = map[Journal]*groupCommit{}
@@ -819,9 +841,58 @@ func (e *Engine) CloseGroupCommits() {
 	e.gcMu.Unlock()
 
 	for _, g := range gs {
+		g.queue.stop(nil)
 		g.halt(nil)
 		g.removals.halt(nil)
+
+		// A stopped group commit has no scheduler to add a share to.
+		e.gcMu.Lock()
+		g.queue = nil
+		e.gcMu.Unlock()
 	}
+}
+
+// TenantOf is shard s as its journal's scheduler knows it.
+func TenantOf(s entity.ShardID) workqueue.TenantID {
+	return tenantOf(s)
+}
+
+// ShardOf is the shard TenantOf made t from.
+func ShardOf(t workqueue.TenantID) entity.ShardID {
+	return shardOf(t)
+}
+
+// OnWorkTenant sets f to run before each SetTenant of a work queue, with its
+// ctx, its source's name and what it sends. It answers nothing.
+func (e *Engine) OnWorkTenant(
+	f func(ctx context.Context, source string, shard entity.ShardID, t workqueue.Tenant),
+) {
+	e.work.tenant.Store(&f)
+}
+
+// SetWorkTotals sizes the offload and removal sources' totals of the work
+// queues built after it, before Start, so a test fills one with few files. A
+// total of zero keeps the production one.
+func (e *Engine) SetWorkTotals(offload, removal int) {
+	e.workTotals[offloadWork] = offload
+	e.workTotals[removalWork] = removal
+}
+
+// OnWorkRebuild sets f to run as the offload source begins a shard's Rebuild.
+func (e *Engine) OnWorkRebuild(f func(shard entity.ShardID)) {
+	e.work.rebuild.Store(&f)
+}
+
+// OnWorkRun sets f to run in each Run of a work queue, with its source's name
+// and the items it was handed.
+func (e *Engine) OnWorkRun(f func(ctx context.Context, source string, items []workqueue.Item)) {
+	e.work.run.Store(&f)
+}
+
+// OnWorkDropped sets f to run once a Drop cancelled its share's work, before
+// the share's handle is closed.
+func (e *Engine) OnWorkDropped(f func(shard entity.ShardID)) {
+	e.work.dropped.Store(&f)
 }
 
 // HoldGuard marks file f's entry guarded for good, as a removal whose phase 1
