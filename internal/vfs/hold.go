@@ -15,9 +15,11 @@ import (
 // end, at most the call's hold (vfs.WithHold) in all, and runs attempt again
 // from its admission, so the call re-runs its checks once the clone is done.
 // attempt has given up every lock and open-state step by the time it
-// answers, so the wait holds none of them. Past the hold, at the call's
-// deadline or cancel, or at the filesystem's Stop, it answers the last
-// attempt's DelayClone; with no hold, or a zero one, it answers it at once.
+// answers, so the wait holds none of them. Past the hold it answers one more
+// attempt, whose cause is the one of that time: a store that stalled during
+// the wait is DelayCommit, not the clone it holds up. At the call's deadline
+// or cancel, or at the filesystem's Stop, it answers the last attempt's
+// DelayClone; with no hold, or a zero one, it answers it at once.
 // Where the call carries a wait gate (vfs.WithWaitGate), held asks it once,
 // just before the first wait, answers the DelayClone at once when it refuses,
 // and calls its release once, as held returns, so a call that meets a clone
@@ -53,9 +55,10 @@ func (fs *Filesystem) held(ctx context.Context, c vfs.Call, files []entity.FileI
 	}
 	var hold context.Context // the call's hold, from its first wait
 	for {
+		past := hold != nil && hold.Err() != nil
 		err := attempt(ctx)
 		var d *vfs.Delay
-		if !errors.As(err, &d) || d.Cause != vfs.DelayClone {
+		if past || !errors.As(err, &d) || d.Cause != vfs.DelayClone {
 			return err
 		}
 		if hold == nil {
@@ -75,9 +78,12 @@ func (fs *Filesystem) held(ctx context.Context, c vfs.Call, files []entity.FileI
 			defer cancel()
 		}
 		for _, f := range files {
-			if hold.Err() != nil || fs.engine.AwaitClones(hold, f) != nil {
-				return err
+			if fs.engine.AwaitClones(hold, f) != nil {
+				break
 			}
+		}
+		if ctx.Err() != nil {
+			return err
 		}
 	}
 }

@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	filesystem "github.com/cubbit/dittofs/internal/vfs"
+	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/vfs"
@@ -22,17 +24,22 @@ import (
 //
 // spurious, set by a test, answers that many waits at once with nil while the
 // clone still runs, a fault on cue: a wait that ends before its clone, after
-// which the call meets the clone again.
+// which the call meets the clone again. during, set before the call, runs as
+// each wait begins.
 type awaiting struct {
 	filesystem.Content
 	reached  chan entity.FileID
 	spurious atomic.Int32
+	during   func()
 }
 
 func (a *awaiting) AwaitClones(ctx context.Context, f entity.FileID) error {
 	select {
 	case a.reached <- f:
 	default:
+	}
+	if a.during != nil {
+		a.during()
 	}
 	if a.spurious.Add(-1) >= 0 {
 		return nil
@@ -216,6 +223,37 @@ func TestV30(t *testing.T) {
 	}
 	if got, err := c.readAt(t, dst, 0, 8); err != nil || !bytes.Equal(got, []byte("wxyz4567")) {
 		t.Errorf("the destination after the clone and the held write reads %q, %v; want %q", got, err, "wxyz4567")
+	}
+}
+
+// §5.9: a write past its hold is answered what holds its clone up by then. The
+// clone's transaction is what the store commits nothing of, and the engine takes the
+// store for stalled only while the write waits: a commit of its background work, which
+// the clock's advance also starts, puts that off, so the clock goes on until it does.
+// Catches the answer of the attempt that began the wait.
+func TestAWritePastItsHoldNamesAStoreStalledMeanwhile(t *testing.T) {
+	c, a := composeAwaiting(t, 1)
+	src := c.written(t, "src", c.FS.Admin.Principal, 0o644, []byte("abcdefgh"))
+	dst := c.written(t, "dst", c.FS.Admin.Principal, 0o644, []byte("01234567"))
+	cloned, release := c.startClone(t, src, dst, vfs.Extent{Len: 4})
+	c.Stall()
+	ctx, cancel := context.WithTimeout(t.Context(), backstop)
+	defer cancel()
+	fenced := func(d engine.Condition) bool { return d.Name == "node_fenced" }
+	a.during = func() {
+		for !slices.ContainsFunc(c.E.Stats().Node.Conditions, fenced) && ctx.Err() == nil {
+			c.Clock.Advance(31 * time.Second) // the fence's 30 s and more
+			time.Sleep(time.Millisecond)
+		}
+	}
+	_, err := c.fs.Write(vfs.WithHold(ctx, 200*time.Millisecond), c.admin, vfs.Anonymous(dst), 0, []byte("wxyz"), vfs.Unstable)
+	if want := (&vfs.Delay{Cause: vfs.DelayCommit}); !errors.Is(err, want) {
+		t.Errorf("a write whose hold ran out behind a clone, the store stalled meanwhile: %v, want %v; the node's conditions are %+v", err, want, c.E.Stats().Node.Conditions)
+	}
+	c.Unstall()
+	release()
+	if err := answer(t, cloned, "the clone"); err != nil {
+		t.Errorf("the clone once the store commits again: %v", err)
 	}
 }
 
