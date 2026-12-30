@@ -229,8 +229,9 @@ Sources are RFC 22 sections unless they name another document.
   keeps a name spelled the same everywhere. `decision:` at the function.
 - **D2. Access rights per information class are a pure table in `translate`, checked by the handler
   against the open's grant.** The class is inside the request, so one operation table row cannot carry
-  it; the service still decides every change through the open. A stream's open is left out for rename
-  and disposition: the service refuses those. `decision:` at the table.
+  it; the service still decides every change through the open. A stream's open is checked like any
+  other, and one that holds the right for a rename or a disposition is then refused by the service.
+  `decision:` at the table.
 - **D3. The listing reads pages of `ReadDir` and fits them with `translate.Fit`**, keeping the cursor
   of the last entry sent on the open. Entries hidden or unmatched are skipped before fitting. No
   buffer of unsent entries is kept: they are read again from the cursor. `ponytail:` one `ReadDir`
