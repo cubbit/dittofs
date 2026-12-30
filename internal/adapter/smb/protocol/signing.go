@@ -97,15 +97,17 @@ func derive(secret []byte, label string, context []byte, size int) []byte {
 	return h.Sum(nil)[:size]
 }
 
-// Signer signs what the server sends in one session on one connection, and
-// checks what the client signed there (MS-SMB2 3.1.4.1, 3.1.5.1). It never
+// Signer signs what one end of a connection sends in one session on it, the
+// server but for Client's, and checks what the other signed there (MS-SMB2 3.1.4.1,
+// 3.1.5.1). It never
 // changes and is safe for concurrent use. Like the keys it holds, it prints and
 // logs as redacted.
 type Signer struct {
 	// sum writes the signature of msg, whose own signature field is zero, to
 	// the start of w.out.
-	sum  func(w *work, msg []byte, sender byte)
-	free sync.Pool // of *work
+	sum       func(w *work, msg []byte, sender byte)
+	free      sync.Pool // of *work
+	own, peer byte      // who signs with it, and whose messages it checks
 }
 
 // An AES-GMAC nonce is the message ID, then four bytes whose first holds the bits
@@ -135,7 +137,7 @@ const (
 
 // newSigner is alg under key.
 func newSigner(alg SigningAlg, key []byte) *Signer {
-	s := &Signer{}
+	s := &Signer{own: senderServer, peer: senderClient}
 	s.free.New = func() any { return new(work) }
 	if alg == SigningHMACSHA256 {
 		s.free.New = func() any { return &work{hmac: hmac.New(sha256.New, key)} }
@@ -221,19 +223,27 @@ func double(b *[aes.BlockSize]byte) {
 	binary.BigEndian.PutUint64(b[half:], lo<<1^hi>>topBit*reduced)
 }
 
-// Sign marks msg, one reply from its SMB2 header to the last byte of its
+// Client is the client's end of s, for a client the tests write: it signs what the
+// session's client sends and checks what the server signed.
+func (s *Signer) Client() *Signer {
+	c := &Signer{sum: s.sum, own: s.peer, peer: s.own}
+	c.free.New = s.free.New
+	return c
+}
+
+// Sign marks msg, one message from its SMB2 header to the last byte of its
 // padding, as signed, and signs it.
 func (s *Signer) Sign(msg []byte) {
 	h := (*wire.Header)(msg)
 	h.SetSigned()
-	*h.Signature() = s.signature(msg, senderServer)
+	*h.Signature() = s.signature(msg, s.own)
 }
 
-// Check reports whether msg, one request from its SMB2 header to the last byte
-// of its padding, carries the signature its client owes it.
+// Check reports whether msg, one message from its SMB2 header to the last byte
+// of its padding, carries the signature the other end owes it.
 func (s *Signer) Check(msg []byte) bool {
 	got := *(*wire.Header)(msg).Signature()
-	want := s.signature(msg, senderClient)
+	want := s.signature(msg, s.peer)
 	return subtle.ConstantTimeCompare(got[:], want[:]) == 1
 }
 

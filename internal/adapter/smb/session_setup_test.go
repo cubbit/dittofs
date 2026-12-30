@@ -5,13 +5,13 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
-	"net"
 	"net/netip"
 	"reflect"
 	"slices"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
+	"github.com/cubbit/dittofs/internal/adapter/adaptertest/smbclient"
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/gss"
 	"github.com/cubbit/dittofs/internal/adapter/gss/gsstest"
@@ -48,156 +48,85 @@ func withPassword(t *testing.T) (adapter.Deps, *memory.Service) {
 	return d, svc
 }
 
-// client is an SMB client that signs in on one connection. What it keeps is what
-// a client derives its session's key from.
-type client struct {
-	net.Conn
-	id      uint64 // of its next message
-	n       *protocol.Negotiated
-	hash    protocol.Preauth
-	session uint64
-	by      *protocol.Signer // its session's, nil while it has none
-	// previous is the session each leg says the client had before (PreviousSessionId).
-	previous uint64
-}
+// client is an SMB client's session on a connection of its own, whose failures end
+// the test. It has the one session at a time.
+type client struct{ *smbclient.Session }
 
-// signingCMAC is msg, the reference client's 3.1.1 NEGOTIATE, whose signing
-// context names AES-CMAC and HMAC-SHA256 alone, not the AES-GMAC a server
-// prefers: protocol.Signer signs as a server, which AES-CMAC does not tell from a
-// client and AES-GMAC does.
-func signingCMAC(t *testing.T, msg []byte) []byte {
+// on311 is a client whose connection negotiated 3.1.1 as the captured one did.
+func on311(t *testing.T, a netip.AddrPort) *client {
 	t.Helper()
-	named := []byte{8, 0, 8, 0, 0, 0, 0, 0, 3, 0, 2, 0, 1, 0, 0, 0}
-	if bytes.Count(msg, named) != 1 {
-		t.Fatal("the captured NEGOTIATE names other signing algorithms")
-	}
-	return bytes.Replace(msg, named, []byte{8, 0, 6, 0, 0, 0, 0, 0, 2, 0, 1, 0, 0, 0, 0, 0}, 1)
+	return negotiates(t, a, captured(t, "samba-session-negotiate311-request"))
 }
 
 // negotiates is a client whose connection to a negotiated by msg, which asks for
-// credits enough for every test here. alg is what a 3.1.1 connection signs with.
-func negotiates(t *testing.T, a netip.AddrPort, msg []byte, alg protocol.SigningAlg) *client {
+// credits enough for every test here.
+func negotiates(t *testing.T, a netip.AddrPort, msg []byte) *client {
 	t.Helper()
-	msg = bytes.Clone(msg)
 	binary.LittleEndian.PutUint16(msg[14:], 128)
-	c := &client{Conn: dial(t, a), id: 1}
-	send(t, c, msg)
-	rec := record(t, c)
-	rs := replies(t, rec)
-	if len(rs) != 1 || rs[0].status != 0 {
-		t.Fatalf("a NEGOTIATE was answered %+v, want one success", rs)
+	c := dial(t, a)
+	if r, err := c.Negotiate(within(t), msg); err != nil || r.Status != 0 {
+		t.Fatalf("a NEGOTIATE was answered %+v, %v, want a success", r, err)
 	}
-	c.n = protocol.NewNegotiated(revision(rs[0]), protocol.Client{}, nil, []protocol.SigningAlg{alg})
-	c.hash = protocol.Preauth{}.Add(msg).Add(rec)
-	return c
+	return &client{c.NewSession()}
 }
 
-// on311 is negotiates on 3.1.1, signing with AES-CMAC.
-func on311(t *testing.T, a netip.AddrPort) *client {
+// within is a context that ends once a test has waited long enough for a reply.
+func within(t *testing.T) context.Context {
+	ctx, cancel := context.WithTimeout(t.Context(), patience)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+// again gives c a session that has not signed in, on the same connection.
+func (c *client) again() { c.Session = c.NewSession() }
+
+// step runs one leg of a sign-in and returns the reply to it and to each of behind.
+func (c *client) step(t *testing.T, init gsstest.Initiator, behind ...smbclient.Request) []reply {
 	t.Helper()
-	return negotiates(t, a, signingCMAC(t, captured(t, "samba-session-negotiate311-request")), protocol.SigningAESCMAC)
-}
-
-// asks is a request of c's under its next message ID and its session.
-func (c *client) asks(cmd uint16, flags, next uint32, body ...byte) []byte {
-	msg := request(cmd, flags, next, c.id, body...)
-	binary.LittleEndian.PutUint64(msg[40:], c.session)
-	c.id++
-	return msg
-}
-
-// setup is a SESSION_SETUP's body (MS-SMB2 2.2.5) that carries tok.
-func setup(flags byte, tok []byte) []byte {
-	b := make([]byte, 24, 24+len(tok))
-	binary.LittleEndian.PutUint16(b, 25)
-	b[2], b[3] = flags, 1                                   // Flags; SecurityMode, signing enabled
-	binary.LittleEndian.PutUint16(b[12:], 64+24)            // SecurityBufferOffset
-	binary.LittleEndian.PutUint16(b[14:], uint16(len(tok))) //nolint:gosec // a test's token, of a few hundred bytes
-	return append(b, tok...)
-}
-
-// token is the security buffer of r, a SESSION_SETUP's reply (MS-SMB2 2.2.6).
-func token(t *testing.T, r reply) []byte {
-	t.Helper()
-	off, n := int(binary.LittleEndian.Uint16(r.msg[68:])), int(binary.LittleEndian.Uint16(r.msg[70:]))
-	if binary.LittleEndian.Uint16(r.body) != 9 || off != 64+8 || off+n > len(r.msg) {
-		t.Fatalf("a SESSION_SETUP was answered the body % x, want one with its token at 72", r.body)
+	rs, err := c.Step(within(t), init, behind...)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return r.msg[off : off+n]
+	return rs
+}
+
+// signsIn runs the whole sign-in of init and returns the last reply.
+func (c *client) signsIn(t *testing.T, init gsstest.Initiator) reply {
+	t.Helper()
+	r, err := c.SignIn(within(t), init)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// chain sends rs in one message and returns the reply to each.
+func (c *client) chain(t *testing.T, rs ...smbclient.Request) []reply {
+	t.Helper()
+	send(t, c.Client, c.Encode(rs...))
+	var got []reply
+	for len(got) < len(rs) {
+		got = append(got, recv(t, c.Client)...)
+	}
+	if len(got) != len(rs) || got[0].ID != rs[0].ID {
+		t.Fatalf("a chain of %d was answered %+v, want a reply to each", len(rs), got)
+	}
+	return got
+}
+
+// empty is the body of an ECHO and of a LOGOFF.
+var empty = []byte{4, 0, 0, 0}
+
+// related is a request of cmd to chain behind another, on whose session it runs: its
+// own header names none (MS-SMB2 3.3.5.2.7.2).
+func (c *client) related(cmd uint16) smbclient.Request {
+	r := c.Request(cmd, empty...)
+	r.Flags, r.Session = flagRelated, ^uint64(0)
+	return r
 }
 
 // sessionFlags is a SESSION_SETUP response's SessionFlags.
-func sessionFlags(r reply) uint16 { return binary.LittleEndian.Uint16(r.body[2:]) }
-
-// leg sends one leg of a sign-in, signed on a session that has a key, and returns
-// its reply.
-func (c *client) leg(t *testing.T, tok []byte) reply {
-	t.Helper()
-	body := setup(0, tok)
-	binary.LittleEndian.PutUint64(body[16:], c.previous)
-	msg := c.asks(cmdSessionSetup, 0, 0, body...)
-	if c.session != 0 && c.by != nil {
-		c.by.Sign(msg)
-	}
-	c.hash = c.hash.Add(msg)
-	send(t, c, msg)
-	rec := record(t, c)
-	rs := replies(t, rec)
-	if len(rs) != 1 || rs[0].id != c.id-1 {
-		t.Fatalf("a SESSION_SETUP was answered %+v, want one reply under message ID %d", rs, c.id-1)
-	}
-	if rs[0].status == statusMoreProcessing {
-		c.hash = c.hash.Add(rec)
-	}
-	return rs[0]
-}
-
-// signsIn runs the whole sign-in of init and returns the last reply. After a
-// success c signs with the key the two agreed, if init agreed one. On a session c has
-// signed in already it runs another, after which c signs as before.
-func (c *client) signsIn(t *testing.T, init gsstest.Initiator) reply {
-	t.Helper()
-	anew := c.session != 0
-	if !anew {
-		c.by = nil
-	}
-	tok, over, err := init.Step(t.Context(), nil)
-	for range 4 {
-		if err != nil {
-			t.Fatal(err)
-		}
-		r := c.leg(t, tok)
-		if r.status != 0 && r.status != statusMoreProcessing {
-			return r
-		}
-		if c.session != 0 && r.session != c.session || r.session == 0 {
-			t.Fatalf("a leg of session %d was answered for session %d", c.session, r.session)
-		}
-		c.session = r.session
-		if r.status == 0 {
-			if !over {
-				if _, over, err = init.Step(t.Context(), token(t, r)); err != nil || !over {
-					t.Fatalf("the client, on the server's last token: done %v, %v", over, err)
-				}
-			}
-			if !anew && sessionFlags(r) == 0 {
-				c.by = protocol.NewSessionKey(init.Context().Keys.Session).Signer(c.n, c.hash)
-			}
-			return r
-		}
-		tok, over, err = init.Step(t.Context(), token(t, r))
-	}
-	t.Fatal("the sign-in has no end")
-	return reply{}
-}
-
-// signed reports whether r carries by's signature of it.
-func signed(by *protocol.Signer, r reply) bool {
-	msg := bytes.Clone(r.msg)
-	clear(msg[48:64])
-	by.Sign(msg)
-	return r.flags&flagSigned != 0 && bytes.Equal(msg, r.msg)
-}
+func sessionFlags(r reply) uint16 { return binary.LittleEndian.Uint16(r.Body[2:]) }
 
 // echoes sends an ECHO on c's session, signed by by unless it is nil, and returns
 // the reply.
@@ -209,16 +138,13 @@ func (c *client) echoes(t *testing.T, by *protocol.Signer) reply {
 // sends is echoes for cmd, whose body is an ECHO's.
 func (c *client) sends(t *testing.T, cmd uint16, by *protocol.Signer) reply {
 	t.Helper()
-	msg := c.asks(cmd, 0, 0, 4, 0, 0, 0)
-	if by != nil {
-		by.Sign(msg)
+	s := *c.Session
+	s.Signer = by
+	r, err := s.Do(within(t), cmd, empty...)
+	if err != nil {
+		t.Fatal(err)
 	}
-	send(t, c, msg)
-	rs := recv(t, c)
-	if len(rs) != 1 {
-		t.Fatalf("command %#x was answered %+v, want one reply", cmd, rs)
-	}
-	return rs[0]
+	return r
 }
 
 // calling serves SMB over d with an ECHO that records the Call it is given, and
@@ -301,45 +227,38 @@ func TestAUserSignsIn(t *testing.T) {
 	}
 	svc.Reset()
 	a, calls := calling(t, d)
-	on := captured(t, "samba-session-negotiate311-request")
 	for _, c := range []struct {
-		name string
-		neg  []byte
-		alg  protocol.SigningAlg
-		init gsstest.Initiator
+		name, neg string
+		init      gsstest.Initiator
 	}{
-		{"2.1", captured(t, "samba-session-negotiate210-request"), 0, wrapped(bare())},
-		{"2.1, bare", captured(t, "samba-session-negotiate210-request"), 0, bare()},
-		{"3.0", captured(t, "samba-session-negotiate300-request"), 0, wrapped(bare())},
-		{"3.0.2", captured(t, "samba-session-negotiate302-request"), 0, wrapped(bare())},
-		{"3.1.1", signingCMAC(t, on), protocol.SigningAESCMAC, wrapped(bare())},
-		{"3.1.1, bare", signingCMAC(t, on), protocol.SigningAESCMAC, bare()},
-		{"3.1.1, signing with AES-GMAC", on, protocol.SigningAESGMAC, wrapped(bare())},
+		{"2.1", "samba-session-negotiate210-request", wrapped(bare())},
+		{"2.1, bare", "samba-session-negotiate210-request", bare()},
+		{"3.0", "samba-session-negotiate300-request", wrapped(bare())},
+		{"3.0.2", "samba-session-negotiate302-request", wrapped(bare())},
+		{"3.1.1", "samba-session-negotiate311-request", wrapped(bare())},
+		{"3.1.1, bare", "samba-session-negotiate311-request", bare()},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			cl := negotiates(t, a, c.neg, c.alg)
+			cl := negotiates(t, a, captured(t, c.neg))
 			r := cl.signsIn(t, c.init)
-			if r.status != 0 || sessionFlags(r) != 0 {
+			if r.Status != 0 || sessionFlags(r) != 0 {
 				t.Fatalf("the sign-in was answered %+v, want a success with no flag", r)
 			}
-			if !signed(cl.by, r) {
-				t.Fatalf("the success is not signed with the client's key: % x", r.msg)
+			if !cl.Signed(r) {
+				t.Fatalf("the success is not signed with the client's key: % x", r.Raw)
 			}
-			if r := cl.echoes(t, nil); r.status != statusAccessDenied || r.flags&flagSigned != 0 {
+			if r := cl.echoes(t, nil); r.Status != statusAccessDenied || r.Flags&flagSigned != 0 {
 				t.Errorf("an unsigned request was answered %+v, want STATUS_ACCESS_DENIED, not signed", r)
 			}
-			if c.alg == protocol.SigningAESGMAC {
-				return // the client's own signature is of another role than Sign's
+			if r := cl.echoes(t, cl.Signer); r.Status != 0 || !cl.Signed(r) || r.Session != cl.ID {
+				t.Fatalf("a signed request was answered %+v, want a signed success on session %d", r, cl.ID)
 			}
-			if r := cl.echoes(t, cl.by); r.status != 0 || !signed(cl.by, r) || r.session != cl.session {
-				t.Fatalf("a signed request was answered %+v, want a signed success on session %d", r, cl.session)
-			}
-			rec, _ := recordOf(t, svc, guidOf(c.neg))
+			rec, _ := recordOf(t, svc, guidOf(captured(t, c.neg)))
 			want := vfs.Call{
 				Caps:     vfs.SMBCaps,
 				Client:   rec.ID,
 				Identity: vfs.Identity{Proof: vfs.ProofSecret, Protection: vfs.ProtectionIntegrity, Evidence: evidence, Client: netip.MustParseAddr("127.0.0.1")},
-				Session:  vfs.SessionRef{NodeEpoch: nodeEpoch, ID: cl.session},
+				Session:  vfs.SessionRef{NodeEpoch: nodeEpoch, ID: cl.ID},
 			}
 			if got := <-calls; !reflect.DeepEqual(got, want) || got.Client == 0 {
 				t.Errorf("the request's Call is %+v, want %+v, of the machine's client", got, want)
@@ -370,19 +289,15 @@ func TestAFirstLegIsAnsweredAsTheReferenceServerDoes(t *testing.T) {
 	_, a := serve(t, d)
 	want := captured(t, "samba-session-setup-ntlmnegotiate-reply")
 	c := on311(t, a)
-	tok, _, err := wrapped(bare()).Step(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := c.leg(t, tok)
-	got := bytes.Clone(r.msg[:72])
+	r := c.step(t, wrapped(bare()))[0]
+	got := bytes.Clone(r.Raw[:72])
 	for _, f := range [][2]int{{14, 2}, {40, 8}, {70, 2}} { // CreditResponse, SessionId, SecurityBufferLength
 		copy(got[f[0]:][:f[1]], want[f[0]:])
 	}
 	if !bytes.Equal(got, want[:72]) {
 		t.Errorf("a first leg was answered\n% x\nwant\n% x", got, want[:72])
 	}
-	if _, err := gsstest.ParseNegToken(token(t, r)); err != nil {
+	if _, err := gsstest.ParseNegToken(c.Token); err != nil {
 		t.Error(err)
 	}
 }
@@ -424,7 +339,7 @@ func TestASessionWithNoKey(t *testing.T) {
 				}
 				cl := on311(t, a)
 				r := cl.signsIn(t, init)
-				if r.status != 0 || sessionFlags(r) != c.flags || r.flags&flagSigned != 0 {
+				if r.Status != 0 || sessionFlags(r) != c.flags || r.Flags&flagSigned != 0 {
 					t.Fatalf("in SPNEGO: %v: the sign-in was answered %+v, want an unsigned success flagged %#x", spnego, r, c.flags)
 				}
 				ops := []vfs.Op{vfs.OpConnect, vfs.OpKeyless}
@@ -434,13 +349,13 @@ func TestASessionWithNoKey(t *testing.T) {
 				if got := svc.Calls(); !slices.Equal(svc.Ops(), ops) || *got[len(got)-1].Keyless != c.report {
 					t.Errorf("in SPNEGO: %v: the service was called %+v, want %v, reporting %+v", spnego, got, ops, c.report)
 				}
-				if r := cl.echoes(t, nil); r.status != 0 || r.flags&flagSigned != 0 {
+				if r := cl.echoes(t, nil); r.Status != 0 || r.Flags&flagSigned != 0 {
 					t.Fatalf("in SPNEGO: %v: a request on it was answered %+v, want an unsigned success", spnego, r)
 				}
 				want := vfs.Call{
 					Caps:     vfs.SMBCaps,
 					Identity: vfs.Identity{Client: from},
-					Session:  vfs.SessionRef{NodeEpoch: nodeEpoch, ID: cl.session},
+					Session:  vfs.SessionRef{NodeEpoch: nodeEpoch, ID: cl.ID},
 				}
 				got := <-calls
 				if (got.Client != 0) != (c.flags == flagIsGuest) {
@@ -466,7 +381,7 @@ func TestAFailedSignInLeavesNoSession(t *testing.T) {
 	d.VFS = faults
 	_, a := serve(t, d)
 	c := on311(t, a)
-	negotiated, before := c.hash, d.Budgets.Connection.Reserved()
+	before := d.Budgets.Connection.Reserved()
 	for _, tc := range []struct {
 		name  string
 		init  gsstest.Initiator
@@ -483,9 +398,9 @@ func TestAFailedSignInLeavesNoSession(t *testing.T) {
 		if tc.fault != nil {
 			faults.Fail(vfs.OpSignIn, tc.fault)
 		}
-		c.session, c.hash = 0, negotiated
+		c.again()
 		r := c.signsIn(t, tc.init)
-		if r.status != statusLogonFailure || r.flags&flagSigned != 0 || !bytes.Equal(r.body, errorBody) {
+		if r.Status != statusLogonFailure || r.Flags&flagSigned != 0 || !bytes.Equal(r.Body, errorBody) {
 			t.Errorf("%s was answered %+v, want STATUS_LOGON_FAILURE, not signed, with an ERROR's body", tc.name, r)
 		}
 		if slices.Contains(svc.Ops(), vfs.OpKeyless) {
@@ -494,15 +409,15 @@ func TestAFailedSignInLeavesNoSession(t *testing.T) {
 		if n := faults.Disarm(); len(n) != 0 {
 			t.Errorf("%s made no SignIn", tc.name)
 		}
-		if r := c.echoes(t, nil); r.status != statusSessionDeleted {
+		if r := c.echoes(t, nil); r.Status != statusSessionDeleted {
 			t.Errorf("%s: a request on its session was answered %+v, want STATUS_USER_SESSION_DELETED", tc.name, r)
 		}
 		if held := d.Budgets.Connection.Reserved(); held != before {
 			t.Errorf("%s: %d bytes are charged after it, want the connection's %d", tc.name, held, before)
 		}
 	}
-	c.session, c.hash = 0, negotiated
-	if r := c.signsIn(t, wrapped(bare())); r.status != 0 || !signed(c.by, r) {
+	c.again()
+	if r := c.signsIn(t, wrapped(bare())); r.Status != 0 || !c.Signed(r) {
 		t.Errorf("a sign-in after them was answered %+v, want a signed success", r)
 	}
 }
@@ -515,40 +430,36 @@ func TestAConnectionHolds64SignInsAtOnce(t *testing.T) {
 	d, _ := withPassword(t)
 	_, a := serve(t, d)
 	c := on311(t, a)
-	negotiated := c.hash
-	if r := c.signsIn(t, wrapped(bare())); r.status != 0 {
+	if r := c.signsIn(t, wrapped(bare())); r.Status != 0 {
 		t.Fatalf("the sign-in was answered %+v, want a success", r)
 	}
 	first := func() reply {
-		tok, _, err := bare().Step(t.Context(), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		c.session, c.hash = 0, negotiated
-		return c.leg(t, tok)
+		c.again()
+		return c.step(t, bare())[0]
 	}
 	var last uint64
 	for i := range 64 {
 		r := first()
-		if r.status != statusMoreProcessing || r.session <= last {
+		if r.Status != statusMoreProcessing || r.Session <= last {
 			t.Fatalf("first leg %d was answered %+v, want STATUS_MORE_PROCESSING_REQUIRED on a session of its own", i+1, r)
 		}
-		last = r.session
+		last = r.Session
 	}
 	held := d.Budgets.Connection.Reserved()
 	for range 2 {
-		if r := first(); r.status != statusInsufficientResources || !bytes.Equal(r.body, errorBody) {
+		if r := first(); r.Status != statusInsufficientResources || !bytes.Equal(r.Body, errorBody) {
 			t.Fatalf("the 65th first leg was answered %+v, want STATUS_INSUFFICIENT_RESOURCES", r)
 		}
 	}
 	if now := d.Budgets.Connection.Reserved(); now != held {
 		t.Errorf("%d bytes are charged after the refusals, want %d as before them", now, held)
 	}
-	c.session, c.by = last, nil
-	if r := c.leg(t, []byte("NTLMSSP\x00junk")); r.status != statusLogonFailure {
+	c.again()
+	c.ID = last
+	if r := c.chain(t, c.Setup([]byte("NTLMSSP\x00junk")))[0]; r.Status != statusLogonFailure {
 		t.Fatalf("a leg that is no AUTHENTICATE was answered %+v, want STATUS_LOGON_FAILURE", r)
 	}
-	if r := first(); r.status != statusMoreProcessing {
+	if r := first(); r.Status != statusMoreProcessing {
 		t.Errorf("a first leg once one ended was answered %+v, want STATUS_MORE_PROCESSING_REQUIRED", r)
 	}
 }
@@ -564,7 +475,7 @@ func TestASignInWithNoRoomSaysSo(t *testing.T) {
 	d, _ := withPassword(t)
 	_, a := serve(t, d) // on the address its client connects from
 	c := on311(t, a)
-	negotiated, before, room := c.hash, d.Budgets.Connection.Reserved(), d.Budgets.Connection
+	before, room := d.Budgets.Connection.Reserved(), d.Budgets.Connection
 	for _, tc := range []struct {
 		name string
 		fill func() (resources.Reservation, error)
@@ -577,17 +488,16 @@ func TestASignInWithNoRoomSaysSo(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		c.session, c.hash = 0, negotiated
-		if r := c.signsIn(t, wrapped(bare())); r.status != statusInsufficientResources || !bytes.Equal(r.body, errorBody) {
+		if r := c.signsIn(t, wrapped(bare())); r.Status != statusInsufficientResources || !bytes.Equal(r.Body, errorBody) {
 			t.Errorf("a first leg %s was answered %+v, want STATUS_INSUFFICIENT_RESOURCES with an ERROR's body", tc.name, r)
 		}
 		rest.Release()
 		if held := room.Reserved(); held != before {
 			t.Errorf("%d bytes are charged after a first leg %s, want the connection's %d", held, tc.name, before)
 		}
+		c.again()
 	}
-	c.session, c.hash = 0, negotiated
-	if r := c.signsIn(t, wrapped(bare())); r.status != 0 {
+	if r := c.signsIn(t, wrapped(bare())); r.Status != 0 {
 		t.Errorf("a sign-in once there is room was answered %+v, want a success", r)
 	}
 }
@@ -601,37 +511,15 @@ func TestASessionInSetupServesNothing(t *testing.T) {
 	d, _ := withPassword(t)
 	_, a := serve(t, d)
 	for _, cmd := range []uint16{cmdTreeConnect, cmdEcho} {
-		c := on311(t, a)
-		init := bare()
-		tok, _, err := init.Step(t.Context(), nil)
-		if err != nil {
-			t.Fatal(err)
+		c, init := on311(t, a), bare()
+		rs := c.step(t, init, c.related(cmd))
+		if rs[0].Status != statusMoreProcessing || rs[1].Status != statusSessionDeleted || rs[1].Session != c.ID {
+			t.Fatalf("a first leg and command %#x behind it were answered %+v, want STATUS_MORE_PROCESSING_REQUIRED, and STATUS_USER_SESSION_DELETED on session %d", cmd, rs, c.ID)
 		}
-		body := setup(0, tok)
-		body = append(body, make([]byte, -len(body)&7)...)
-		leg := c.asks(cmdSessionSetup, 0, uint32(64+len(body)), body...) //nolint:gosec // a test's message, of a few hundred bytes
-		then := c.asks(cmd, flagRelated, 0, 4, 0, 0, 0)
-		copy(then[40:48], bytes.Repeat([]byte{0xff}, 8)) // a related one's names no session of its own
-		send(t, c, slices.Concat(leg, then))
-		rec := record(t, c)
-		rs := replies(t, rec)
-		if len(rs) != 1 || rs[0].status != statusMoreProcessing {
-			t.Fatalf("command %#x behind a first leg: the leg was answered %+v, want STATUS_MORE_PROCESSING_REQUIRED in a record of its own", cmd, rs)
-		}
-		c.hash, c.session = c.hash.Add(leg).Add(rec), rs[0].session
-		if after := recv(t, c); len(after) != 1 || after[0].status != statusSessionDeleted || after[0].session != c.session {
-			t.Errorf("command %#x behind a first leg was answered %+v, want STATUS_USER_SESSION_DELETED on session %d", cmd, after, c.session)
-		}
-		if r := c.echoes(t, nil); r.status != statusSessionDeleted {
+		if r := c.echoes(t, nil); r.Status != statusSessionDeleted {
 			t.Errorf("an ECHO on a session in setup was answered %+v, want STATUS_USER_SESSION_DELETED", r)
 		}
-		tok, _, err = init.Step(t.Context(), token(t, rs[0]))
-		if err != nil {
-			t.Fatal(err)
-		}
-		r := c.leg(t, tok)
-		c.by = protocol.NewSessionKey(init.Context().Keys.Session).Signer(c.n, c.hash)
-		if r.status != 0 || !signed(c.by, r) {
+		if r := c.step(t, init)[0]; r.Status != 0 || !c.Signed(r) {
 			t.Errorf("the leg after command %#x was answered %+v, want a signed success", cmd, r)
 		}
 	}
@@ -643,30 +531,14 @@ func TestASessionInSetupServesNothing(t *testing.T) {
 func TestARelatedRequestRunsOnTheSessionBeforeIt(t *testing.T) {
 	d, _ := withPassword(t)
 	a, calls := calling(t, d)
-	c := on311(t, a)
-	init := gsstest.NTLM("", "", "")
-	init.Edit = noResponse
-	tok, _, err := init.Step(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
+	c, init := on311(t, a), asNobody()
+	c.step(t, init)
+	rs := c.step(t, init, c.related(cmdEcho))
+	if rs[0].Status != 0 || rs[1].Status != 0 || rs[1].Session != c.ID {
+		t.Fatalf("the last leg and an ECHO behind it were answered %+v, want two successes on session %d", rs, c.ID)
 	}
-	r := c.leg(t, tok)
-	c.session = r.session
-	if tok, _, err = init.Step(t.Context(), token(t, r)); err != nil {
-		t.Fatal(err)
-	}
-	body := setup(0, tok)
-	body = append(body, make([]byte, -len(body)&7)...)
-	leg := c.asks(cmdSessionSetup, 0, uint32(64+len(body)), body...) //nolint:gosec // a test's message, of a few hundred bytes
-	then := c.asks(cmdEcho, flagRelated, 0, 4, 0, 0, 0)
-	copy(then[40:48], bytes.Repeat([]byte{0xff}, 8))
-	send(t, c, slices.Concat(leg, then))
-	rs := recv(t, c)
-	if len(rs) != 2 || rs[0].status != 0 || rs[1].status != 0 || rs[1].session != c.session {
-		t.Fatalf("an ECHO behind the last leg was answered %+v, want two successes on session %d", rs, c.session)
-	}
-	if got := (<-calls).Session.ID; got != c.session {
-		t.Errorf("the ECHO ran on session %d, want %d", got, c.session)
+	if got := (<-calls).Session.ID; got != c.ID {
+		t.Errorf("the ECHO ran on session %d, want %d", got, c.ID)
 	}
 }
 
@@ -679,10 +551,10 @@ func TestAnAdapterBuiltAgainNamesNoSessionTwice(t *testing.T) {
 	for range 2 {
 		_, a := serve(t, d)
 		c := on311(t, a)
-		if r := c.signsIn(t, wrapped(bare())); r.status != 0 || c.session <= last {
+		if r := c.signsIn(t, wrapped(bare())); r.Status != 0 || c.ID <= last {
 			t.Fatalf("the sign-in was answered %+v, want a success on a session above %d", r, last)
 		}
-		last = c.session
+		last = c.ID
 	}
 }
 
@@ -694,29 +566,24 @@ func TestALegOfNoSignIn(t *testing.T) {
 	d, _ := withPassword(t)
 	_, a := serve(t, d)
 	c, other := on311(t, a), on311(t, a)
-	tok, _, err := bare().Step(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	waiting := other.leg(t, tok).session
-	hash := c.hash
-	for name, session := range map[string]uint64{"no session's": 1 << 62, "another connection's": waiting} {
-		c.session, c.hash = session, hash
-		if r := c.leg(t, tok); r.status != statusSessionDeleted {
+	other.step(t, bare())
+	for name, session := range map[string]uint64{"no session's": 1 << 62, "another connection's": other.ID} {
+		c.again()
+		c.ID = session
+		if r := c.step(t, bare())[0]; r.Status != statusSessionDeleted {
 			t.Errorf("a leg of %s was answered %+v, want STATUS_USER_SESSION_DELETED", name, r)
 		}
 	}
-	c.session, c.hash = 0, hash
-	if r := c.signsIn(t, wrapped(bare())); r.status != 0 {
+	c.again()
+	if r := c.signsIn(t, wrapped(bare())); r.Status != 0 {
 		t.Fatalf("the sign-in was answered %+v, want a success", r)
 	}
-	msg := c.asks(cmdSessionSetup, 0, 0, setup(flagBinding, tok)...)
-	c.by.Sign(msg)
-	send(t, c, msg)
-	if rs := recv(t, c); len(rs) != 1 || rs[0].status != statusNotSupported || !signed(c.by, rs[0]) {
-		t.Errorf("a bind was answered %+v, want STATUS_NOT_SUPPORTED, signed", rs)
+	bind := c.Setup([]byte("a token"))
+	bind.Body[2] = flagBinding
+	if r := c.chain(t, bind)[0]; r.Status != statusNotSupported || !c.Signed(r) {
+		t.Errorf("a bind was answered %+v, want STATUS_NOT_SUPPORTED, signed", r)
 	}
-	if r := c.echoes(t, c.by); r.status != 0 {
+	if r := c.echoes(t, c.Signer); r.Status != 0 {
 		t.Errorf("a request on the session after it was answered %+v, want a success", r)
 	}
 }
@@ -734,15 +601,13 @@ func TestASessionSetupReadsEveryFlag(t *testing.T) {
 			want = statusNotSupported
 		}
 		for _, at := range []int{2, 3} { // Flags, SecurityMode
-			body := setup(0, []byte("no token"))
-			body[at] = byte(v)
 			if at == 3 {
 				want = statusLogonFailure
 			}
-			msg := c.asks(cmdSessionSetup, 0, 0, body...)
-			send(t, c, msg)
-			if rs := recv(t, c); len(rs) != 1 || rs[0].status != want {
-				t.Errorf("a SESSION_SETUP with byte %d at %#x was answered %+v, want %#x", at, v, rs, want)
+			leg := c.Setup([]byte("no token"))
+			leg.Body[at] = byte(v)
+			if r := c.chain(t, leg)[0]; r.Status != want {
+				t.Errorf("a SESSION_SETUP with byte %d at %#x was answered %+v, want %#x", at, v, r, want)
 			}
 		}
 	}
@@ -774,26 +639,18 @@ func gauge(t *testing.T, m *metrics.Registry, state string) float64 {
 // included, and not at a first leg or a refusal. Catches a client that never signs
 // in held as one that did, and an anonymous one closed at the handshake's deadline.
 func TestAConnectionIsEstablishedByItsFirstSession(t *testing.T) {
-	for name, init := range map[string]func() gsstest.Initiator{
-		"a user's": func() gsstest.Initiator { return wrapped(bare()) },
-		"a null one": func() gsstest.Initiator {
-			n := gsstest.NTLM("", "", "")
-			n.Edit = noResponse
-			return n
-		},
-	} {
+	for name, init := range map[string]func() gsstest.Initiator{"a user's": bare, "a null one": asNobody} {
 		t.Run(name, func(t *testing.T) {
 			d, _ := withPassword(t)
 			d.Metrics = metrics.New("v", "c")
 			_, a := serve(t, d)
 			c := on311(t, a)
-			negotiated := c.hash
 			c.signsIn(t, wrapped(gsstest.NTLM("admin", "wrong", "")))
 			if n := gauge(t, d.Metrics, "established"); n != 0 {
 				t.Errorf("%v connections are established after a refused sign-in, want 0", n)
 			}
-			c.session, c.hash = 0, negotiated
-			if r := c.signsIn(t, init()); r.status != 0 {
+			c.again()
+			if r := c.signsIn(t, init()); r.Status != 0 {
 				t.Fatalf("the sign-in was answered %+v, want a success", r)
 			}
 			if n := gauge(t, d.Metrics, "established"); n != 1 {
