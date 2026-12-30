@@ -37,7 +37,9 @@ var errDeadline = errors.New("offload: a state passed its deadline")
 // inside the journal's OffloadMany callback, in a report, an offered read or
 // the fold, is not bounded, since those journal ports take no context and the
 // pass cannot return from the callback while a call of it still runs. Bound
-// them once the journal's ports take a context.
+// them once the journal's ports take a context. Each bound arms a timer on
+// the clock that outlives an early release, one per covering lookup; bound a
+// carve once if a profile shows them.
 func bounded(ctx context.Context, clk Clock, d time.Duration, state string) (context.Context, func()) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	fired, done := clk.After(d), make(chan struct{})
@@ -49,8 +51,10 @@ func bounded(ctx context.Context, clk Clock, d time.Duration, state string) (con
 		}
 	}()
 	return ctx, func() {
-		close(done)
+		// Cancelled first, so a deadline that fires once the call returned
+		// cannot set the cause past calls.
 		cancel(context.Canceled)
+		close(done)
 	}
 }
 

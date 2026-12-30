@@ -39,7 +39,9 @@ func (f *Failures) Failed(file entity.FileID) int {
 	return f.n[file]
 }
 
-// Reset forgets file's failed passes, and answers the count it forgot.
+// Reset forgets file's failed passes, and answers the count it forgot: a pass
+// that ends the file Done does, and the binding does for a file it removes,
+// which no pass will offer again.
 func (f *Failures) Reset(file entity.FileID) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -59,9 +61,15 @@ func (f *Failures) Count(file entity.FileID) int {
 	return f.n[file]
 }
 
-// account records each file's result in fs, and answers how many files began
-// and how many stopped failing: a Done resets the file's count, and a Retry
-// that carries an error counts one more failed pass.
+// failing is how many files have a failed pass not yet reset.
+func (f *Failures) failing() int64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return int64(len(f.n))
+}
+
+// account records each file's result in fs: a Done resets the file's count,
+// and a Retry that carries an error counts one more failed pass.
 //
 // decision: a Retry with no error is not counted: an offer the limit may have
 // cut, a file the offer or a commit at K left out, each stays Dirty with no
@@ -70,20 +78,15 @@ func (f *Failures) Count(file entity.FileID) int {
 // queue still backs every Retry off; only the count O6 reports by is spared.
 // Count such a Retry if a file is seen to stay Dirty past its passes with no
 // error to show for it.
-func (fs *Failures) account(files []File, rs []workqueue.Result) (began, ended int64) {
+func (fs *Failures) account(files []File, rs []workqueue.Result) {
 	for i, f := range files {
 		switch r := rs[i]; {
 		case r.Outcome == workqueue.Done:
-			if fs.Reset(f.ID) > 0 {
-				ended++
-			}
+			fs.Reset(f.ID)
 		case r.Outcome == workqueue.Retry && r.Err != nil:
-			if fs.Failed(f.ID) == 1 {
-				began++
-			}
+			fs.Failed(f.ID)
 		}
 	}
-	return began, ended
 }
 
 // passResult is the label engine_offload_passes_total counts a pass under: the

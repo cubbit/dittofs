@@ -34,7 +34,8 @@ type hang struct {
 	open    func()
 	mu      sync.Mutex
 	fired   bool
-	size    int64 // the size a hung Upload was charged
+	size    int64       // the size a hung Upload was charged
+	name    remote.Name // the block a hung Upload was to put
 }
 
 func newHang(t *testing.T) *hang {
@@ -90,6 +91,9 @@ func (s hungStore) Intend(ctx context.Context, ns entity.NamespaceID, name entit
 
 func (s hungStore) Commit(ctx context.Context, bc entity.BlockCommit) (entity.CommitResult, error) {
 	if s.op == "commit" && s.h.first() {
+		s.h.mu.Lock()
+		s.h.name = remote.Name(bc.Name)
+		s.h.mu.Unlock()
 		return entity.CommitResult{}, s.h.hold(ctx)
 	}
 	return s.Store.Commit(ctx, bc)
@@ -104,7 +108,7 @@ type hungFlow struct {
 func (f hungFlow) Upload(ctx context.Context, name remote.Name, size int64, attempt func(context.Context, remote.Meter) error) error {
 	if f.h.first() {
 		f.h.mu.Lock()
-		f.h.size = size
+		f.h.size, f.h.name = size, name
 		f.h.mu.Unlock()
 		return f.h.hold(ctx)
 	}
@@ -114,7 +118,8 @@ func (f hungFlow) Upload(ctx context.Context, name remote.Name, size int64, atte
 // RFC 8 §6.3 O1: a hang in each state whose call takes a context ends the
 // pass once its deadline passes on the clock, never sleeping: the file is
 // Retry with the state's deadline, nothing is reported, and once the fault
-// clears the next pass offloads every byte. A state left unbounded holds the
+// clears the next pass offloads every byte. A block the hung put or commit
+// named keeps no intent: the pass abandoned it. A state left unbounded holds the
 // pass past its deadline, which the row's backstop turns into a failed check.
 func TestAHungStateEndsAtItsDeadline(t *testing.T) {
 	for _, r := range []struct {
@@ -164,6 +169,16 @@ func TestAHungStateEndsAtItsDeadline(t *testing.T) {
 				t.Fatalf("results %v, want the file Retry with the %s deadline", rs, r.state)
 			}
 			stillDirty(t, f, id, content)
+			// A block the hung attempt named, put or about to be, is named by
+			// an intent the pass then abandoned, so no orphan outlives it.
+			h.mu.Lock()
+			name := h.name
+			h.mu.Unlock()
+			if name != (remote.Name{}) {
+				if intent, _ := f.BlockRecords(entity.BlockName(name)); intent {
+					t.Errorf("block %x of the hung attempt: its intent left standing, want it abandoned", name)
+				}
+			}
 
 			if rs := offload.Run(t.Context(), c.d, c.p); len(rs) != 1 || rs[0].Outcome != workqueue.Done {
 				t.Fatalf("once the fault cleared: results %v, want the file Done", rs)

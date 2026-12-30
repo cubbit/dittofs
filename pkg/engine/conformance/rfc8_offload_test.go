@@ -798,6 +798,12 @@ func TestRFC8A_PoisonFileIsBackedOffAlone(t *testing.T) {
 		offWrite(t, f, ids[i], 0, pattern(pageSize, uint64(i)))
 	}
 	poison := ids[0]
+	// Every commit of the poisoned file's refs fails, so each of its passes
+	// fails and nothing of it is offloaded.
+	f.FailUpdatesSetting(func(key []byte) bool {
+		_, ok := refOffset(f.Share.ID, poison, key)
+		return ok
+	})
 	for tick := time.Duration(0); tick < duration; tick += time.Second {
 		for w := range rate {
 			offWrite(t, f, poison, int64(w)*pageSize, pattern(pageSize, uint64(w)))
@@ -810,6 +816,13 @@ func TestRFC8A_PoisonFileIsBackedOffAlone(t *testing.T) {
 			t.Errorf("file %s: the journal marks %v, want %v: a poisoned file sank it", id, got, want)
 		}
 	}
+	if got := f.Offloaded(poison); len(got) != 0 {
+		t.Errorf("the poisoned file: the journal marks %v, want nothing offloaded", got)
+	}
+	// The row is finished, and turns green, only once it reads the file's
+	// failure count (five or more) and its pass count (at most 24) from the
+	// offload source, which runs passes from the work scheduler.
+	t.Fatal("the offload source's failure count and pass count are not reachable from the fixture")
 }
 
 // RFC 8 §6.3 O1's crash leg, over the real journal on a real directory and
@@ -817,7 +830,8 @@ func TestRFC8A_PoisonFileIsBackedOffAlone(t *testing.T) {
 // offloaded or Dirty, and readable, after the restart; a fresh pass then
 // starts from no state of the dead one and offloads every byte (O8). The
 // legs crash before the capture, with the pass's commit held, and after the
-// pass with its report never synced. A pass that kept state across the
+// pass with its report never synced. The carve, assemble, intent and put
+// legs need seams into a pass the offload source runs. A pass that kept state across the
 // crash, or a commit the restart lost, fails a check.
 func TestRFC8A_OffloadSurvivesACrashInEachState(t *testing.T) {
 	const n = 4 * mebi
@@ -825,7 +839,7 @@ func TestRFC8A_OffloadSurvivesACrashInEachState(t *testing.T) {
 		name  string
 		crash func(t *testing.T, f *enginetest.Fixture, id entity.FileID)
 	}{
-		{"capture", func(t *testing.T, f *enginetest.Fixture, _ entity.FileID) { f.Crash() }},
+		{"before-pass", func(t *testing.T, f *enginetest.Fixture, _ entity.FileID) { f.Crash() }},
 		{"commit", func(t *testing.T, f *enginetest.Fixture, id entity.FileID) {
 			commit := newHold(t, "set", "F‖*‖file="+hex.EncodeToString(id[:4])+"‖ref‖*", errors.New("the process died"))
 			f.FaultStore(commit)

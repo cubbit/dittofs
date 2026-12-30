@@ -13,7 +13,9 @@ import (
 // count while passes' Done zero it and offloadDue's read takes it, all at
 // once; once the writes and the Dones are joined, one more write leaves the
 // count at its bytes alone. A count reached outside the file state's lock
-// fails under the race detector.
+// fails only under the race detector, which unit runs. It drives the
+// engine's test exports for the Done and the read: point it at the offload
+// source's own calls once they land.
 func TestStagedBytesUnderConcurrentWritesAndDones(t *testing.T) {
 	const (
 		writes = 200

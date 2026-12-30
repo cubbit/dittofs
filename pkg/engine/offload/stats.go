@@ -56,20 +56,25 @@ type PipelineStats struct {
 	// pipeline then ran to its end, an intent never recorded or one a commit
 	// with its reply lost consumed included, as the store answers both alike.
 	AttemptsAbandoned, IntentsAbandoned int64
-	// FailingFiles is engine_failing_files: the files whose last pass failed,
-	// each backed off and offered in passes of its own.
+	// FailingFiles is engine_failing_files: the files with a failed pass that
+	// no Done has reset since, each offered in passes of its own; a Throttled
+	// pass or a Retry with no error leaves a file counted.
 	FailingFiles int64
 	// IntentMissing is engine_intent_missing_total: the commits that found
 	// their intent gone.
 	IntentMissing int64
-	// StageBusy is each stage's busy time so far, carve, assemble, put and
-	// commit: engine_stage_busy_ratio is its growth over the reader's window,
-	// which the reader divides by.
-	StageBusy map[string]time.Duration
 }
 
-// stages are the states engine_stage_busy_ratio reports.
-var stages = map[string]bool{stateCarve: true, stateAssemble: true, statePut: true, stateCommit: true}
+// StageBusy is each stage's busy time so far, carve, assemble, put and
+// commit, the time its state's series sums: engine_stage_busy_ratio is its
+// growth over the reader's window, which the reader divides by.
+func (t PipelineStats) StageBusy() map[string]time.Duration {
+	out := map[string]time.Duration{}
+	for _, s := range []string{stateCarve, stateAssemble, statePut, stateCommit} {
+		out[s] = t.PipelineStateSeconds[s].Total
+	}
+	return out
+}
 
 // StateTime is one state's time, as a histogram's count and sum.
 type StateTime struct {
@@ -86,12 +91,6 @@ func (t *PipelineStats) observe(state string, d time.Duration) {
 	st.Count++
 	st.Total += d
 	t.PipelineStateSeconds[state] = st
-	if stages[state] {
-		if t.StageBusy == nil {
-			t.StageBusy = map[string]time.Duration{}
-		}
-		t.StageBusy[state] += d
-	}
 }
 
 // retry counts one failed try in state.
@@ -125,15 +124,9 @@ func (t *PipelineStats) add(b PipelineStats) {
 		}
 		t.PipelineRetries[k] += n
 	}
-	for k, d := range b.StageBusy {
-		if t.StageBusy == nil {
-			t.StageBusy = map[string]time.Duration{}
-		}
-		t.StageBusy[k] += d
-	}
 	t.AttemptsAbandoned += b.AttemptsAbandoned
 	t.IntentsAbandoned += b.IntentsAbandoned
-	t.FailingFiles += b.FailingFiles
+	t.FailingFiles = b.FailingFiles
 	t.IntentMissing += b.IntentMissing
 }
 
@@ -186,11 +179,13 @@ func (s *Stats) Pipeline() PipelineStats {
 	return out
 }
 
-// addPipeline adds one pass's pipeline series.
-func (s *Stats) addPipeline(t PipelineStats) {
+// addPipeline adds one pass's pipeline series, and sets the failing files'
+// gauge from fs, read under the series' lock so the last pass to add sets it.
+func (s *Stats) addPipeline(t PipelineStats, fs *Failures) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.pipeline.add(t)
+	s.pipeline.FailingFiles = fs.failing()
 }
 
 // addCarver adds one pass's carver_ series to namespace ns's.

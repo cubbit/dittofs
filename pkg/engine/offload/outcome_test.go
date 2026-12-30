@@ -28,14 +28,12 @@ func unsampled(ctx context.Context, _ string, _ ...slog.Attr) (context.Context, 
 
 func endNothing(error) {}
 
-// failedCapture is a pass over files whose capture fails with err, so it
-// offers nothing and ends every file Retry with err, on the clock clk.
-func failedCapture(files []offload.File, err error, clk offload.Clock, st *offload.Stats, fs *offload.Failures) (offload.Deps, offload.Pass) {
-	return offload.Deps{Clock: clk, Tracer: unsampled}, offload.Pass{
-		Files: files, Stats: st, Failures: fs,
-		Capture: func(context.Context, []entity.FileID) ([]journal.Capture, func(), error) {
-			return nil, nil, err
-		},
+// failCapture makes c's capture fail with err before it reaches the engine,
+// a fault around the real capture: the pass offers nothing and ends every
+// file Retry with err.
+func failCapture(c *carving, err error) {
+	c.p.Capture = func(context.Context, []entity.FileID) ([]journal.Capture, func(), error) {
+		return nil, nil, err
 	}
 }
 
@@ -136,21 +134,23 @@ func TestFailuresSharedByConcurrentPasses(t *testing.T) {
 		passes = 50
 		files  = 4 // per run
 	)
-	clk := sim.NewTestClock(time.Unix(0, 0))
+	f := enginetest.New(t)
 	st, fs := offload.NewStats(), offload.NewFailures()
 	errCapture := errors.New("capture failed")
 	var all []entity.FileID
 	var wg sync.WaitGroup
-	for range runs {
-		pf := make([]offload.File, files)
-		for i := range pf {
-			pf[i] = offload.File{ID: entity.NewFileID()}
-			all = append(all, pf[i].ID)
+	for r := range runs {
+		ids := make([]entity.FileID, files)
+		for i := range ids {
+			_, ids[i] = f.File(fmt.Sprintf("r%d-f%d", r, i))
 		}
-		d, p := failedCapture(pf, errCapture, clk, st, fs)
+		all = append(all, ids...)
+		c := newCarving(t, f, 0, ids...)
+		c.p.Stats, c.p.Failures = st, fs
+		failCapture(c, errCapture)
 		wg.Go(func() {
 			for range passes {
-				offload.Run(t.Context(), d, p)
+				offload.Run(t.Context(), c.d, c.p)
 			}
 		})
 	}
@@ -266,8 +266,8 @@ func TestPipelineSeriesOfAPass(t *testing.T) {
 			t.Errorf("PipelineStateSeconds[%s] %+v, want one stay of no time: no port of it advanced the clock", state, st)
 		}
 	}
-	if want := map[string]time.Duration{"carve": 0, "assemble": 0, "put": putStay, "commit": commitStay}; !maps.Equal(got.StageBusy, want) {
-		t.Errorf("StageBusy %v, want %v: each stage's busy time, no other state's", got.StageBusy, want)
+	if want := map[string]time.Duration{"carve": 0, "assemble": 0, "put": putStay, "commit": commitStay}; !maps.Equal(got.StageBusy(), want) {
+		t.Errorf("StageBusy %v, want %v: each stage's busy time, no other state's", got.StageBusy(), want)
 	}
 	if len(got.PipelineRetries) != 0 || got.AttemptsAbandoned != 0 || got.IntentsAbandoned != 0 || got.IntentMissing != 0 || got.FailingFiles != 0 {
 		t.Errorf("series %+v, want no retry, nothing abandoned, no intent missing, no file failing", got)
@@ -322,7 +322,7 @@ func sameCounts(a, b offload.PipelineStats) bool {
 		a.FailingFiles == b.FailingFiles && a.IntentMissing == b.IntentMissing
 }
 
-// spans records each span a tracer opened, with the error it ended with: an
+// passSpans records each span a tracer opened, with the error it ended with: an
 // output of the code under test, not a double.
 type passSpans struct {
 	mu    sync.Mutex
@@ -347,9 +347,12 @@ func (s *passSpans) open(ctx context.Context, op string, _ ...slog.Attr) (contex
 func TestAPassOpensOneSpan(t *testing.T) {
 	errCapture := errors.New("capture failed")
 	var rec passSpans
-	d, p := failedCapture([]offload.File{{ID: entity.NewFileID()}}, errCapture, sim.NewTestClock(time.Unix(0, 0)), offload.NewStats(), offload.NewFailures())
-	d.Tracer = rec.open
-	offload.Run(t.Context(), d, p)
+	f := enginetest.New(t)
+	_, id := f.File("a")
+	c := newCarving(t, f, 0, id)
+	failCapture(c, errCapture)
+	c.d.Tracer = rec.open
+	offload.Run(t.Context(), c.d, c.p)
 	if len(rec.names) != 1 || rec.names[0] != "engine.offload_pass" || len(rec.errs) != 1 || !errors.Is(rec.errs[0], errCapture) {
 		t.Errorf("spans %v ended with %v, want one engine.offload_pass ended with %v", rec.names, rec.errs, errCapture)
 	}

@@ -35,7 +35,9 @@ var errNamespaceMoved = errors.New("offload: the share's write namespace moved s
 // attempt that fails once its intent was tried is abandoned, its intent with
 // it, and its content left Dirty, and the next pass mints a new name.
 func attempt(ctx context.Context, d Deps, p Pass, offers map[journal.FileID]journal.Offer, a *assembly, pl carver.BlockPlan) error {
-	// Each refusal before the intent is a failed try of the Intent state.
+	// Each refusal before the intent is a failed try of the Intent state,
+	// which RFC 8 §6.3 makes the namespace and material checks, the name's
+	// minting and the record; only the record is timed.
 	refused := func(err error) error {
 		a.tally.retry(stateIntent)
 		return err

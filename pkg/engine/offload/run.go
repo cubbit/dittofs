@@ -35,10 +35,9 @@ func Run(ctx context.Context, d Deps, p Pass) []workqueue.Result {
 	var t PipelineStats
 	rs, err := run(ctx, d, p, &t)
 	end(err)
-	began, ended := p.Failures.account(p.Files, rs)
-	t.FailingFiles = began - ended
+	p.Failures.account(p.Files, rs)
 	t.OffloadPasses = map[string]int64{passResult(rs): 1}
-	p.Stats.addPipeline(t)
+	p.Stats.addPipeline(t, p.Failures)
 	return rs
 }
 

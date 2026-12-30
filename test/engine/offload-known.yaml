@@ -717,12 +717,12 @@
   category: feature
   reason: 'RFC 17 V20, the offload half, the leg where the write with the store denying puts answers ErrNoSpace at once. Waits on the fixture composing the syncer over the in-memory remote store with the offload pass (epic 16), and on local space and eviction (epic 18), which turns it green.'
   issue: '#6194'
-- test: TestRFC8A_OffloadSurvivesACrashInEachState/capture
+- test: TestRFC8A_OffloadSurvivesACrashInEachState/before-pass
   message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
-  reason: 'RFC 8 section 6.3 O1 crash leg, the leg crashing before the capture: over the real journal and the metadata store, every extent stays offloaded or Dirty and readable after the restart, and a fresh pass offloads every byte. Waits on the fixture composing the syncer over the in-memory remote store with the offload pass (epic 16), which turns it green.'
+  reason: 'RFC 8 section 6.3 O1 crash leg, the leg crashing before any pass: over the real journal and the metadata store, every extent stays offloaded or Dirty and readable after the restart, and a fresh pass offloads every byte. Waits on the fixture composing the syncer over the in-memory remote store with the offload pass (epic 16), which turns it green.'
   issue: '#6280'
 - test: TestRFC8A_OffloadSurvivesACrashInEachState/commit
   message: 'fixture: the syncer is not composed'
@@ -743,5 +743,5 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'RFC 8 section 6.3 O6 poison file: one file failing every pass among 10^3 dirty files for 10 simulated minutes, the others offloaded, the failing file backed off alone and counted in at most 24 passes. Waits on the offload source running passes from the work scheduler over the composed syncer (epic 16), which turns it green.'
+  reason: 'RFC 8 section 6.3 O6 poison file: one file failing every pass among 10^3 dirty files for 10 simulated minutes, the others offloaded, the failing file backed off alone and counted in at most 24 passes. Its body fails the poisoned file''s commits and ends with a fatal naming the missing count, which the offload source must make reachable. Waits on the offload source running passes from the work scheduler over the composed syncer (epic 16), which turns it green.'
   issue: '#6280'

@@ -2581,7 +2581,7 @@ limit cut still returns `Retry` (amended 2026-12-28, from #9070's review).
   and holds nothing durable. **Proposal:** Capture and Commit are bounded by the
   metadata deadline; Put by the offload maximum age for its queue wait
   ([RFC 3 §2.9](rfc-3-syncer.md#2.9%20Workers%20are%20shared%20fairly%20across%20flows)) plus a transfer bound proportional to the block's size.
-  As built: the metadata deadline is 30 s, RFC 13's default request deadline, a
+  As built: Capture, Intent and Commit take the metadata deadline, 30 s, RFC 13's default request deadline, a
   constant until a setting is asked for; Put's bound is the maximum age plus the
   block's size at [RFC 3 §2.4](rfc-3-syncer.md#2.4%20Every%20transfer%20terminates%2C%20and%20reports)'s 64 KiB/s floor; Carve's covering lookup takes
   the metadata deadline too. A hang inside the `OffloadMany` callback — a

@@ -398,8 +398,9 @@ other row has a test here.
   from `NewFailures()`, which makes the map, so a zero value is never used and the mutex never
   copied; `go vet`'s copylocks check holds the second. Rejected: one owner goroutine receiving the
   changes, a goroutine and a channel per binding for three map operations. `Run` increments a
-  file's count when its pass returns `Retry` for a cause other than `remote.ErrThrottled`, and resets
-  it at `Done`; a `Throttled` outcome leaves it as it is. A file whose only unreported extents are in
+  file's count when its pass returns `Retry` with an error, and resets it at `Done`; a `Throttled`
+  outcome, or a `Retry` with no error (an offer the limit cut, a file a commit left out at `K`),
+  leaves it as it is (amended by T15.10's as-built note). A file whose only unreported extents are in
   the held last plan returns `Done`, its extents left **Dirty**, so it is not backed off or counted,
   and `offloadDue` offers it again when its bytes reach the target or its age the maximum age (the
   RFC 2 plan's ledger row "A held plan's outcome"). `WaitOffloaded` and the upload drain judge by
@@ -1096,7 +1097,7 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
   seven of the eight series, named for epic 11's fields: passes by `done`, `retry` or
   `throttled`, each state's time as a count and a sum on the pass's clock, failed tries by
   state, attempts abandoned once their intent was tried and the abandonments that succeeded,
-  the failing files as a gauge kept by the transitions `Run` makes, and the commits refused
+  the failing files as a gauge read from `Failures` (the binding `Reset`s a file it removes), and the commits refused
   `entity.ErrNoIntent`, which moves to `entity` with an alias in `pkg/metadata`. `Deps.Tracer`
   opens `engine.offload_pass` with no attribute, so an unsampled span allocates nothing. The O1
   crash row's legs are subtests, each with its own entry under epic 16's issue, since the
@@ -1106,8 +1107,9 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
   `ponytail:` until a setting is asked for, and Put by `MaxAge` plus the block's charged size at
   RFC 3 §2.4's 64 KiB/s floor. A hang inside the `OffloadMany` callback (a `report`, an offered
   read, the fold) is not bounded until those journal ports take a context (a `decision:` at
-  `bounded`; RFC 8 O1 amended). `StageBusy` is each stage's cumulative busy time; epic 16 divides
-  by its window. The O6 poison-file row needs the offload source running passes from the
+  `bounded`; RFC 8 O1 amended). `StageBusy()` is each stage's cumulative busy time, derived from
+  its state's series; epic 16 divides by its window. The crash row's first leg crashes before any
+  pass (`before-pass`). The O6 poison-file row needs the offload source running passes from the
   scheduler, which a test-local source would fake with nothing to hold it to the real one, so it
   lands red in `engine-offload` under epic 16's issue, as the crash row does. The fault table's
   failures past a bound, hangs and crashes in Carve's reads, Assemble and Mark, and the crash row's
