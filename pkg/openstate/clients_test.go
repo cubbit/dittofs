@@ -505,9 +505,9 @@ func TestProposalChangesNothingUntilConfirmed(t *testing.T) {
 }
 
 // A confirm never brings back an ID that ended after its proposal: a
-// proposal under the same Boot names the existing ID, and once that client
-// has expired or been destroyed, the confirm is ErrStaleClient and the ID stays
-// ended.
+// proposal under the same Boot names the existing ID, and once that client,
+// a status one, has expired or been destroyed, the confirm is ErrStaleClient
+// and the ID stays ended.
 func TestConfirmAfterExpiryIsStale(t *testing.T) {
 	for name, end := range map[string]func(t *testing.T, f *fixture, c Client, id entity.ClientID){
 		"expired": func(_ *testing.T, f *fixture, _ Client, _ entity.ClientID) {
@@ -537,6 +537,139 @@ func TestConfirmAfterExpiryIsStale(t *testing.T) {
 				t.Errorf("the ended ID after the confirm: %v, want still ended", err)
 			}
 		})
+	}
+}
+
+// A refusal client's lease that ends between its proposal and the confirm does
+// not end the client: the confirm keeps its ID and its state (RFC 7530
+// §16.34.5), and neither the sweep nor the confirm raises ClientEnded. Until
+// the confirm the lease stays ended, so nothing else renews it.
+func TestAConfirmKeepsAClientWhoseLeaseEndedSinceTheProposal(t *testing.T) {
+	f := newFixture(t)
+	c := nfs("host-a", 1, entity.NewUser())
+	c.Recovery = entity.RecoverRefusal
+	id := f.connect(t, c)
+	file := entity.NewFileID()
+	ref := mintIn(t, f.Table, file, id, 0)
+	f.clock.advance(leasePeriod - time.Second)
+	p, err := f.Propose(ctx, c, addr)
+	if err != nil || p.Client != id {
+		t.Fatalf("a proposal under the same Boot: %d, %v; want %d", p.Client, err, id)
+	}
+	f.clock.advance(2 * time.Second)
+	f.sweep(ctx)
+	if _, err := f.Renew(ctx, id); !errors.Is(err, ErrStaleClient) {
+		t.Errorf("renewing the ended lease before the confirm: %v, want ErrStaleClient", err)
+	}
+	if got, _, err := f.Connect(ctx, c, &p); err != nil || got != id {
+		t.Fatalf("the confirm after the lease ended: %d, %v; want %d", got, err, id)
+	}
+	f.sweep(ctx)
+	if _, err := f.Renew(ctx, id); err != nil {
+		t.Errorf("renewing the lease after the confirm: %v", err)
+	}
+	if _, err := f.resolve(Caller{Client: id}, file, ref); err != nil {
+		t.Errorf("the client's state after the confirm: %v, want kept", err)
+	}
+	if n := len(f.sink.endedOf(id)); n != 0 {
+		t.Errorf("ClientEnded raised %d times, want none", n)
+	}
+}
+
+// A proposal keeps a client whose lease has ended only while it is that
+// client's own and held: one never confirmed ends the client a lease period
+// after it was made, one made after the lease's end names a new ID and keeps
+// nothing, nor does another principal's or another Boot's, and none keeps a
+// status client.
+func TestAProposalKeepsALapsedClientOnlyWhileHeld(t *testing.T) {
+	owner := entity.NewUser()
+	refusal := nfs("host-a", 1, owner)
+	refusal.Recovery = entity.RecoverRefusal
+	rebooted, other := refusal, refusal
+	rebooted.Boot = [8]byte{2}
+	other.Owner = entity.NewUser()
+	for name, tc := range map[string]struct {
+		c       Client
+		replace *Client       // proposed once the lease has ended
+		wait    time.Duration // from the lease's end to the sweep
+		ended   bool
+	}{
+		"held":                          {c: refusal, wait: leasePeriod - 2*time.Second},
+		"never confirmed":               {c: refusal, wait: leasePeriod - time.Second, ended: true},
+		"proposed again":                {c: refusal, replace: &refusal, ended: true},
+		"replaced by a new Boot":        {c: refusal, replace: &rebooted, ended: true},
+		"replaced by another principal": {c: refusal, replace: &other, ended: true},
+		"a status client":               {c: nfs("host-a", 1, owner), ended: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f0 := newFixture(t)
+			f := unstarted(t, f0.fs, f0.clock)
+			f.serveWith(f.sink) // no lease timer: this test's own sweep is the only one
+			id := f.connect(t, tc.c)
+			b := refusal // whose own proposal is held throughout, keeping no one else
+			b.Name = []byte("host-b")
+			f.connect(t, b)
+			f.clock.advance(leasePeriod - time.Second)
+			if _, err := f.Propose(ctx, b, addr); err != nil {
+				t.Fatal(err)
+			}
+			if p, err := f.Propose(ctx, tc.c, addr); err != nil || p.Client != id {
+				t.Fatalf("a proposal under the same Boot: %d, %v; want %d", p.Client, err, id)
+			}
+			f.clock.advance(time.Second)
+			if tc.replace != nil {
+				if p, err := f.Propose(ctx, *tc.replace, addr); err != nil || p.Client == id {
+					t.Fatalf("a proposal after the lease ended: %d, %v; want a new ID", p.Client, err)
+				}
+			}
+			f.clock.advance(tc.wait)
+			f.sweep(ctx)
+			if _, err := f.Record(ctx, id); errors.Is(err, ErrStaleClient) != tc.ended {
+				t.Errorf("the client's record after the sweep: %v, want ended %v", err, tc.ended)
+			}
+		})
+	}
+}
+
+// expiringRand is a Deps.Rand that runs expire before its first read.
+type expiringRand struct {
+	expire func()
+	r      io.Reader
+}
+
+func (r *expiringRand) Read(p []byte) (int, error) {
+	if expire := r.expire; expire != nil {
+		r.expire = nil
+		expire()
+	}
+	return r.r.Read(p)
+}
+
+// A proposal reads its client's lease and is held in one step: a lease that
+// ends between the two leaves no room for an expiry that finds no proposal.
+func TestNoExpiryLandsInsideAProposal(t *testing.T) {
+	f := newFixture(t)
+	c := nfs("host-a", 1, entity.NewUser())
+	c.Recovery = entity.RecoverRefusal
+	id := f.connect(t, c)
+	f.d.Rand = &expiringRand{r: f.d.Rand, expire: func() {
+		f.clock.mu.Lock()
+		f.clock.now += leasePeriod // no timer fired, so only this expires it
+		f.clock.mu.Unlock()
+		if !f.cstep.TryLock() {
+			return // the proposal holds the client step, so no expiry can run
+		}
+		f.cstep.Unlock()
+		if _, err := f.expireLapsed(ctx, f.sink, id); err != nil {
+			t.Errorf("expireLapsed: %v", err)
+		}
+	}}
+	p, err := f.Propose(ctx, c, addr)
+	if err != nil || p.Client != id {
+		t.Fatalf("a proposal under the same Boot: %d, %v; want %d", p.Client, err, id)
+	}
+	if got, _, err := f.Connect(ctx, c, &p); err != nil || got != id {
+		t.Errorf("the confirm of a proposal the lease ended during: %d, %v; want %d", got, err, id)
 	}
 }
 

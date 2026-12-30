@@ -1143,7 +1143,13 @@ A confirm is accepted only at the answering node, from `Pending.Owner`, naming
 `Pending.ID` is taken from `NextID` (§11.1) when the proposal is made, so the
 client hears it before anything is written; an ID left unused by a proposal
 that is replaced or never confirmed is abandoned, as `IDS‖kind` abandons an
-unused range. A proposal for a
+unused range. A refusal client whose lease ends while its own proposal, one
+naming the ID it already has, is held is not expired until that proposal is
+confirmed, replaced or gone, less than a lease period later, and a lease sweep
+at most: its confirm keeps the ID and the state (RFC 7530 §16.34.5). The
+proposal does not renew the lease, so every other call finds it ended, and a
+proposal made after its end names a new ID. A status client, which hears its
+confirmed ID with no confirm to follow, is not kept. A proposal for a
 name a confirmed record holds under another principal, or a protected one
 whose owner the caller does not prove, is refused `ErrClientInUse` and leaves
 nothing pending while the record's client holds state; its lapsed lease frees
@@ -1650,7 +1656,8 @@ client is silent. A client holds one when its `Recovery` (§4.4) is status or
 refusal, the kinds whose client keeps calling, as NFSv4's do; one that
 recovers by reconnect or by notice, or never, holds none. Every request from the client renews it (`Renew`); a client
 with nothing to do sends an empty renewal. A client silent for a whole lease
-period is treated as gone. Without that, a laptop that sleeps holding a lock
+period is treated as gone, but for one whose confirm is awaited
+([§2.9](#2.9%20Clients%20pending%20confirmation)). Without that, a laptop that sleeps holding a lock
 blocks every other client forever. An SMB-durable open's `Timeout` plays the
 same part for a client that has no lease.
 
