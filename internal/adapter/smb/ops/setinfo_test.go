@@ -708,7 +708,7 @@ func FuzzSetInfo(f *testing.F) {
 		}
 	}
 	s := memory.NewTB(f)
-	h, errs := &Handlers{VFS: s}, errorTable()
+	h, errs := &Handlers{VFS: s}, errorTable(holds{})
 	call := s.Admin()
 	call.Caps, call.Session = vfs.SMBCaps, vfs.SessionRef{ID: 1}
 	info := vfs.ClientInfo{Protocol: protocolSMB, Name: []byte("pc"), Recovery: recoverByReconnect}

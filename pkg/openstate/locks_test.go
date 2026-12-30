@@ -1685,7 +1685,7 @@ func TestAnUpgradeGivenBackLeavesTheOpenAsItStood(t *testing.T) {
 		t.Fatal(err)
 	}
 	read := func(ref StateRef) error {
-		return f.Checks().CheckIO(ctx, a, file, OpenRef{Kind: RefOpened, State: ref}, br(0, 1), entity.ReadData)
+		return f.checkIO(a, file, OpenRef{Kind: RefOpened, State: ref}, br(0, 1), entity.ReadData)
 	}
 	if err := read(first.Ref); err != nil {
 		t.Errorf("a read with the reference from before the upgrade: %v, want it current", err)

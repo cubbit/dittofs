@@ -657,7 +657,7 @@ func TestIOTakesNoSharedMutex(t *testing.T) {
 		go func() {
 			_, leave, err := f.Opens().Channel(ctx, a, o.ID, 1, false)
 			if err == nil {
-				err = f.Checks().CheckIO(ctx, a, file, ref, br(0, 1), entity.WriteData)
+				err = f.checkIO(a, file, ref, br(0, 1), entity.WriteData)
 				leave()
 			}
 			done <- err
