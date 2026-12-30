@@ -49,15 +49,16 @@ func changed(tx kv.Txn, f *entity.File) {
 // written together.
 //
 // modeMask, when set, makes a's mode apply only to the bits it names, the
-// stored mode keeping the rest, as a chmod of those bits: a zero mask
-// changes none. acl, when set, is applied with a in this one transaction
-// (RFC 7 §2.6): the parts it names replace the stored ones and every other
-// part is kept. A set naming the access list asks write the ACL, stores the
-// list as sent and the mode it implies for the owner the change leaves, and
-// takes only setuid, setgid and sticky from a's mode. A set naming the audit
-// list asks the system-security right, with write the ACL in the caller's
-// share grant (RFC 19 §3.5). A set naming the fold is folded against the owner
-// and group the change leaves (entity.ACLSet.Folded).
+// stored mode keeping the rest, as a chmod of those bits, but for a setuid or
+// setgid that the change puts in effect for more callers and its caller may not
+// set (RFC 7 §2.4): a zero mask changes none. acl, when set, is applied with a
+// in this one transaction (RFC 7 §2.6): the parts it names replace the stored
+// ones and every other part is kept. A set naming the access list asks write
+// the ACL, stores the list as sent and the mode it implies for the owner the
+// change leaves, and takes only setuid, setgid and sticky from a's mode. A set
+// naming the audit list asks the system-security right, with write the ACL in
+// the caller's share grant (RFC 19 §3.5). A set naming the fold is folded
+// against the owner and group the change leaves (entity.ACLSet.Folded).
 //
 // decision: a non-owner holding write the ACL may chmod, though RFC 19 §4.1
 // refuses a non-owner's mode set ErrPerm: SetACL already lets it set the
@@ -179,10 +180,10 @@ func (f Files) setAttrs(ctx context.Context, id entity.Identity, h entity.Handle
 		}
 		// With a stored ACL a chmod merges into it, refused whole past the
 		// entry limit, and the mode stored, as after a chown, is the one the
-		// ACL implies for the file's owner, the special bits kept (RFC 19
-		// §4.3). A set naming the access list stores the list as sent
-		// instead, so a mode sent beside it merges nothing and gives only
-		// its special bits.
+		// ACL implies for the file's owner, the special bits kept but for
+		// those setIDRefused names (RFC 19 §4.3). A set naming the
+		// access list stores the list as sent instead, so a mode sent beside
+		// it merges nothing and gives only its special bits.
 		if acl != nil || a.Changes(entity.AttrMode) || next.Owner != file.Owner {
 			// A file with no stored ACL holds the list its mode implies,
 			// defaulted (RFC 19 §4.1), which a set leaving the access list
@@ -190,6 +191,7 @@ func (f Files) setAttrs(ctx context.Context, id entity.Identity, h entity.Handle
 			// the client's, defaulted only if its flags say so.
 			sent := acl != nil && acl.Parts&entity.ACLAccess != 0
 			list := entity.ACLFromMode(next.Mode&entity.ModeRWX, file.IsDir())
+			before := entity.ACLFromMode(file.Mode&entity.ModeRWX, file.IsDir())
 			if !sent {
 				list.Flags = entity.ACLDefaulted
 			}
@@ -201,6 +203,7 @@ func (f Files) setAttrs(ctx context.Context, id entity.Identity, h entity.Handle
 				if list, err = decodeACL(b); err != nil {
 					return err
 				}
+				before = list
 			}
 			if acl != nil {
 				set, err := folded(tx, *acl, next)
@@ -223,6 +226,7 @@ func (f Files) setAttrs(ctx context.Context, id entity.Identity, h entity.Handle
 			if has || acl != nil {
 				next.Mode = next.Mode&^entity.ModeRWX | list.Mode(next.Owner)
 			}
+			next.Mode &^= setIDRefused(id, file, next, sent && !sameRunners(before, list))
 		}
 		if truncating {
 			next.Mode &^= (file.Mode&^file.ClearSetID() | next.Mode&^next.ClearSetID()) &^ named
@@ -235,6 +239,51 @@ func (f Files) setAttrs(ctx context.Context, id entity.Identity, h entity.Handle
 		return putFile(tx, stored, next)
 	})
 	return out, err
+}
+
+// setIDRefused is the setuid and setgid that a change of was to next by id leaves
+// in effect and id may not set, where the change gives execute: by a class of the
+// mode that gains it, or by relisted, an access list set whose entries for execute
+// are not the ones before. That makes a program of the file for more callers, as
+// setting the bit does (RFC 7 §2.4). Setuid is in effect once anybody may execute
+// the file, setgid once its group may: it marks mandatory locking until then. A
+// directory runs nothing. A change of the owner or group leaves no setgid in
+// effect, whoever makes it, by the mode the whole change leaves (RFC 7 §9.6).
+func setIDRefused(id entity.Identity, was, next entity.File, relisted bool) uint32 {
+	const execute, groupExecute = 0o111, 0o010
+	given := next.Owner != was.Owner || next.Group != was.Group
+	if next.IsDir() || !given && (id.Privileged || !relisted && next.Mode&^was.Mode&execute == 0) {
+		return 0
+	}
+	var refused uint32
+	if id.Principal != was.Owner && next.Mode&execute != 0 {
+		refused |= entity.ModeSetuid
+	}
+	if (given || id.Principal != was.Owner || !id.InGroup(next.Group)) && next.Mode&groupExecute != 0 {
+		refused |= entity.ModeSetgid
+	}
+	return refused
+}
+
+// sameRunners reports that a and b have the same effective entries for execute in
+// the same order, so whoever may execute a file under one may under the other. The
+// mode does not tell: its group bits show that some named principal has execute, and
+// not which.
+//
+// decision: entries that only take execute away count as giving it. Whether they do
+// depends on the groups of each caller, and the owner can set the bit again. Compare
+// what each list grants if a tool is found that narrows such a program's list and
+// needs its bit kept.
+func sameRunners(a, b entity.ACL) bool {
+	runners := func(l entity.ACL) (out []entity.ACE) {
+		for _, e := range l.Entries {
+			if e.Effective() && e.Mask&entity.Execute != 0 {
+				out = append(out, entity.ACE{Type: e.Type, Who: e.Who})
+			}
+		}
+		return out
+	}
+	return slices.Equal(runners(a), runners(b))
 }
 
 // OverwriteMarkers sets the markers of the file h names that mask names to what
@@ -689,8 +738,9 @@ func aclOf(r kv.Reader, f entity.File) (entity.ACL, error) {
 
 // SetACL stores an ACL whole, both lists and their flags, and the mode it
 // implies, in one transaction, so the two always agree. Setuid, setgid and
-// sticky are kept from the file. It is refused as a set naming every part
-// would be (entity.ACLSet.Check), and asks write the ACL alone, not the
+// sticky are kept from the file, but for the ones a set through SetAttrs
+// clears. It is refused as a set naming every part would be
+// (entity.ACLSet.Check), and asks write the ACL alone, not the
 // system-security right the audit list asks of a client: a client's set
 // goes through SetAttrs, which asks each part's own.
 func (f Files) SetACL(ctx context.Context, id entity.Identity, h entity.Handle, acl entity.ACL) (entity.File, error) {
@@ -711,14 +761,19 @@ func (f Files) SetACL(ctx context.Context, id entity.Identity, h entity.Handle, 
 		if err := authorize(tx, id, file, entity.WriteACL); err != nil {
 			return err
 		}
-		was := file.Version
+		before, err := aclOf(tx, file)
+		if err != nil {
+			return err
+		}
+		was := file
 		file.Mode = file.Mode&^entity.ModeRWX | acl.Mode(file.Owner)
+		file.Mode &^= setIDRefused(id, was, file, !sameRunners(before, acl))
 		changed(tx, &file)
 		if err := tx.Set(aclKey(share, file.ID), encodeACL(acl)); err != nil {
 			return err
 		}
 		out = file
-		return putFile(tx, was, file)
+		return putFile(tx, was.Version, file)
 	})
 	return out, err
 }

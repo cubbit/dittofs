@@ -53,6 +53,7 @@ func Run(t *testing.T, open Opener) {
 		{"ACLViewIsOneVersion", testACLViewIsOneVersion},
 		{"ModeWithACL", testModeWithACL},
 		{"ModeMask", testModeMask},
+		{"ExecuteBesideSetID", testExecuteBesideSetID},
 		{"FlagMask", testFlagMask},
 		{"EmptyFlagMask", testEmptyFlagMask},
 		{"FlagMaskJudged", testFlagMaskJudged},
