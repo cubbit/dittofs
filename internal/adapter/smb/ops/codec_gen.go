@@ -2485,7 +2485,7 @@ func (x *logoffResponse) IsZero() bool {
 func (x *setInfoRequest) DecodeWire(b []byte, v uint32) (int, error) {
 	d := wire.Decoder{B: b, Base: wire.HeaderLen}
 	x.decodeSMB2(&d, v)
-	return d.N, d.Err
+	return max(d.N, 33), d.Err
 }
 
 func (x *setInfoRequest) EncodeWire(v uint32, out *resources.Buf) error {
@@ -2502,7 +2502,7 @@ func (x *setInfoRequest) EncodeWire(v uint32, out *resources.Buf) error {
 }
 
 func (x *setInfoRequest) decodeSMB2(d *wire.Decoder, v uint32) {
-	var lBufferLength, lBufferOffset int
+	var lBufferOffset, lBufferLength int
 	d.Size(33, 33)
 	x.InfoType = d.Uint8()
 	x.Class = d.Uint8()
@@ -2516,7 +2516,7 @@ func (x *setInfoRequest) decodeSMB2(d *wire.Decoder, v uint32) {
 }
 
 func (x *setInfoRequest) encodeSMB2(e *wire.Encoder, v uint32) {
-	var pBufferLength, pBufferOffset int
+	var pBufferOffset, pBufferLength int
 	start := e.Pos()
 	e.Uint16(33)
 	e.Uint8(x.InfoType)

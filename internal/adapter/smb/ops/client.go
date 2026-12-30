@@ -205,7 +205,8 @@ func (c *Clients) End(ctx context.Context, s *protocol.Session, logoff bool) {
 }
 
 // send sends e, again at each later Gen it is answered while the node holds no
-// session of the client.
+// session of the client. The Gen it sent names no later listing: a crashed node,
+// whose store keeps no change, is answered it each time.
 func (c *Clients) send(ctx context.Context, e *ending) error {
 	for {
 		gen, err := c.VFS.Disconnect(ctx, vfs.Call{Caps: vfs.SMBCaps, Client: e.client, Session: e.session}, e.client, e.session, e.how)
@@ -218,7 +219,7 @@ func (c *Clients) send(ctx context.Context, e *ending) error {
 		// A later listing is a session's this node holds, whose own end unlists the
 		// node, or, once the adapter has stopped, may be one of the adapter's after it,
 		// which this one can't see.
-		if gen == 0 || c.Stopped() || c.holds(e, gen) {
+		if gen <= e.how.Gen || c.Stopped() || c.holds(e, gen) {
 			return nil
 		}
 		e.how.Gen = gen

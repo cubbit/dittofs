@@ -24,7 +24,7 @@ func TestACreateSentAgainOverTheWire(t *testing.T) {
 	d.Metrics = metrics.New("v", "c")
 	file(t, svc)
 	_, at := serve(t, d)
-	c := signedIn(t, at)
+	c := adminOn(t, at)
 	tree := c.connects(t, svc.Store.Share.Name)
 	durable := append(make([]byte, 16), bytes.Repeat([]byte{7}, 16)...) // for the server's time, under a CreateGuid
 	create := func(flags uint32) reply {
@@ -74,7 +74,7 @@ func TestAnOpenOutlivesItsConnection(t *testing.T) {
 	file(t, svc)
 	_, at := serve(t, d)
 	guid := bytes.Repeat([]byte{7}, 16)
-	old := signedIn(t, at)
+	old := adminOn(t, at)
 	first := old.asks(t, cmdCreate, old.connects(t, svc.Store.Share.Name), createsAt("f", readData, oplockBatch, "DH2Q", append(make([]byte, 16), guid...)))
 	if first.Status != 0 || !bytes.Contains(first.Body, []byte("DH2Q")) {
 		t.Fatalf("the CREATE was answered %+v, want a durable open", first)

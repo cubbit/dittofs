@@ -39,6 +39,7 @@ const (
 	smbPending               = 0x00000103
 	smbInvalidParameter      = 0xC000000D
 	smbAccessDenied          = 0xC0000022
+	smbNameNotFound          = 0xC0000034
 	smbSharingViolation      = 0xC0000043
 	smbFileLockConflict      = 0xC0000054
 	smbLockNotGranted        = 0xC0000055
@@ -59,6 +60,8 @@ func smbStatus(st uint32) string {
 		return "STATUS_INVALID_PARAMETER"
 	case smbAccessDenied:
 		return "STATUS_ACCESS_DENIED"
+	case smbNameNotFound:
+		return "STATUS_OBJECT_NAME_NOT_FOUND"
 	case smbSharingViolation:
 		return "STATUS_SHARING_VIOLATION"
 	case smbLockNotGranted:
@@ -165,8 +168,8 @@ func (n *smbNode) machine(t *testing.T, id byte, credits uint16) *smbConn {
 		t.Fatalf("connect to SMB: %v", err)
 	}
 	t.Cleanup(func() { _ = c.Close() })
-	const largeMTU = 0x4
-	offer := smbclient.Offer{GUID: [16]byte{id}, Dialects: []uint16{0x0311}, Capabilities: largeMTU, Signing: []protocol.SigningAlg{protocol.SigningAESGMAC}}
+	const largeMTU, persistentHandles = 0x4, 0x10
+	offer := smbclient.Offer{GUID: [16]byte{id}, Dialects: []uint16{0x0311}, Capabilities: largeMTU | persistentHandles, Signing: []protocol.SigningAlg{protocol.SigningAESGMAC}}
 	m, err := c.Negotiate(durWithin(t), smbclient.Encode(offer.Request(credits)))
 	if err != nil || m.Status != smbOK || m.Credits != credits {
 		t.Fatalf("NEGOTIATE: %s and %d credits, %v; want STATUS_SUCCESS and %d", smbStatus(m.Status), m.Credits, err, credits)
@@ -179,15 +182,29 @@ func (n *smbNode) machine(t *testing.T, id byte, credits uint16) *smbConn {
 // as many after as before.
 func (c *smbConn) open(t *testing.T, sh entity.Share, path string) *smbOpen {
 	t.Helper()
-	o := c.signedIn(t)
-	o.tree = o.does(t, smbTreeConnect, smbTreeBody(`\\nas\`+sh.Name)).Tree
-	return o.also(t, smbOpenBody(path))
+	return c.signedIn(t).on(t, sh).also(t, smbOpenBody(path))
+}
+
+// on is o's session with a tree of its own on sh, and no open.
+func (o *smbOpen) on(t *testing.T, sh entity.Share) *smbOpen {
+	t.Helper()
+	other := *o
+	other.tree, other.id = o.does(t, smbTreeConnect, smbTreeBody(`\\nas\`+sh.Name)).Tree, nil
+	return &other
 }
 
 // signedIn is a new session on c, signed in, with no tree and no open.
 func (c *smbConn) signedIn(t *testing.T) *smbOpen {
 	t.Helper()
+	return c.after(t, 0)
+}
+
+// after is signedIn in the place of the client's session previous, which the node ends if it
+// still has it (MS-SMB2 3.3.5.5.3).
+func (c *smbConn) after(t *testing.T, previous uint64) *smbOpen {
+	t.Helper()
 	o := &smbOpen{Session: c.NewSession(), conn: c}
+	o.Previous = previous
 	ntlm := gsstest.Offer{OID: gsstest.OIDNTLM, Mechanism: gsstest.NTLM(smbUser, smbPassword, "")}
 	if m, err := o.SignIn(durWithin(t), gsstest.SPNEGO(ntlm)); err != nil || m.Status != smbOK {
 		t.Fatalf("%s's SESSION_SETUP: %s, %v; want STATUS_SUCCESS", smbUser, smbStatus(m.Status), err)
@@ -273,35 +290,87 @@ func smbOpenBody(path string) []byte {
 // smbReadWriteHandle is a lease's three states (MS-SMB2 2.2.13.2.8).
 const smbReadWriteHandle = 0x7
 
+// smbLeaseLevel is the oplock level of a CREATE that asks a lease, and of its reply (MS-SMB2
+// 2.2.13).
+const smbLeaseLevel = 0xFF
+
+// smbContext is a create context: its name and its data (MS-SMB2 2.2.13.2).
+type smbContext struct {
+	name string // of four letters
+	data []byte
+}
+
+// smbAsking is body, an smbOpenBody, that asks for the oplock level and names contexts.
+func smbAsking(body []byte, level byte, contexts ...smbContext) []byte {
+	const header, head = 64, 24 // the message's, and a context's up to its data
+	le := binary.LittleEndian
+	b := append(bytes.Clone(body), make([]byte, -len(body)&7)...)
+	at := len(b)
+	for i, c := range contexts {
+		size := head + len(c.data)
+		pad, next := 0, 0
+		if i < len(contexts)-1 {
+			pad = -size & 7
+			next = size + pad
+		}
+		b = le.AppendUint32(b, uint32(next))
+		b = append(b, 16, 0, 4, 0, 0, 0, head, 0) // where its name is, and its data
+		b = le.AppendUint32(b, uint32(len(c.data)))
+		b = append(append(append(b, c.name...), 0, 0, 0, 0), c.data...)
+		b = append(b, make([]byte, pad)...)
+	}
+	b[3] = level
+	le.PutUint32(b[48:], uint32(header+at))
+	le.PutUint32(b[52:], uint32(len(b)-at))
+	return b
+}
+
+// smbAnswered is the data of the context name in created, the body of a CREATE's reply; nil
+// if it has none (MS-SMB2 2.2.14).
+func smbAnswered(created []byte, name string) []byte {
+	const header, contextsAt = 64, 80
+	le := binary.LittleEndian
+	at, n := le.Uint32(created[contextsAt:]), le.Uint32(created[contextsAt+4:])
+	if n == 0 {
+		return nil
+	}
+	for b := created[at-header:][:n]; ; b = b[le.Uint32(b):] {
+		if string(b[le.Uint16(b[4:]):][:le.Uint16(b[6:])]) == name {
+			return b[le.Uint16(b[10:]):][:le.Uint32(b[12:])]
+		}
+		if le.Uint32(b) == 0 {
+			return nil
+		}
+	}
+}
+
+// smbLease asks all three states of a lease whose key is path.
+func smbLease(path string) smbContext {
+	key := smbLeaseKey(path)
+	b := binary.LittleEndian.AppendUint32(key[:], smbReadWriteHandle)
+	return smbContext{"RqLs", append(b, make([]byte, 12)...)} // its flags and a duration
+}
+
 // leases opens the file at path as body, an smbOpenBody of it, does, asking all three
 // states of a lease whose key is path, and returns the open and the states granted.
 func (o *smbOpen) leases(t *testing.T, path string, body []byte) (*smbOpen, uint32) {
 	t.Helper()
-	const (
-		header, contextHead = 64, 24 // the message's, and a context's up to its data
-		data                = 32     // of the first version: the key, the states, the flags and a duration
-		leaseLevel          = 0xFF
-		contextsAt          = 80 // CreateContextsOffset in the reply's body (MS-SMB2 2.2.14)
-	)
-	key := smbLeaseKey(path)
-	le := binary.LittleEndian
-	b := append(bytes.Clone(body), make([]byte, -len(body)&7)...)
-	b[3] = leaseLevel
-	le.PutUint32(b[48:], uint32(header+len(b)))
-	le.PutUint32(b[52:], contextHead+data)
-	b = append(b, 0, 0, 0, 0, 16, 0, 4, 0, 0, 0, contextHead, 0, data, 0, 0, 0) // MS-SMB2 2.2.13.2
-	b = append(append(b, "RqLs\x00\x00\x00\x00"...), key[:]...)
-	b = append(le.AppendUint32(b, smbReadWriteHandle), make([]byte, 12)...)
+	r := o.does(t, smbCreate, smbAsking(body, smbLeaseLevel, smbLease(path))).Body
+	return o.named(r), smbLeased(t, path, r)
+}
 
-	r := o.does(t, smbCreate, b).Body
-	if r[2] != leaseLevel {
-		t.Fatalf("a CREATE that asks a lease on %s was answered the oplock level %#x, want a lease", path, r[2])
+// smbLeased is the states of the lease whose key is path that created, the body of a CREATE's
+// reply, says its open holds.
+func smbLeased(t *testing.T, path string, created []byte) uint32 {
+	t.Helper()
+	if created[2] != smbLeaseLevel {
+		t.Fatalf("a CREATE under a lease on %s was answered the oplock level %#x, want a lease", path, created[2])
 	}
-	lease := r[le.Uint32(r[contextsAt:])-header+contextHead:]
-	if [16]byte(lease) != key {
-		t.Fatalf("a CREATE that asks a lease on %s was answered the lease % x, want % x", path, lease[:16], key)
+	lease := smbAnswered(created, "RqLs")
+	if key := smbLeaseKey(path); !bytes.HasPrefix(lease, key[:]) {
+		t.Fatalf("a CREATE under a lease on %s was answered the lease % x, want the key % x", path, lease, key)
 	}
-	return o.named(r), le.Uint32(lease[16:])
+	return binary.LittleEndian.Uint32(lease[16:])
 }
 
 // smbLeaseKey is path as the key of a lease.
@@ -359,12 +428,17 @@ type smbSent struct {
 	f       smbFinal      // the reading goroutine's
 }
 
+// smbSlow is how long a request runs before the server says it still does (RFC 20 §4.6). One
+// that is held is told so at once.
+const smbSlow = time.Second
+
 // smbFinal is how a request ended.
 type smbFinal struct {
 	status   uint32
 	credits  uint16 // what its final reply grants
 	body     []byte // the reply's
 	interims int    // the interim replies before it
+	slow     bool   // the first of those is the one a request gets that takes long, and no hold's
 	err      error
 }
 
@@ -456,6 +530,7 @@ func (c *smbConn) takesLocked(m smbclient.Message) error {
 	c.credits += int(m.Credits)
 	if m.Status == smbPending {
 		if s.f.interims++; s.f.interims == 1 {
+			s.f.slow = time.Since(s.at) >= smbSlow
 			s.granted = m.Credits
 			close(s.pending)
 		}

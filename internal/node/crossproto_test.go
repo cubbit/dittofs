@@ -136,11 +136,17 @@ func (o *smbOpen) closes(t *testing.T) {
 // (MS-SMB2 2.2.26).
 func (o *smbOpen) locks(t *testing.T, flags byte) *smbSent {
 	t.Helper()
+	return o.sends(t, smbLock, 1, smbLockBody(o.id, 0, 0, flags))
+}
+
+// smbLockBody is the body of a LOCK of one element, nlmRangeLen bytes at off, of flags.
+// sequence is its place in the open's lock replay, 0 for none.
+func smbLockBody(id []byte, sequence uint32, off uint64, flags byte) []byte {
 	const size = 48
-	b := append([]byte{size, 0, 1, 0, 0, 0, 0, 0}, o.id...)
-	b = append(b, make([]byte, 8)...) // Offset
-	b = append(b, nlmRangeLen, 0, 0, 0, 0, 0, 0, 0)
-	return o.sends(t, smbLock, 1, append(b, flags, 0, 0, 0, 0, 0, 0, 0))
+	le := binary.LittleEndian
+	b := append(le.AppendUint32([]byte{size, 0, 1, 0}, sequence), id...)
+	b = le.AppendUint64(le.AppendUint64(b, off), nlmRangeLen)
+	return append(b, flags, 0, 0, 0, 0, 0, 0, 0)
 }
 
 // keeps acknowledges the break of the lease whose key is path, leaving it states (MS-SMB2

@@ -1,0 +1,15 @@
+internal/adapter/smb/channel_test.go
+internal/adapter/smb/durable_test.go
+internal/adapter/smb/lock_contest_test.go
+internal/adapter/smb/notify_watched_test.go
+internal/adapter/smb/ops/client.go
+internal/adapter/smb/ops/codec_gen.go
+internal/adapter/smb/ops/setinfo_test.go
+internal/node/crossproto_test.go
+internal/node/nodetest/harness.go
+internal/node/smb_container_test.go
+internal/node/smb_copies_test.go
+internal/node/smb_durability_test.go
+internal/node/smb_holds_test.go
+internal/node/smb_node_test.go
+internal/node/smb_restart_test.go

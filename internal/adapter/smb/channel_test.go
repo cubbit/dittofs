@@ -110,7 +110,7 @@ func TestAWriteUnderAnOlderSequenceIsRefused(t *testing.T) {
 			d, svc := withPassword(t)
 			_, at := serve(t, d)
 			f, other := file(t, svc), elsewhere(t, svc)
-			m := moves(t, signedIn(t, at), svc)
+			m := moves(t, adminOn(t, at), svc)
 			if s := m.writesUnder(t, 0, 0, "first"); s != 0 {
 				t.Fatalf("the first WRITE was answered %#x, want a success", s)
 			}
@@ -137,7 +137,7 @@ func TestAWriteOvertakenByItsReplayIsRefused(t *testing.T) {
 	d.VFS = faults
 	_, at := serve(t, d)
 	file(t, svc)
-	m := moves(t, signedIn(t, at), svc)
+	m := moves(t, adminOn(t, at), svc)
 
 	held := faults.Hold(vfs.OpWrite)
 	t.Cleanup(held.Release)

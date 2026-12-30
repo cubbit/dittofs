@@ -79,6 +79,21 @@ func (s *smbSent) unanswered(t *testing.T, when string) {
 	}
 }
 
+// retried is s's final reply, with the node's clock going on until it comes: a commit the
+// store held for longer than the engine gives one is tried again at the engine's backoff.
+func (n *smbNode) retried(t *testing.T, s *smbSent) smbFinal {
+	t.Helper()
+	for end := time.Now().Add(durBackstop); time.Now().Before(end); n.h.Clock().Advance(time.Second) {
+		select {
+		case f := <-s.final:
+			return f
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	t.Fatalf("a %s got no final reply in %v", s.name, durBackstop)
+	return smbFinal{}
+}
+
 // follows clones a file of size bytes over SMB, stops the clone at its commit and writes
 // into the source meanwhile, once while it copies and once while it commits.
 func (n *smbNode) follows(t *testing.T, size int64) {
@@ -117,7 +132,7 @@ func (n *smbNode) follows(t *testing.T, size int64) {
 	clone.unanswered(t, "with the store committing nothing")
 	store.release()
 
-	if f := clone.answered(t); f.err != nil || f.status != smbOK {
+	if f := n.retried(t, clone); f.err != nil || f.status != smbOK {
 		t.Fatalf("the clone of %d bytes was answered %v, want STATUS_SUCCESS", size, f)
 	}
 	write.ends(t, what+", now done", smbOK, 0)

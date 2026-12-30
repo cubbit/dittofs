@@ -410,6 +410,7 @@ func (h *Harness) Restart(t testing.TB) {
 	h.openKV(t, h.kv != nil)
 	h.openStore(t)
 	h.build(t)
+	h.stopsBeforeItsStore(t)
 }
 
 // crashFence is the node's KV under Faults: the FaultKV over Badger, until
@@ -502,6 +503,7 @@ func (h *Harness) Crash(t testing.TB, opts ...kit.CrashOption) {
 	h.openKV(t, true)
 	h.openStore(t)
 	h.build(t)
+	h.stopsBeforeItsStore(t)
 }
 
 // Updates is the write transactions the node built last has run in its
@@ -631,6 +633,14 @@ func (h *Harness) openStore(t testing.TB) {
 		t.Fatalf("nodetest: open the store: %v", err)
 	}
 	h.store = st
+}
+
+// stopsBeforeItsStore has the test's end stop the node before the KV openKV opened for it
+// closes. The stop a test registers with New's node runs after that close, and a client's
+// session, whose end the node writes to the store, would then never end.
+func (h *Harness) stopsBeforeItsStore(t testing.TB) {
+	t.Helper()
+	t.Cleanup(func() { h.Stop(t) })
 }
 
 // build builds a node over the harness's KV, which the node then owns.

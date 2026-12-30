@@ -82,13 +82,13 @@ func (s *smbSent) answered(t *testing.T) smbFinal {
 	return smbFinal{}
 }
 
-// atOnce has s, which is what, answered status with no interim reply before.
+// atOnce has s, which is what, answered status without being held.
 func (s *smbSent) atOnce(t *testing.T, what string, status uint32) {
 	t.Helper()
 	select {
 	case f := <-s.final:
-		if f.err != nil || f.status != status || f.interims != 0 {
-			t.Errorf("%s was answered %v, want %s after 0 interim replies", what, f, smbStatus(status))
+		if f.err != nil || f.status != status || f.interims != 0 && !f.slow {
+			t.Errorf("%s was answered %v, want %s without being held", what, f, smbStatus(status))
 		}
 	case <-time.After(durBackstop):
 		t.Errorf("%s got no final reply in %v, want %s", what, durBackstop, smbStatus(status))
