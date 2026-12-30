@@ -1249,6 +1249,24 @@ bound the answer is `STATUS_INSUFFICIENT_RESOURCES`, except that
 > pipes could fill it, and at 128 KiB they take a quarter of it. A signed-in
 > client's stop at its address's quarter too. Raise a figure when a supported client is refused by it.
 
+**What one session's lookups ask is bounded.** A lookup of a SID or a name that
+finds no principal counts against its session, whether `lsarpc` or a security
+descriptor (§11) asks it: 1,024 at once, and a hundred a minute after. One that
+finds a principal counts only while it runs. A lookup past that is refused,
+never answered as one no principal is behind, which a client would keep: an
+`lsarpc` call answers `STATUS_INTERNAL_ERROR` for the whole call, as it does
+when the store or the directory cannot answer, and a request that carries a
+descriptor `STATUS_INSUFFICIENT_RESOURCES`. Other sessions, and signing in, are not affected.
+
+> decision: a lookup that finds nobody may be a question to the installation's
+> directory each time. 1,024 hold the most names one call takes, 1,000, and eight
+> of the longest access lists. A hundred a minute is what
+> [RFC 18 §7.3](rfc-18-identity.md#7.3%20Bounds) gives one client address's claims.
+> The adapter is not told which lookups asked the directory, so all that find
+> nobody count, one that failed among them. Raise it when a supported client is
+> refused in ordinary use, and count only those the directory was asked once the
+> service says which they are.
+
 > ponytail: three services, the subset Explorer, `net view` and the security tab
 > call. Any other management tool that needs a fourth fails. Add a service when
 > a supported client workflow fails without it, never for completeness.
@@ -4577,4 +4595,4 @@ request that names an open and whose row makes no service call makes one
 | srvsvc `NetShareEnumAll` | `ListShares` | |
 | srvsvc `NetShareGetInfo` | `ListShares`, filtered by name | |
 | srvsvc `NetSrvGetInfo`, wkssvc `NetWkstaGetInfo` | none: `vfs.Service`'s `ServerNames` | |
-| lsarpc `LookupSids`, `LookupSids2`, `LookupNames3` | none: `vfs.Service`'s `Spell`, `Find` ([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations)) | |
+| lsarpc `LookupSids`, `LookupSids2`, `LookupNames3` | none: `vfs.Service`'s `Spell`, `Find`, and `ServerNames` for a name with no domain ([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations)) | |

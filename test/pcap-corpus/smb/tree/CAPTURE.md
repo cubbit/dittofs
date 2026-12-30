@@ -52,7 +52,11 @@ test/pcap-corpus/cut-golden.sh test/pcap-corpus/smb/tree/reference.pcap <frame> 
 | `samba-tree-shareinfo1005-{request,reply}.hex` | 89 | 90 |
 | `samba-tree-wkstainfo100-{request,reply}.hex` | 111 | 112 |
 | `samba-tree-wkstainfo101-{request,reply}.hex` | 113 | 114 |
+| `samba-tree-openpolicy-{request,reply}.hex` | 153 | 154 |
+| `samba-tree-lookupsids-{request,reply}.hex` | 155 | 156 |
+| `samba-tree-closepolicy-{request,reply}.hex` | 157 | 158 |
 
 `enumshares` is `smbclient -L`'s, at level 1, and `enumshares-rpc` `rpcclient`'s, at level 2. Not
 recorded: `NetShareEnumAll` at levels 0 and 501, `NetShareGetInfo` at 0 and `NetSrvGetInfo` at 100,
-which neither client asked.
+which neither client asked. Of `lsarpc`'s calls, `OpenPolicy2`, `OpenPolicy3`, `LookupSids2` and
+`LookupNames3` were not asked either.
