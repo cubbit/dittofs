@@ -21,13 +21,9 @@ const (
 	flagIsNull  = 0x0002
 )
 
-// maxServerToken is the most a server's token takes: an NTLM CHALLENGE of the
-// longest names a host has, some 1300 bytes, or a Kerberos AP-REP.
-const maxServerToken = 4 << 10
-
 // sessionSetupBound is the most a SESSION_SETUP's reply takes.
 func sessionSetupBound(*core.Request, *sessionSetupRequest, int) (int, bool) {
-	return sessionSetupLen + maxServerToken, true
+	return sessionSetupLen + gss.MaxReply, true
 }
 
 // sessionSetupLen is the length of a sessionSetupResponse before its token.

@@ -52,7 +52,7 @@ one under a minute, and `4?-*-xs.sh` the xs ones of group 4.
 
 A new scenario takes the next free number in its group, and the size its first runs show.
 
-Until RFC 22 serves SMB, every SMB scenario stops at its first SMB call (`known.yaml`), so what
+Until RFC 22 serves SMB's file operations, every SMB scenario fails (`known.yaml`), so what
 NFS can run of each is a scenario of its own, named `-nfs-` and numbered in the same group, which
 the merge tier runs (`[0-8][0-9]-nfs-*.sh`):
 

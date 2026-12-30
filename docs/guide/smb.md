@@ -8,10 +8,9 @@ when you set up an SMB client, or when a mount or a sign-in fails.
 > [SMB protocol internals](../internals/smb-protocol.md).
 
 > **Not ready for use yet on this version.** `dfsctl adapter set smb --enabled`
-> turns the SMB adapter on, and a client can sign in and open, read and write
-> files. It can't list a directory, rename a file or change its attributes until
-> the remaining commands are built, so a share isn't usable from Windows or
-> `mount.cifs` yet.
+> turns the SMB adapter on, and a client can sign in and connect to a share, but
+> can't open a file yet. A share isn't usable over SMB until the remaining
+> commands are built.
 >
 > What does work today is the identity side: users, groups, the directory and
 > the domain join are set through `dfsctl` and kept for when SMB is ready.
@@ -43,11 +42,11 @@ when you set up an SMB client, or when a mount or a sign-in fails.
 
 | Feature | Released server | This version |
 |---------|-----------------|--------------|
-| Serving SMB at all | Yes | **Not for use yet**: a client can sign in and open, read and write files, but not list a directory, rename a file or change its attributes |
+| Serving SMB at all | Yes | **Not for use yet**: a client can sign in and connect to a share, but can't open a file |
 | Default port | 12445 | 12445 (`adapters.smb.port`) |
 | Dialects | SMB 2.0.2 to 3.1.1 | `2.1` to `3.1.1` (the `adapters.smb.dialects` setting); SMB 2.0.2 is not offered |
 | Encryption, signing, leases, durable handles config blocks | In the config file | **Not read**: the config file refuses them as unknown keys |
-| Per-share encryption | `--smb-encrypt` | `--smb-encrypt` on the export policy (kept for when SMB is ready) |
+| Per-share encryption | `--smb-encrypt` | `--smb-encrypt` on the export policy |
 | Users, groups, directory, domain join | Yes | Yes, through `dfsctl` |
 | Grants | Yes | Yes, once a share exists |
 
@@ -253,7 +252,7 @@ checked against it, whichever protocol carried it. Change it with
 | `--client` | `CIDR=access` or `@netgroup=access` | Which client addresses may connect. The first rule that matches decides; no match refuses. |
 | `--smb-encrypt` | (flag) | Encrypt every message on this share. |
 | `--smb-hidden` | (flag) | Leave the share out of the share list clients browse. |
-| `--smb-guest` | (flag) | Let guest sessions connect. Off by default, and of no effect on a share that encrypts. Stored, not applied yet. |
+| `--smb-guest` | (flag) | Let guest sessions connect. Off by default, and of no effect on a share that encrypts. |
 | `--smb-access-based-enumeration` | (flag) | Leave files and folders the caller cannot read out of directory listings. Off by default. Stored, not applied yet: do not rely on it to hide a name. |
 
 ```bash
@@ -300,7 +299,7 @@ groups' grants decide. A new share admits nobody until a grant names them.
 > **On this version:** the `adapters.smb.encryption` block shown below is a
 > released-server config key. This version's config file refuses it as an
 > unknown key, and there is no setting for it yet. Per-share encryption,
-> `--smb-encrypt`, is set and kept.
+> `--smb-encrypt`, works: a client that can't encrypt is refused the share.
 
 SMB 3 clients encrypt with AES-GCM or AES-CCM. When encryption is on, a packet
 capture shows only ciphertext. SMB encrypts inside the protocol; it does not use
