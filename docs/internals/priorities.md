@@ -124,10 +124,12 @@ Any one of these:
    background process (sync, GC, eviction, compaction, restart, recovery) in a supported
    configuration. What a client does includes unusual but legitimate patterns, such as a program
    that keeps writing to a file after making it read-only, or names that differ only by case across
-   SMB and NFS. Corruption includes a deleted file coming back and a read that returns wrong bytes
-   or zeros. Unreadable data is still stored but can no longer be read back, for example after a
-   restart or an upgrade. The trigger has to be the operation, not the bytes: when the loss needs
-   file content chosen to collide with an internal format, it is Bugs P1.2.
+   SMB and NFS. Corruption includes a read that returns wrong bytes or zeros, and **content that
+   comes back**: a deleted file, or bytes that were overwritten, truncated or dropped and are held
+   or readable again, for example after a restart. Content that comes back is corruption even when
+   nothing has been lost. Unreadable data is still stored but can no longer be read back, for
+   example after a restart or an upgrade. The trigger has to be the operation, not the bytes: when
+   the loss needs file content chosen to collide with an internal format, it is Bugs P1.2.
 2. **Stability:** a crash, panic, deadlock or hang, an operation that fails permanently from then on,
    or resource growth that exhausts disk or memory within days of normal use.
    **Loss of availability that needs manual intervention** belongs here too: the server or a share
@@ -208,6 +210,7 @@ Any one of these:
 | #2910: sync stops short on a 160 GB file, client saw the write complete | P0 | Bugs P0.1, data loss through normal I/O |
 | #3097: NFSv3 WRITE refuses the owner after `chmod 0`, the data is lost at close | P0 | Bugs P0.1, an unusual but legitimate client pattern |
 | #2895: GC deletes the object before its metadata, dedup adopts missing bytes | P0 | Bugs P0.1, a background process loses data |
+| #8839: a refused loss record is dropped, and content the journal had dropped can be held again after a restart | P0 | Bugs P0.1, content that comes back |
 | #3056: editing a store that is in use makes the share unreadable after restart | P1 | Bugs P1.2, an admin action that should be refused |
 | #2897: crafted content colliding with the compression magic is unreadable | P1 | Bugs P1.2, content built to collide with an internal format |
 | #3099: a directory's nlink reads one short right after an NFSv3 MKDIR | P1 | Bugs P1.9, POSIX, found through NFS |
