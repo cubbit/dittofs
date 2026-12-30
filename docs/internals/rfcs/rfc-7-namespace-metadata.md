@@ -831,6 +831,15 @@ name counting each time. `SetXattr`, `RemoveXattr`
 and `Xattrs` compare bytes, so a protocol whose names are exact sees every
 spelling.
 
+**A list without the values.** `Xattrs` reads every value a file holds. A
+protocol that answers sizes, or as many attributes as a buffer takes, may list
+with `XattrSizes` instead: the names that sort after one, each with its value's
+length, until the names and values listed pass the room it is given. It then
+reads the values it answers with `XattrValues`, which leaves out a name the file
+no longer holds and one whose value has outgrown the length listed, so it never
+answers more bytes than its caller counted. A caller answered fewer than it asked
+for lists again.
+
 ### 2.8 A share is one filesystem
 
 **Its root is a File.** A share's root is a `File` of type `Directory` with no
@@ -2753,6 +2762,8 @@ type Files interface {
 	ACL(ctx context.Context, id Identity, h Handle, parts ACLParts, open *OpenGrant) (ACLView, error) // the parts named (§2.6), synthesised from Mode if none stored
 	SetACL(ctx context.Context, id Identity, v JournalVersion, h Handle, acl ACL, open *OpenGrant) (File, error) // ErrInvalid for an entry naming a well-known principal with no row in RFC 18 §2.1's table (RFC 19 §2.8)
 	Xattrs(ctx context.Context, id Identity, h Handle) iter.Seq2[Xattr, error]
+	XattrSizes(ctx context.Context, id Identity, h Handle, after []byte, room int) (xs []XattrSize, more bool, err error) // §2.7
+	XattrValues(ctx context.Context, id Identity, h Handle, want []XattrSize) ([]Xattr, error)                          // §2.7
 	SetXattr(ctx context.Context, id Identity, v JournalVersion, h Handle, x Xattr, open *OpenGrant) error
 	RemoveXattr(ctx context.Context, id Identity, v JournalVersion, h Handle, name []byte, open *OpenGrant) error
 	ChangeXattrs(ctx context.Context, id Identity, v JournalVersion, h Handle, xs []Xattr, open *OpenGrant) error // names matched without case (§2.7)

@@ -9,6 +9,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/engine/offload"
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/workqueue"
 )
 
 // Deps is what the composition root hands New. Each interface holds exactly
@@ -56,8 +57,11 @@ type Deps struct {
 	Lifecycle Lifecycle
 	Holds     CloneHold // a clone's hold on its source; the root adapts open state to it
 	Clock     Clock
-	Logger    *slog.Logger
-	Tracer    Tracer
+	// Watch is the node's watchdog: it returns the watched loop named loop,
+	// which each journal's work scheduler reports to (RFC 25 §3.5).
+	Watch  func(loop string) Loop
+	Logger *slog.Logger
+	Tracer Tracer
 
 	// VersionBlock is the versions one raise of a share's version limit
 	// covers, and how far above the journal's next version start writes it;
@@ -71,6 +75,14 @@ type Deps struct {
 	// reads (RFC 8 §11.1). Nil asks the filesystem; only a check sets it, to
 	// give a device it filled room again.
 	FreeSpace func(dir string) (int64, error)
+}
+
+// Loop is one loop the node's watchdog watches: what a work scheduler
+// reports to, and Close, which says the loop is gone, so liveness no longer
+// counts it.
+type Loop interface {
+	workqueue.Loop
+	Close()
 }
 
 // Journal is one device's journal, as the engine calls it.
@@ -143,6 +155,11 @@ type Handle interface {
 	Since(ctx context.Context, id journal.FileID, from journal.Version) iter.Seq2[journal.Change, error]
 	Settle(id journal.FileID, v journal.Version)
 	Files() iter.Seq[journal.FileID]
+	// DirtyFiles yields each of the share's files with a byte whose offloaded
+	// bit is unset, and when its oldest one was written, up to a second early,
+	// or the zero time when that is not known, as after a rebuild. It reads a
+	// list in memory, copied at the call.
+	DirtyFiles() iter.Seq2[journal.FileID, time.Time]
 	// Extents returns the extents of file id the journal holds, in offset
 	// order.
 	Extents(id journal.FileID) ([]journal.Extent, error)

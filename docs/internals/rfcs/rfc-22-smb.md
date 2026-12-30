@@ -2405,7 +2405,7 @@ nothing, in a `SET_INFO` as in a `CREATE`. A `CREATE`'s `ExtA` list matches name
 same way: it is set on a file the `CREATE` makes, applied over the attributes of
 one it overwrites or supersedes, which needs `FILE_WRITE_EA`, and ignored when
 the file is only opened
-([RFC 17 §5.3](rfc-17-vfs.md#5.3%20Open%20and%20close)). A query by name lists with `Xattrs` and, among the names that match,
+([RFC 17 §5.3](rfc-17-vfs.md#5.3%20Open%20and%20close)). A query by name lists with `XattrSizes` and, among the names that match,
 takes the first in byte order; a full query shows every stored name. A name the
 file does not have is answered with an empty value. A query names at most 1,024,
 the count a file may hold and a `CREATE` may list; a longer list is
@@ -2416,7 +2416,11 @@ them (MS-SMB2 3.3.5.20.1): `STATUS_BUFFER_OVERFLOW` where some are left,
 and `STATUS_NO_EAS_ON_FILE` where the file has none. An entry counts at most
 65,535 bytes of value, so a longer one, which NFS may set, is left out of the
 list, and a query that names it is `STATUS_EA_TOO_LARGE`. `EaSize` is the length
-of the full query's answer. Two names
+of the full query's answer, from the lengths alone. A query reads the values it
+answers and no other, with `XattrValues`, once the memory they take is charged
+([RFC 24 §3.3](rfc-24-resources.md#3.3%20Reply%3A%20charged%20before%20the%20call%2C%20and%20the%20call%20waits)).
+The open keeps the last name it was answered, so an attribute set or removed
+between two queries moves no other. Two names
 match when `vfs.FoldUpcase` folds them alike
 ([RFC 17 §3.0](rfc-17-vfs.md#3.0%20Value%20types)). An EA set or removal through a FileId passes the
 open to the service as its `Target`'s `Open`
@@ -4558,7 +4562,7 @@ request that names an open and whose row makes no service call makes one
 | `IOCTL` ODX, integrity, compression, `SVHDX_*`, resiliency | not supported ([Appendix F](#Appendix%20F%20%E2%80%94%20control%20codes)) | |
 | `QUERY_DIRECTORY` | `ReadDir`; `LookupEntry` for a pattern with no wildcard; `GetAttr` for `.` and `Lookup` for `..` | [§12.2](#12.2%20Case) |
 | `CHANGE_NOTIFY` | `Watch` | |
-| `QUERY_INFO` file classes | `GetAttr`; `DeletePending` for `Standard`, `All`; `Streams` for `Stream` once files carry named streams, `GetAttr` alone until then; `Xattrs` for `Ea`, `FullEa`, `All`; none for `Access`, `Position`, `Mode`, `Alignment`, `NormalizedName` | `Access`, alone and in `All`, is the access the open was granted (`OpenResult.Granted`), held with the open (MS-FSA 2.1.5.12.1, MS-FSCC 2.4.1), never what the caller could open now |
+| `QUERY_INFO` file classes | `GetAttr`; `DeletePending` for `Standard`, `All`; `Streams` for `Stream` once files carry named streams, `GetAttr` alone until then; `XattrSizes` for `Ea`, `FullEa`, `All`, and `XattrValues` for `FullEa`; none for `Access`, `Position`, `Mode`, `Alignment`, `NormalizedName` | `Access`, alone and in `All`, is the access the open was granted (`OpenResult.Granted`), held with the open (MS-FSA 2.1.5.12.1, MS-FSCC 2.4.1), never what the caller could open now |
 | `QUERY_INFO` file system classes | `StatFS` and `Quota` for `FsSize`, `FsFullSize`, the latter with a zero principal, the caller's own; none for the others, which the tree holds | the total is the lower of `StatFS`'s and the quota's limit, and the caller's free space the lower of `StatFS`'s and what the quota leaves, each decided on its own; `FsFullSize`'s actual free space is `StatFS`'s |
 | `QUERY_INFO` security | `GetACL` through the open | the owner and group come with it ([§11](#11.%20Security%20descriptors)) |
 | `QUERY_INFO` quota | `Quota` | |

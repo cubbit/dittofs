@@ -64,7 +64,7 @@ func (cl *v4client) session(name string, complete bool) *v4client {
 		return cl
 	}
 
-	r := cl.lone(createSession4(id, seq, fewOps, backOps))
+	r := cl.lone(createSession4(id, seq, fewOps, backOps, 0))
 	r.want(t, "CREATE_SESSION", nfs4OK)
 	cl.sess, cl.seq, cl.next = protocol.SessionID(r.body(0)[:sessionIDLen]), 1, seq+1
 

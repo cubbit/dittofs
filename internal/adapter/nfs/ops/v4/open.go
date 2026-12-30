@@ -298,7 +298,7 @@ func (h *Handlers) open(ctx context.Context, r *core.Request, a openArgs) (openR
 		return openRes{}, err
 	}
 	req.Owner, req.Seqs = owner, seqs
-	if !h.canRecall(r) {
+	if req.Want != vfs.GrantNone && !h.canRecall(r) {
 		req.Want = vfs.GrantNone
 	}
 	res, err := h.VFS.Open(ctx, r.Call, req)

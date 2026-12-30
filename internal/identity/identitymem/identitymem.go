@@ -24,17 +24,17 @@ import (
 // ErrUnavailable.
 func New(t testing.TB, st *metadata.Store) *identity.Server {
 	t.Helper()
-	return With(t, st, nil, nil)
+	return With(t, st, nil, nil, time.Unix(0, 0))
 }
 
 // With is New whose SignIn accepts what it is given the secrets for: with
 // keytab, in MIT's keytab format and the State's only keytab version, the
 // tickets of the realm the keytab is for, issued for the clock's time; with sp,
-// the passwords whose NT hashes sp sealed in st. Either may be nil. Each
-// attempt's logon event is dropped.
-func With(t testing.TB, st *metadata.Store, keytab []byte, sp *secrets.Provider) *identity.Server {
+// the passwords whose NT hashes sp sealed in st. Either may be nil. Its clock
+// reads now. Each attempt's logon event is dropped.
+func With(t testing.TB, st *metadata.Store, keytab []byte, sp *secrets.Provider, now time.Time) *identity.Server {
 	t.Helper()
-	srv, err := identity.New(identity.Deps{Store: st, Clock: sim.NewTestClock(time.Unix(0, 0)), Secrets: sp,
+	srv, err := identity.New(identity.Deps{Store: st, Clock: sim.NewTestClock(now), Secrets: sp,
 		Logons: identity.LogLines(slog.New(slog.DiscardHandler))})
 	if err != nil {
 		t.Fatal(err)

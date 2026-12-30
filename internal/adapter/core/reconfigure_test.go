@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -54,6 +55,25 @@ func servingOn(t *testing.T, b *resources.Budgets, snap testproto.Settings) *cor
 		t.Fatal(err)
 	}
 	return srv
+}
+
+// onFreePort runs try until it adds its addresses, each time on a server of its
+// own at a port of its own. The kernel picks a port free on the address a server
+// starts on, and another process may hold it on one the test adds: try then
+// answers EADDRINUSE, having stopped its server.
+func onFreePort(t *testing.T, try func() error) {
+	t.Helper()
+	const picks = 100
+	var err error
+	for range picks {
+		if err = try(); err == nil {
+			return
+		}
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			t.Fatal(err)
+		}
+	}
+	t.Fatalf("no port of %d a server picked was free on the addresses added: %v", picks, err)
 }
 
 // servingCapturing is servingOn with its connections kept where a test
@@ -208,10 +228,15 @@ func TestAnAddedAddressBindsBeforeReconfigureReturns(t *testing.T) {
 	needIPv6Loopback(t)
 	b := budgets()
 	adaptertest.CheckLeaks(t, b)
-	srv := servingOn(t, b, drainOn("127.0.0.1"))
-	if err := srv.Reconfigure(context.Background(), drainOn("127.0.0.1", "::1")); err != nil {
-		t.Fatalf("Reconfigure adding ::1: %v", err)
-	}
+	var srv *core.Server
+	onFreePort(t, func() error {
+		srv = servingOn(t, b, drainOn("127.0.0.1"))
+		err := srv.Reconfigure(context.Background(), drainOn("127.0.0.1", "::1"))
+		if err != nil {
+			_ = srv.Stop(context.Background())
+		}
+		return err
+	})
 	got := srv.Addrs()[key("test")]
 	if len(got) != 2 || got[0].Addr() != netip.MustParseAddr("127.0.0.1") || got[1].Addr() != netip.IPv6Loopback() || got[0].Port() != got[1].Port() {
 		t.Fatalf("Addrs after adding ::1 = %v, want 127.0.0.1 and ::1 at one port, in the settings' order", got)
@@ -557,25 +582,34 @@ func TestAStopWaitsThenClosesWhatAReconfigureBound(t *testing.T) {
 	b := budgets()
 	adaptertest.CheckLeaks(t, b)
 	snap := drainOn("127.0.0.1")
-	srv := servingOn(t, b, snap)
-	before := srv.Addrs()
 	inBind := make(chan struct{})
 	throughBind := make(chan struct{})
-	core.SetListen(srv, func(ctx context.Context, network, addr string) (net.Listener, error) {
-		ln, err := net.Listen(network, addr)
-		if err != nil {
-			return nil, err
-		}
-		if strings.Contains(addr, "::1") {
-			inBind <- struct{}{}
-			<-throughBind
-		}
-		return ln, nil
-	})
-
 	reconfigured := make(chan error, 1)
-	go func() { reconfigured <- srv.Reconfigure(context.Background(), drainOn("127.0.0.1", "::1")) }()
-	<-inBind // the Reconfigure holds the lock, inside the address it adds
+	var srv *core.Server
+	var before map[adapter.Socket][]netip.AddrPort
+	onFreePort(t, func() error {
+		srv = servingOn(t, b, snap)
+		before = srv.Addrs()
+		core.SetListen(srv, func(ctx context.Context, network, addr string) (net.Listener, error) {
+			ln, err := net.Listen(network, addr)
+			if err != nil {
+				return nil, err
+			}
+			if strings.Contains(addr, "::1") {
+				inBind <- struct{}{}
+				<-throughBind
+			}
+			return ln, nil
+		})
+		go func() { reconfigured <- srv.Reconfigure(context.Background(), drainOn("127.0.0.1", "::1")) }()
+		select {
+		case <-inBind: // the Reconfigure holds the lock, inside the address it adds
+			return nil
+		case err := <-reconfigured:
+			_ = srv.Stop(context.Background())
+			return err
+		}
+	})
 
 	var openBind sync.Once
 	through := func() { openBind.Do(func() { close(throughBind) }) }

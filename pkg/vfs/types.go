@@ -30,6 +30,7 @@ type (
 	ACEType    = entity.ACEType
 	ACEFlags   = entity.ACEFlags
 	Xattr      = entity.Xattr
+	XattrSize  = entity.XattrSize
 	Principal  = entity.Principal
 	Access     = entity.AccessMask // an access mask in the store's terms
 	Usage      = entity.Usage

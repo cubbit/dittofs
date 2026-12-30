@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf16"
 
@@ -83,10 +84,12 @@ func infoBody(info []byte) []byte {
 }
 
 // asked passes each call through to the service, keeping the names of those a
-// QUERY_INFO makes.
+// QUERY_INFO makes, and how much it is answered of the extended attributes.
 type asked struct {
 	vfs.Service
-	calls []string
+	calls         []string
+	listed, value int    // the attributes listed, and the bytes of the values read
+	before        func() // runs before values or an access list are read; nil for nothing
 }
 
 func (s *asked) GetAttr(ctx context.Context, c vfs.Call, h vfs.Handle) (vfs.File, error) {
@@ -99,13 +102,30 @@ func (s *asked) DeletePending(ctx context.Context, c vfs.Call, h vfs.Handle) (bo
 	return s.Service.DeletePending(ctx, c, h)
 }
 
-func (s *asked) Xattrs(ctx context.Context, c vfs.Call, h vfs.Handle) ([]vfs.Xattr, error) {
-	s.calls = append(s.calls, "Xattrs")
-	return s.Service.Xattrs(ctx, c, h)
+func (s *asked) XattrSizes(ctx context.Context, c vfs.Call, h vfs.Handle, after []byte, room int) ([]vfs.XattrSize, bool, error) {
+	s.calls = append(s.calls, "XattrSizes")
+	xs, more, err := s.Service.XattrSizes(ctx, c, h, after, room)
+	s.listed += len(xs)
+	return xs, more, err
+}
+
+func (s *asked) XattrValues(ctx context.Context, c vfs.Call, h vfs.Handle, want []vfs.XattrSize) ([]vfs.Xattr, error) {
+	s.calls = append(s.calls, "XattrValues")
+	if s.before != nil {
+		s.before()
+	}
+	xs, err := s.Service.XattrValues(ctx, c, h, want)
+	for _, x := range xs {
+		s.value += len(x.Value)
+	}
+	return xs, err
 }
 
 func (s *asked) GetACL(ctx context.Context, c vfs.Call, t vfs.Target, parts vfs.ACLParts) (vfs.ACLView, error) {
 	s.calls = append(s.calls, "GetACL")
+	if s.before != nil {
+		s.before()
+	}
 	return s.Service.GetACL(ctx, c, t, parts)
 }
 
@@ -131,7 +151,7 @@ func newDescribed(t *testing.T) *described {
 	t.Helper()
 	f := &described{openFile: newOpenFile(t, pattern(5000))}
 	f.asked = &asked{Service: f.Rec}
-	f.table = Table(&Handlers{VFS: f.asked})
+	f.table = Table(&Handlers{VFS: f.asked, Replies: resources.NewWaitBudget("reply", 1<<20)})
 	at := func(sec int64) time.Time { return time.Unix(sec, 0) }
 	attrs := vfs.Attrs{}.WithBirth(at(1)).WithAccess(at(2)).WithModify(at(3)).WithFlags(vfs.FlagHidden | vfs.FlagArchive)
 	if _, err := f.Mem.SetAttr(t.Context(), f.Mem.Admin(), vfs.Target{H: f.file}, vfs.AttrChange{Attrs: attrs}); err != nil {
@@ -170,7 +190,7 @@ func (f *described) carries(t *testing.T, name, value string) {
 // asks sends a at dialect v and answers its status and what its reply holds.
 func (f *described) asks(t *testing.T, v core.Version, a ask) (core.Status, []byte) {
 	t.Helper()
-	f.asked.calls = nil
+	f.asked.calls, f.asked.listed, f.asked.value = nil, 0, 0
 	rep := smbharness.Row(t, f.Runner, f.table, smbharness.Request{Msg: a.of(f.id), Version: v, Call: f.call, State: f.s, Expect: adaptertest.Expect{}})
 	return rep.Status, rep.Msg[wire.HeaderLen:]
 }
@@ -202,13 +222,13 @@ func (f *described) answers() []answer {
 		{"Basic", ofFile, 4, 40, mayReadAll, "GetAttr", basic},
 		{"Standard", ofFile, 5, 24, 0, "GetAttr DeletePending", standard},
 		{"Internal", ofFile, 6, 8, 0, "GetAttr", le(f.now.Number)},
-		{"Ea", ofFile, 7, 4, 0, "Xattrs", le(uint32(45))},
+		{"Ea", ofFile, 7, 4, 0, "XattrSizes", le(uint32(45))},
 		{"Access", ofFile, 8, 4, 0, "", le(uint32(allAccess))},
 		{"Position", ofFile, 14, 8, 0, "", le(uint64(0))},
-		{"FullEa", ofFile, 15, 0, mayReadEAs, "Xattrs", eas},
+		{"FullEa", ofFile, 15, 0, mayReadEAs, "XattrSizes XattrValues", eas},
 		{"Mode", ofFile, 16, 4, 0, "", le(uint32(0))},
 		{"Alignment", ofFile, 17, 4, 0, "", le(uint32(0))},
-		{"All", ofFile, 18, 104, mayReadAll, "GetAttr DeletePending Xattrs", le(
+		{"All", ofFile, 18, 104, mayReadAll, "GetAttr DeletePending XattrSizes", le(
 			basic, standard, f.now.Number, uint32(45), uint32(allAccess), uint64(0), uint32(0), uint32(0), uint32(8), `\a\f`)},
 		{"Stream", ofFile, 22, 32, 0, "GetAttr", le(uint32(0), uint32(14), uint64(5000), uint64(8192), "::$DATA")},
 		{"Compression", ofFile, 28, 16, 0, "GetAttr", le(uint64(8192), uint64(0))},
@@ -374,7 +394,7 @@ func TestAnErrorOfEachCallIsAnswered(t *testing.T) {
 	f := newAnswered(t)
 	for _, c := range f.answers() {
 		for _, call := range strings.Fields(c.calls) {
-			op := map[string]vfs.Op{"GetAttr": vfs.OpGetAttr, "DeletePending": vfs.OpDeletePending, "Xattrs": vfs.OpXattrs, "StatFS": vfs.OpStatFS, "Quota": vfs.OpQuota}[call]
+			op := map[string]vfs.Op{"GetAttr": vfs.OpGetAttr, "DeletePending": vfs.OpDeletePending, "XattrSizes": vfs.OpXattrSizes, "XattrValues": vfs.OpXattrValues, "StatFS": vfs.OpStatFS, "Quota": vfs.OpQuota}[call]
 			f.Faults.Fail(op, &vfs.Delay{Cause: vfs.DelayResources})
 			if status, _ := f.asks(t, 0x0311, ask{kind: c.kind, class: c.class, room: wholeRoom}); status != 0xC000009A {
 				t.Errorf("%s, its %s failed: status %#x, want STATUS_INSUFFICIENT_RESOURCES", c.name, call, uint32(status))
@@ -387,11 +407,11 @@ func TestAnErrorOfEachCallIsAnswered(t *testing.T) {
 // where a class only counts them, and is refused where it lists them.
 func TestTheEASizeOfWhoMayNotListThem(t *testing.T) {
 	f := newAnswered(t)
-	f.Faults.Fail(vfs.OpXattrs, vfs.ErrAccess)
+	f.Faults.Fail(vfs.OpXattrSizes, vfs.ErrAccess)
 	if status, body := f.asks(t, 0x0311, ask{kind: ofFile, class: 7, room: 4}); status != 0 || !bytes.Equal(body, infoBody(le(uint32(0)))) {
 		t.Errorf("Ea: status %#x and % x, want a size of 0", uint32(status), body)
 	}
-	f.Faults.Fail(vfs.OpXattrs, vfs.ErrAccess)
+	f.Faults.Fail(vfs.OpXattrSizes, vfs.ErrAccess)
 	if status, _ := f.asks(t, 0x0311, ask{kind: ofFile, class: 15, room: wholeRoom}); status != 0xC0000022 {
 		t.Errorf("FullEa: status %#x, want STATUS_ACCESS_DENIED", uint32(status))
 	}
@@ -610,6 +630,202 @@ func TestAScanOfTheExtendedAttributes(t *testing.T) {
 		if status != c.want || c.info != nil && !bytes.Equal(body, infoBody(c.info)) {
 			t.Errorf("query %d, %+v: status %#x and % x", i, c, uint32(status), body)
 		}
+	}
+}
+
+// A scan goes on after the attribute it answered last, whatever was set before
+// that one or removed since, itself included.
+func TestAScanGoesOnFromTheLastName(t *testing.T) {
+	const single = 2 // SL_RETURN_SINGLE_ENTRY
+	f := newDescribed(t)
+	f.carries(t, "b", "2")
+	f.carries(t, "c", "3")
+	next := ask{kind: ofFile, class: 15, room: wholeRoom, flags: single}
+	for _, c := range []struct {
+		change      func()
+		name, value string
+	}{
+		{func() {}, "b", "2"},
+		{func() { f.carries(t, "a", "1") }, "c", "3"},
+		{func() { f.carries(t, "d", "4"); f.carries(t, "e", "5"); f.drops(t, "a"); f.drops(t, "c") }, "d", "4"},
+	} {
+		c.change()
+		if status, body := f.asks(t, 0x0311, next); status != 0 || !bytes.Equal(body, infoBody(entry(0, c.name, c.value))) {
+			t.Errorf("status %#x and % x, want %s", uint32(status), body, c.name)
+		}
+	}
+}
+
+// A scan past the last attribute is told that there are no more, and one whose
+// file has lost every attribute since that the file has none.
+func TestAScanPastTheLastAttribute(t *testing.T) {
+	f := newDescribed(t)
+	f.carries(t, "a", "1")
+	next := ask{kind: ofFile, class: 15, room: wholeRoom}
+	for _, c := range []struct {
+		change func()
+		want   core.Status
+	}{{func() {}, 0}, {func() {}, 0x80000012}, {func() { f.drops(t, "a") }, 0xC0000052}} {
+		c.change()
+		if status, _ := f.asks(t, 0x0311, next); status != c.want {
+			t.Errorf("status %#x, want %#x", uint32(status), uint32(c.want))
+		}
+	}
+}
+
+// drops removes an extended attribute of the file.
+func (f *described) drops(t *testing.T, name string) {
+	t.Helper()
+	if _, err := f.Mem.RemoveXattr(t.Context(), f.Mem.Admin(), vfs.Target{H: f.file}, []byte(name)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A query of the extended attributes reads the values it answers and no other,
+// lists no further than the first that does not fit, and one of their size reads
+// none to answer it.
+func TestAQueryReadsTheValuesItAnswers(t *testing.T) {
+	f := newDescribed(t)
+	value := strings.Repeat("v", 3000)
+	for _, name := range []string{"a", "b", "c", "d"} {
+		f.carries(t, name, value)
+	}
+	const (
+		restart, single = 1, 2 // SL_RESTART_SCAN and SL_RETURN_SINGLE_ENTRY
+		oneEntry        = 8 + 1 + 1 + 3000
+	)
+	for _, c := range []struct {
+		name          string
+		a             ask
+		want          core.Status
+		listed, value int
+	}{
+		{"FullEa into two entries", ask{class: 15, room: 2*oneEntry + 2}, 0x80000005, 3, 6000},
+		{"the next", ask{class: 15, room: wholeRoom}, 0, 2, 6000},
+		{"the first alone", ask{class: 15, room: wholeRoom, flags: restart | single}, 0, 1, 3000},
+		{"one by name", ask{class: 15, room: wholeRoom, input: getEAs("c", "none")}, 0, 4, 3000},
+		{"Ea", ask{class: 7, room: 4}, 0, 4, 0},
+	} {
+		c.a.kind = ofFile
+		if status, _ := f.asks(t, 0x0311, c.a); status != c.want || f.asked.listed != c.listed || f.asked.value != c.value {
+			t.Errorf("%s: status %#x, %d listed and %d bytes of values read; want %#x, %d and %d", c.name, uint32(status), f.asked.listed, f.asked.value, uint32(c.want), c.listed, c.value)
+		}
+	}
+}
+
+// What a query's answer holds beside its reply is charged to the reply budget
+// before a value is read, for what it answers alone, and is given back once the
+// answer is made; a budget with no room refuses the query with no value read. A
+// short answer is not charged. RFC 24 §3.3.
+func TestALongAnswerIsChargedBeforeItIsRead(t *testing.T) {
+	const (
+		restart, single = 1, 2             // SL_RESTART_SCAN and SL_RETURN_SINGLE_ENTRY
+		length          = 8 + 1 + 1 + 5000 // an entry of 5000 bytes named by one
+	)
+	f := newDescribed(t)
+	f.carries(t, "a", strings.Repeat("v", 5000))
+	f.carries(t, "b", strings.Repeat("v", 5000))
+	f.carries(t, "s", "short")
+	for _, c := range []struct {
+		name    string
+		a       ask
+		ceiling int64
+		held    int64 // as the values are read; -1 where none is
+	}{
+		{"the first", ask{flags: restart | single}, 2 * length, 2 * length},
+		{"the first, a byte short", ask{flags: restart | single}, 2*length - 1, -1},
+		{"one by name", ask{input: getEAs("b")}, 2 * length, 2 * length},
+		{"one by name, a byte short", ask{input: getEAs("b")}, 2*length - 1, -1},
+		{"a short one by name", ask{input: getEAs("s")}, 1, 0},
+	} {
+		budget := resources.NewWaitBudget("reply", c.ceiling)
+		f.table = Table(&Handlers{VFS: f.asked, Replies: budget})
+		held := int64(-1)
+		f.asked.before = func() { held = budget.Reserved() }
+		c.a.kind, c.a.class, c.a.room = ofFile, 15, wholeRoom
+		want := core.Status(0)
+		if c.held < 0 {
+			want = 0xC000009A
+		}
+		if status, _ := f.asks(t, 0x0311, c.a); status != want || held != c.held || budget.Reserved() != 0 {
+			t.Errorf("%s: status %#x, %d bytes charged as the values were read and %d after; want %#x, %d and none", c.name, uint32(status), held, budget.Reserved(), uint32(want), c.held)
+		}
+	}
+}
+
+// A query asks the reply budget for the room of its answer once, and does not
+// wait for what others hold: it holds a reservation of that budget itself. RFC 24
+// §2.6.
+func TestAnAnswersChargeNeverWaits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const length = 5000
+		ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+		defer cancel()
+		budget := resources.NewWaitBudget("reply", 2*length)
+		others, err := budget.Reserve(ctx, netip.Addr{}, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q, began := query{h: &Handlers{Replies: budget}, beside: &besideReply{}}, time.Now()
+		var delay *vfs.Delay
+		if err := q.charge(ctx, length); !errors.As(err, &delay) || delay.Cause != vfs.DelayResources || time.Since(began) != 0 {
+			t.Errorf("with a byte held by another: %v after %v, want a delay of resources at once", err, time.Since(began))
+		}
+		others.Release()
+		if err := q.charge(ctx, length); err != nil {
+			t.Errorf("with none held: %v", err)
+		}
+		q.beside.cost.Release()
+	})
+}
+
+// A QUERY_INFO of more than the server sends, which its handler refuses, takes
+// no room of the reply budget for the answer it does not get.
+func TestARefusedBufferTakesNoRoom(t *testing.T) {
+	const most, head = 8 << 20, 8
+	f := newDescribed(t)
+	for _, c := range []struct {
+		room uint32
+		want int
+	}{{most, most + head}, {most + 1, head}} {
+		inv, _, err := f.table.Ops[cmdQueryInfo].Decode(ask{kind: ofFile, class: 15, room: c.room}.of(f.id)[wire.HeaderLen:], 0x0311)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, err := inv.Bound(&core.Request{Call: f.call, Version: 0x0311, State: f.s}, 2*most); err != nil || n != c.want {
+			t.Errorf("a FullEa into %d bytes takes %d, %v; want %d", c.room, n, err, c.want)
+		}
+	}
+}
+
+// A query whose attributes change between their listing and their reading lists
+// them again, charged for the last list alone, and gives up after three; one
+// given up does not move the scan.
+func TestAttributesThatChangeAsTheyAreRead(t *testing.T) {
+	const length = 8 + 1 + 1 + 5000
+	f := newDescribed(t)
+	f.table = Table(&Handlers{VFS: f.asked, Replies: resources.NewWaitBudget("reply", 3*length)})
+	size := 5000
+	grows := func() { size++; f.carries(t, "a", strings.Repeat("v", size)) }
+	for _, c := range []struct {
+		name  string
+		input []byte
+	}{{"a scan", nil}, {"a query by name", getEAs("a")}} {
+		size = 5000
+		f.carries(t, "a", strings.Repeat("v", size))
+		a := ask{kind: ofFile, class: 15, room: wholeRoom, input: c.input}
+		f.asked.before = grows
+		if status, _ := f.asks(t, 0x0311, a); status != 0xC000009A || size != 5003 {
+			t.Errorf("%s of a value that keeps growing: status %#x after %d readings, want STATUS_INSUFFICIENT_RESOURCES after 3", c.name, uint32(status), size-5000)
+		}
+		f.asked.before = func() { grows(); f.asked.before = nil }
+		if status, body := f.asks(t, 0x0311, a); status != 0 || !bytes.Equal(body, infoBody(entry(0, "a", strings.Repeat("v", 5004)))) {
+			t.Errorf("%s of a value that grew once: status %#x and %d bytes, want the value of 5004", c.name, uint32(status), len(body))
+		}
+	}
+	f.asked.before = func() { f.drops(t, "a"); f.asked.before = nil }
+	if status, body := f.asks(t, 0x0311, ask{kind: ofFile, class: 15, room: wholeRoom, input: getEAs("a")}); status != 0 || !bytes.Equal(body, infoBody(entry(0, "a", ""))) {
+		t.Errorf("a query by name of one removed meanwhile: status %#x and %d bytes, want an empty value", uint32(status), len(body))
 	}
 }
 

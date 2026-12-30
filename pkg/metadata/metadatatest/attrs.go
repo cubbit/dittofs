@@ -601,6 +601,86 @@ func testXattrs(t *testing.T, kvo Opener) {
 	}
 }
 
+// RFC 7 §2.7: XattrSizes lists the names after one, held or not, in byte order
+// with the length of each value, and stops at the first that takes the names and
+// values listed past its room, saying so.
+func testXattrSizes(t *testing.T, kvo Opener) {
+	f := newFS(t, kvo, entity.FoldIdentity)
+	files := f.s.Files()
+	h, _ := f.create(f.admin, f.root, "x", regular(0o600))
+	other, _ := f.create(f.admin, f.root, "y", regular(0o600))
+	for _, x := range []entity.Xattr{attr("b", "333"), attr("a", "1"), attr("ab", "22"), attr("c", "")} {
+		must(t, files.SetXattr(ctx, f.admin, h, x, nil))
+		must(t, files.SetXattr(ctx, f.admin, other, attr("z"+string(x.Name), "another file's"), nil))
+	}
+	for _, c := range []struct {
+		after string
+		room  int
+		want  string
+		more  bool
+	}{
+		{"", 11, "a:1 ab:2 b:3 c:0", false},
+		{"", 10, "a:1 ab:2 b:3 c:0", true}, // the last one passes it, and none is left
+		{"", 5, "a:1 ab:2", true},
+		{"", 0, "a:1", true},
+		{"a", 6, "ab:2 b:3", true},
+		{"aa", 100, "ab:2 b:3 c:0", false},
+		{"c", 0, "", false},
+	} {
+		var after []byte
+		if c.after != "" {
+			after = []byte(c.after)
+		}
+		xs, more, err := files.XattrSizes(ctx, f.admin, h, after, c.room)
+		var got []string
+		for _, x := range xs {
+			got = append(got, fmt.Sprintf("%s:%d", x.Name, x.Size))
+		}
+		if s := strings.Join(got, " "); err != nil || s != c.want || more != c.more {
+			t.Errorf("the names after %q in %d bytes: %q, more %v, %v; want %q, %v", c.after, c.room, s, more, err, c.want, c.more)
+		}
+	}
+	if xs, _, err := files.XattrSizes(ctx, f.member("alice", entity.Principal{}), h, nil, 100); !isDenied(err) || len(xs) != 0 {
+		t.Errorf("a caller the file grants nothing was listed %d names, %v; want access denied", len(xs), err)
+	}
+}
+
+// RFC 7 §2.7: XattrValues answers those asked for in the order asked, each its
+// own value, and leaves out a name the file does not hold and a value longer than
+// the length asked for.
+func testXattrValues(t *testing.T, kvo Opener) {
+	f := newFS(t, kvo, entity.FoldIdentity)
+	files := f.s.Files()
+	h, _ := f.create(f.admin, f.root, "x", regular(0o600))
+	var ask []entity.XattrSize
+	var want []string
+	for i := range 40 { // more than one read of the store takes
+		x := attr(fmt.Sprintf("k%02d", i), strings.Repeat("v", i))
+		must(t, files.SetXattr(ctx, f.admin, h, x, nil))
+		size := i
+		if i%7 == 3 {
+			size-- // it has grown since it was listed
+		} else {
+			want = append(want, string(x.Name)+"="+string(x.Value))
+		}
+		ask = append(ask, entity.XattrSize{Name: x.Name, Size: size}, entity.XattrSize{Name: fmt.Appendf(nil, "gone%02d", i), Size: 100})
+	}
+	slices.Reverse(ask)
+	slices.Reverse(want)
+	xs, err := files.XattrValues(ctx, f.admin, h, ask)
+	must(t, err)
+	var got []string
+	for _, x := range xs {
+		got = append(got, string(x.Name)+"="+string(x.Value))
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("the values read are\n%q, want\n%q", got, want)
+	}
+	if xs, err := files.XattrValues(ctx, f.member("alice", entity.Principal{}), h, ask); !isDenied(err) || len(xs) != 0 {
+		t.Errorf("a caller the file grants nothing read %d values, %v; want access denied", len(xs), err)
+	}
+}
+
 // RFC 17 §4.3: SetXattr refuses each of a file's bounds with an error of its
 // own, one past the bound and not at it, and a refused set stores nothing. A
 // name of 255 bytes is set, one of 256 ErrNameTooLong; an empty name or one

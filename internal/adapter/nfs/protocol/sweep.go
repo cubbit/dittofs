@@ -92,11 +92,11 @@ type sweptClient struct {
 //
 // decision: a silent client's path, a ChannelDown the service failed, or the
 // one a failed back bind leaves owed, since its request makes no second call
-// that changes state, reaches the record up to one sweep period late, and an
-// OPEN in that window may be offered a delegation that is then revoked at its
-// recall deadline. Overturned if that is seen: the owed mark would then be
-// made before the OPEN, the silent check on the SEQUENCE and the rest by
-// waking the sweep at once.
+// that changes state, reaches the record up to one sweep period late. In the
+// last two no channel is bound, so an OPEN is offered no delegation; in the
+// window of a silent path it may be offered one that is then revoked at its
+// recall deadline. Overturned if that is seen: the silent check would then be
+// made on the SEQUENCE, before the OPEN.
 func (s *Sessions) tick(ctx context.Context) {
 	s.Sweep()
 
