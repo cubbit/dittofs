@@ -56,6 +56,10 @@ func (x securityDescriptor) EncodeWire(_ uint32, out *resources.Buf) error {
 // part no descriptor here has, asks the right to read that list. A query naming
 // no part reads nothing. The longest descriptor is charged, since the length of
 // this one is known once it is read.
+//
+// decision: a query is so refused while the reply budget has a queue, however
+// short its descriptor. Overturned if clients are seen failing short security
+// queries under load: the charge then joins the reply's own, which may wait.
 func (q query) security(ctx context.Context) (information, error) {
 	const asksAccess = ownerInformation | groupInformation | daclInformation | labelInformation | attributeInformation | scopeInformation
 	named := q.req.AdditionalInformation

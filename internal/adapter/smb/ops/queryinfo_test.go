@@ -656,6 +656,23 @@ func TestAScanGoesOnFromTheLastName(t *testing.T) {
 	}
 }
 
+// A scan past the last attribute is told that there are no more, and one whose
+// file has lost every attribute since that the file has none.
+func TestAScanPastTheLastAttribute(t *testing.T) {
+	f := newDescribed(t)
+	f.carries(t, "a", "1")
+	next := ask{kind: ofFile, class: 15, room: wholeRoom}
+	for _, c := range []struct {
+		change func()
+		want   core.Status
+	}{{func() {}, 0}, {func() {}, 0x80000012}, {func() { f.drops(t, "a") }, 0xC0000052}} {
+		c.change()
+		if status, _ := f.asks(t, 0x0311, next); status != c.want {
+			t.Errorf("status %#x, want %#x", uint32(status), uint32(c.want))
+		}
+	}
+}
+
 // drops removes an extended attribute of the file.
 func (f *described) drops(t *testing.T, name string) {
 	t.Helper()
@@ -673,7 +690,10 @@ func TestAQueryReadsTheValuesItAnswers(t *testing.T) {
 	for _, name := range []string{"a", "b", "c", "d"} {
 		f.carries(t, name, value)
 	}
-	const oneEntry = 8 + 1 + 1 + 3000
+	const (
+		restart, single = 1, 2 // SL_RESTART_SCAN and SL_RETURN_SINGLE_ENTRY
+		oneEntry        = 8 + 1 + 1 + 3000
+	)
 	for _, c := range []struct {
 		name          string
 		a             ask
@@ -682,6 +702,7 @@ func TestAQueryReadsTheValuesItAnswers(t *testing.T) {
 	}{
 		{"FullEa into two entries", ask{class: 15, room: 2*oneEntry + 2}, 0x80000005, 3, 6000},
 		{"the next", ask{class: 15, room: wholeRoom}, 0, 2, 6000},
+		{"the first alone", ask{class: 15, room: wholeRoom, flags: restart | single}, 0, 1, 3000},
 		{"one by name", ask{class: 15, room: wholeRoom, input: getEAs("c", "none")}, 0, 4, 3000},
 		{"Ea", ask{class: 7, room: 4}, 0, 4, 0},
 	} {

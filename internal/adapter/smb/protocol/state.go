@@ -254,8 +254,10 @@ type Open struct {
 	// LastEA is the name of the last extended attribute the open's scan of them
 	// has answered, nil before the first, and goes for MS-SMB2 3.3.5.20.1's
 	// CurrentEaIndex: an attribute set or removed between two queries moves no
-	// other. It is at most 255 bytes, which the open's own charge covers (RFC 24
-	// §4.6).
+	// other.
+	//
+	// ponytail: it is a name, 255 bytes at most, and charged to nothing. RFC 24
+	// §4.6's cost of an open covers it once that is charged.
 	LastEA []byte
 
 	cost *resources.Reservation // what Path is charged, one for every copy; nil: nothing

@@ -553,7 +553,7 @@ is not primary of:
 
 | Made by | Calls |
 | --- | --- |
-| **any node's filesystem** (store reads, needing no primary) | `Lookup`, `LookupEntry`, `Entries`, `EntriesPlus`, `Files.Get` (the committed part), `ACL`, `Xattrs`, `Streams`, `Authorize`, `Resolve`, `Capacity.*`, `Principals.*` |
+| **any node's filesystem** (store reads, needing no primary) | `Lookup`, `LookupEntry`, `Entries`, `EntriesPlus`, `Files.Get` (the committed part), `ACL`, `Xattrs`, `XattrSizes`, `XattrValues`, `Streams`, `Authorize`, `Resolve`, `Capacity.*`, `Principals.*` |
 | **any node** (store transactions, no shard's primary) | `ControlPlane.*` |
 | **the shard's primary** | `Create`, `Link`, `Unlink`, `Rename`, `SetAttrs`, `SetACL`, `SetXattr`, `ChangeXattrs`, `RemoveXattr`, `OpenRecords.*`, `Existence.*`, the size and times overlay of `Files.Get`, reads and writes |
 | **any node, by sweep assignment** | `Blocks.*` ([RFC 9](rfc-9-gc.md)) |

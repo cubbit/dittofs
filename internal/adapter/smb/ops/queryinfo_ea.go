@@ -30,35 +30,49 @@ var (
 
 // errEAsChange is a query's answer where the attributes changed each time
 // between their listing and their reading: the client asks again.
+//
+// decision: it names DelayResources, though no pool of the node is spent, for the
+// status that cause has: a client answered STATUS_INSUFFICIENT_RESOURCES may ask
+// again, where one of the file's own statuses would tell of a file that is not
+// so. Overturned once a Delay has a cause for a file that changes under a read.
 var errEAsChange = fmt.Errorf("%w: the file's extended attributes keep changing", &vfs.Delay{Cause: vfs.DelayResources})
 
 const (
 	eaHead     = 8           // the bytes of a FullEa before its name
 	eaAlign    = 4           // each entry but the first starts at a multiple of it
 	maxEAValue = 65535       // the most an entry's 16-bit EaValueLength counts
-	everyEA    = math.MaxInt // the room that lists all a file has
+	everyEA    = math.MaxInt // the room, and the number, that lists all a file has
 	eaRounds   = 3           // how often a query lists again what changed before it was read
 )
 
 // eaPage is the attributes after the one named after, nil for the first, that
-// an answer of room bytes lists: as many of xs as fit whole, how many those are
-// and how many bytes they take. xs goes past them where the file holds more.
+// an answer of room bytes and most attributes lists: as many of xs as fit whole,
+// how many those are and how many bytes they take. xs goes past them where the
+// file holds more that such an answer had no room for.
+//
+// ponytail: the names listed are held and not charged, as many as a file may have
+// at most (RFC 7 §2.7). Charge them once a profile shows many such queries at
+// once.
 //
 // ponytail: a value of 65536 bytes, which NFS may set, is one more than an
 // entry counts, so it is left out here, and a query that names it is refused.
 // Nothing shorter than another format lifts it.
-func (q query) eaPage(ctx context.Context, after []byte, room int) (xs []vfs.XattrSize, fit, length int, err error) {
-	for list := room; ; list = max(list, maxTransfer) { // again only past a value left out, and those are long
+func (q query) eaPage(ctx context.Context, after []byte, room, most int) (xs []vfs.XattrSize, fit, length int, err error) {
+	list := room
+	if most == 1 {
+		list = 0 // a page of the one that passes it
+	}
+	for ; ; list = max(list, maxTransfer) { // again only past a value left out, and those are long
 		page, more, err := q.vfs.XattrSizes(ctx, q.call, q.open.Ref.Handle, after, list)
 		if err != nil {
 			return nil, 0, 0, err
 		}
 		for _, x := range page {
-			if x.Size <= maxEAValue {
+			if x.Size <= maxEAValue && len(xs) < most {
 				xs = append(xs, x)
 			}
 		}
-		if fit, length = fitEAs(xs, room); fit < len(xs) || !more {
+		if fit, length = fitEAs(xs, room); fit < len(xs) || fit == most || !more {
 			return xs, fit, length, nil
 		}
 		after = page[len(page)-1].Name
@@ -91,21 +105,19 @@ func (q query) fullEa(ctx context.Context) (information, error) {
 	if err != nil {
 		return nil, err
 	}
+	most := everyEA
+	if q.req.Flags&returnSingleEntry != 0 {
+		most = 1
+	}
 	for range eaRounds {
-		xs, fit, length, err := q.eaPage(ctx, after, int(q.req.OutputBufferLength))
+		xs, fit, length, err := q.eaPage(ctx, after, int(q.req.OutputBufferLength), most)
 		switch {
 		case err != nil:
 			return nil, err
-		case len(xs) == 0 && after == nil:
-			return nil, errNoEAs
 		case len(xs) == 0:
-			return nil, errNoMoreEAs
+			return nil, q.eaEnd(ctx)
 		case fit == 0:
 			return nil, errEARoom
-		}
-		if q.req.Flags&returnSingleEntry != 0 {
-			xs = xs[:1]
-			fit, length = fitEAs(xs, length)
 		}
 		if err := q.charge(ctx, length); err != nil {
 			return nil, err
@@ -127,6 +139,19 @@ func (q query) fullEa(ctx context.Context) (information, error) {
 	return nil, errEAsChange
 }
 
+// eaEnd is the answer of a scan with no attribute left: that every one was
+// returned, or that the file has none, as where all were removed since.
+func (q query) eaEnd(ctx context.Context) error {
+	xs, _, _, err := q.eaPage(ctx, nil, everyEA, 1)
+	if err != nil {
+		return err
+	}
+	if len(xs) == 0 {
+		return errNoEAs
+	}
+	return errNoMoreEAs
+}
+
 // scanStart is the name after which the scan goes on, nil for the first: that
 // before the attribute the request's index names, counted from 1, or that of the
 // last this open was answered.
@@ -143,7 +168,7 @@ func (q query) scanStart(ctx context.Context) ([]byte, error) {
 		}
 		return q.open.LastEA, nil
 	}
-	xs, _, _, err := q.eaPage(ctx, nil, everyEA)
+	xs, _, _, err := q.eaPage(ctx, nil, everyEA, everyEA)
 	if err != nil {
 		return nil, err
 	}

@@ -832,8 +832,8 @@ and `Xattrs` compare bytes, so a protocol whose names are exact sees every
 spelling.
 
 **A list without the values.** `Xattrs` reads every value a file holds. A
-protocol that answers sizes, or as many attributes as a buffer takes, lists with
-`XattrSizes` instead: the names that sort after one, each with its value's
+protocol that answers sizes, or as many attributes as a buffer takes, may list
+with `XattrSizes` instead: the names that sort after one, each with its value's
 length, until the names and values listed pass the room it is given. It then
 reads the values it answers with `XattrValues`, which leaves out a name the file
 no longer holds and one whose value has outgrown the length listed, so it never
