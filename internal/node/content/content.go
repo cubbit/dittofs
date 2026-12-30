@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -31,7 +32,10 @@ type Params struct {
 	JournalPerDevice bool
 	Store            *metadata.Store
 	Clock            engine.Clock
-	Logger           *slog.Logger
+	// Watch is engine.Deps.Watch over the node's watchdog, which counts each
+	// journal's work scheduler in the node's liveness (RFC 25 §3.5).
+	Watch  func(loop string) engine.Loop
+	Logger *slog.Logger
 	// Tracer is the host's tracer, nil when tracing is off. Composed into
 	// each journal's Tracer option over the journal's own identity, so no
 	// option is passed and the journal's nil-guarded emitters pay nothing
@@ -59,6 +63,10 @@ type Params struct {
 // opens and starts nothing; the caller passes the Deps to engine.New, and
 // Start and Stop start and stop the two in the order the node ships.
 func Compose(p Params) (*openstate.Table, engine.Deps, error) {
+	if p.Watch == nil {
+		return nil, engine.Deps{}, errors.New("content: Params.Watch is missing")
+	}
+
 	open, err := openstate.New(openstate.Deps{Records: p.Store, Clients: p.Store.Clients(), Opens: p.Store.Opens(), Entries: p.Store.Namespace(), Node: p.Node, Clock: p.Clock, Rand: rand.Reader, Logger: p.Logger})
 	if err != nil {
 		return nil, engine.Deps{}, err
@@ -100,6 +108,7 @@ func Compose(p Params) (*openstate.Table, engine.Deps, error) {
 		Lifecycle: p.Store.Lifecycle().WithLogger(p.Logger),
 		Holds:     EngineHolds(open, p.Store.Opens()),
 		Clock:     p.Clock,
+		Watch:     p.Watch,
 		Logger:    p.Logger,
 		Tracer:    noTrace,
 	}, nil

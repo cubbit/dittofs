@@ -22,8 +22,12 @@ const module = "github.com/cubbit/dittofs/"
 // starts and stops it with the engine, are the fixture's and the unit
 // tests', which run them for real.
 var allowed = map[string][]string{
-	module + "pkg/journal":         {"*"},
-	module + "pkg/health":          {"*"},
+	module + "pkg/journal": {"*"},
+	module + "pkg/health":  {"*"},
+	// The watchdog the node counts each journal's work scheduler in: the
+	// engine takes it as Deps.Watch, and only the fixture and the unit tests
+	// build one.
+	module + "pkg/health/monitor":  {"enginetest", unitTests},
 	module + "pkg/metadata/entity": {"*"},
 	module + "pkg/metadata/errors": {"*"},
 	// The metadata store's implementation is the tests' alone, the
