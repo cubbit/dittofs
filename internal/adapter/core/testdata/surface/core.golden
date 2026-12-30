@@ -207,6 +207,8 @@ type Listener struct {
 	Network  string
 	Port     uint16
 	Protocol Protocol
+
+	Report func(count func(Event))
 }
 
 type Middleware func(next Call) Call
@@ -264,10 +266,6 @@ type ReplayCache interface {
 	Store(h Header, reply *resources.Buf)
 
 	Drop(h Header)
-}
-
-type Reporter interface {
-	ReportTo(count func(Event))
 }
 
 type Request struct {

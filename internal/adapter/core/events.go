@@ -27,15 +27,6 @@ var eventSeries = [events]struct {
 	CallbackStatusUnhandled: {vCBUnhandled, nil},
 }
 
-// Reporter is a Protocol with events of its own to report. NewServer hands it
-// count before any listener accepts, once for each listener of the protocol,
-// all counting under the same series, and resolves every event's series
-// then, so each is exported at 0 before its first event. count is one atomic
-// add, safe from any goroutine and under any lock.
-type Reporter interface {
-	ReportTo(count func(Event))
-}
-
 // newCount resolves every event's series of fam and returns what counts one.
 func newCount(fam [vecs]family) func(Event) {
 	var series [events]adder

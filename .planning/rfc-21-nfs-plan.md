@@ -1269,8 +1269,10 @@ follows the RFC as written.
    `core` derives them, from a count or reason each stage or row reports through a surface RFC 20
    §4.7 adds; (b) RFC 20 §10 amended so a protocol records series `core` hands it a recorder for.
    Settled as (a): a protocol reports an `Event`, and `core` counts it under the series it holds for
-   that event (RFC 20 §4.7's `Reporter`). `nfs_cb_slots_retired_total` and
-   `nfs_cb_unhandled_status_total` (E10) are the first two. The other producers: `nfs_sessions`, `nfs_slots_in_use`, `nfs_badsession_total`,
+   that event (RFC 20 §4.7's `Listener.Report`). `nfs_cb_slots_retired_total` and
+   `nfs_cb_unhandled_status_total` (E10) are the first two. An `Event` only counts up, so how the
+   gauges among these are reported, `nfs_sessions`, `nfs_slots_in_use`, `nfs_gss_contexts` and
+   `nfs_nlm_waiters`, is still open. The other producers: `nfs_sessions`, `nfs_slots_in_use`, `nfs_badsession_total`,
    `nfs_conn_not_bound_total`, `nfs_retry_uncached_total` and the
    two record series E8, `nfs_cb_path_down_total` E10, `nfs_gss_contexts` E13, `nfs_nlm_waiters` E11,
    the translation series E3, E5, E6 and E9; each adds its series, about 0.5

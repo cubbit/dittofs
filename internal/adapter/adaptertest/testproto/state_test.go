@@ -402,8 +402,7 @@ func TestTheCompoundRowAndItsMembers(t *testing.T) {
 // exempt is the exported names of core that testproto, a protocol, neither
 // implements nor calls, each with why.
 var exempt = map[string]string{
-	"Reporter":                "a protocol with events of its own, which testproto has none of",
-	"Event":                   "what a Reporter reports",
+	"Event":                   "what a protocol reports through Listener.Report, which testproto has none of",
 	"CallbackSlotExpired":     "NFSv4.1's back channel's",
 	"CallbackSlotRefused":     "NFSv4.1's back channel's",
 	"CallbackStatusUnhandled": "NFSv4.1's back channel's",

@@ -3702,7 +3702,7 @@ shown without the `dittofs_` prefix the exporter adds.
 
 Operation latency is RFC 17's; grants, recalls and grace are RFC 14's; the
 adapter's own rows for NFS, and its request span, are §11.7's. What only NFS
-code sees it reports to `core`, which counts it ([RFC 20 §4.7](rfc-20-adapters.md#4.7%20Wiring%3A%20what%20a%20protocol%20plugs%20into%20%60core%60)'s `Reporter`). No share,
+code sees it reports to `core`, which counts it ([RFC 20 §4.7](rfc-20-adapters.md#4.7%20Wiring%3A%20what%20a%20protocol%20plugs%20into%20%60core%60)'s `Listener.Report`). No share,
 client, owner, file or principal label.
 
 ## 15. Open questions

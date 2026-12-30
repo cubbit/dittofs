@@ -60,8 +60,9 @@ func servedBack(t *testing.T, m *metrics.Registry, clk Clock) *BackChannel {
 	}
 	s := NewSessions(budgets, clk, &ramp{})
 
+	p := New(Tables{}, budgets, s, clk)
 	if _, err := core.NewServer(adapter.Deps{Budgets: budgets, Metrics: m}, settings.NFS{}, core.Listener{
-		Services: []string{"nfs"}, Network: "tcp", Protocol: New(Tables{}, budgets, s, clk),
+		Services: []string{"nfs"}, Network: "tcp", Protocol: p, Report: p.ReportTo,
 	}); err != nil {
 		t.Fatal(err)
 	}

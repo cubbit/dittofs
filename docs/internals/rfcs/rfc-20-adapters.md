@@ -2443,9 +2443,9 @@ type Protocol interface {
 	Tables() []*OpTable
 }
 
-// Event is something only a protocol's own code sees happen, on no request
-// core runs, such as a back channel slot retired. core holds the closed list
-// of them and the series each counts under (§10.1).
+// Event is something only a protocol's own code sees happen, such as a back
+// channel slot retired. core holds the closed list of them and the series
+// each counts under (§10.1).
 type Event uint8
 
 const (
@@ -2453,15 +2453,6 @@ const (
 	CallbackSlotRefused                  // nfs_cb_slots_retired_total{reason="refused"}
 	CallbackStatusUnhandled              // nfs_cb_unhandled_status_total
 )
-
-// Reporter is a Protocol with events of its own to report. NewServer hands it
-// count before any listener accepts, once for each listener of the protocol,
-// all counting under the same series, and resolves every event's series
-// then, so each is exported at 0 before its first event. count is one atomic
-// add, safe from any goroutine and under any lock.
-type Reporter interface {
-	ReportTo(count func(Event))
-}
 
 type Framer interface {
 	HeaderLen() int
@@ -3686,6 +3677,12 @@ type Listener struct {
 	Network  string   // "tcp" or "udp"
 	Port     uint16   // 0: one the system picks, which Addrs reports
 	Protocol Protocol
+	// Report hands the protocol what counts an Event of its own; nil: it has
+	// none. NewServer calls it once, before any listener accepts, and resolves
+	// every event's series then, so each is exported at 0 before its first
+	// event. count is one atomic add, safe from any goroutine and under any
+	// lock.
+	Report func(count func(Event))
 }
 ```
 
@@ -5171,7 +5168,7 @@ What is measured, and how it is exported, is
 all of it lives in `core`: no protocol code records a metric, opens a span or
 builds a log key. A protocol supplies names — its operations, through its
 tables — and `core` does the rest. What only a protocol's code sees happen it
-reports to `core` as an `Event` (§4.7's `Reporter`), and `core` counts it
+reports to `core` as an `Event` (§4.7's `Listener.Report`), and `core` counts it
 under the series that event has, such as
 [RFC 21 §14](rfc-21-nfs.md#14.%20Observability)'s back channel counters.
 
