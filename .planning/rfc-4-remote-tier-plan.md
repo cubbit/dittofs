@@ -908,7 +908,7 @@ recorded by hand; the codec's and the `Content-Range` reader's fuzz targets runn
    encryption clause needs and which CI's LocalStack, started with `SERVICES: s3`, may not hold.
    Epic 3 measures both; a §7.1 row on a setting it cannot hold runs against a real
    bucket in epic 9, never against a pretended reply.
-3. **Bucket-setting drift is undetected in v1.1.** With the `Recheck` calls deferred to GC
+3. **Bucket-setting drift is undetected in v1.0.** With the `Recheck` calls deferred to GC
    (§6.1), a setting that changes after a store opened (versioning turned on, a lifecycle rule
    added) is seen only at the store's next open. RFC 4 §4.1, §1's promise and its versioning
    scenario, as amended here, say so. The worst case is an expiry rule added after open: the

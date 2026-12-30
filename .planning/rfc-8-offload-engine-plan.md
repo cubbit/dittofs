@@ -345,7 +345,7 @@ In this plan E1 and E2 are epics 11 and 12, and the integration epic is epic 21 
    new test is in a file under the `engine_offload` build tag, runs in `engine-offload` (or
    `engine-offload-soak`, D9's soak twin, epic 22's T22.4), and lists its red entry in
    `test/engine/offload-known.yaml`; v1.0-rc's files, tags, cells and known files stay as they are until
-   the suites fold after v1.0. The epics name only the cell and "(epic 12's D9)".
+   the suites fold after v1.0-rc. The epics name only the cell and "(epic 12's D9)".
 7. **v2 ignores v1, and the engine imports only what RFC 0 §1.2 allows.** RFC 0 §1.2, as #5774
    amends it: a component imports another component's contract, never its implementation; only the
    two composers, the node with its content wiring (`internal/node/content`) and the filesystem

@@ -1047,7 +1047,7 @@ row; RFC 5 §8.3's put and whole-block get benchmark; §1.4's Appendix D D9 and 
 ## 6. Risks and open points
 
 **Answered by the user.** Q1, how much of the backup-facing key machinery this plan builds: none
-that has no caller in v1.1. The export cryptography, the backup locations' `keys` objects, the
+that has no caller in v1.0. The export cryptography, the backup locations' `keys` objects, the
 export key's next generation and its per-location retirement, the master-key destroy check, move
 pins, `Remove` with its fence and the destroy operation are deferred to their first callers
 (§6.1), and RFC 5 says so in this pull request.

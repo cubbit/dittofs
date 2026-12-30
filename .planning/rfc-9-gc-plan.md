@@ -15,7 +15,7 @@
 
 **Tracks:** A, B and C (§3.4).
 
-**Programme:** roadmap epic [#3620](https://github.com/cubbit/dittofs/issues/3620), "roadmap v1.0: RFC 9 — GC", release v1.1. No umbrella programme issue exists for GC; its sub-issue [#8611](https://github.com/cubbit/dittofs/issues/8611)'s two test rows are carried in §1.4. The plan takes over the deferral rows other plans hand to RFC 9 (RFC 3, 4, 5, 8 offload and 23 plans' §6.1 ledgers); each epic's **Owns:** and §7 name them.
+**Programme:** roadmap epic [#3620](https://github.com/cubbit/dittofs/issues/3620), "roadmap v1.0: RFC 9 — GC", release v1.0. No umbrella programme issue exists for GC; its sub-issue [#8611](https://github.com/cubbit/dittofs/issues/8611)'s two test rows are carried in §1.4. The plan takes over the deferral rows other plans hand to RFC 9 (RFC 3, 4, 5, 8 offload and 23 plans' §6.1 ledgers); each epic's **Owns:** and §7 name them.
 
 **Naming:** v1's `pkg/block/gc` (`CollectGarbage`) and the v1 block tier were deleted by #3119's stage 4 (RFC 9 Appendix A D25); no live v1 remains. v2 is `internal/gc` and the metadata layer's GC transactions; no user-visible name carries a version.
 

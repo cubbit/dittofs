@@ -520,7 +520,7 @@ flowchart TD
 
 T8.1, T8.3 and T8.4 can be done now (5.5 man-days), T8.2 once E7's T7.4 lands. T8.5, T8.6a,
 T8.6b, T8.8 and T8.9 wait for S3 for NFS, T8.6b for NFSv4.1 on top of NFSv3, T8.8 for NFS
-Kerberos. T8.10 waits for RFC 8's second part and ships in v1.1. T8.7 holds no work here and is
+Kerberos. T8.10 waits for RFC 8's second part and ships in v1.0. T8.7 holds no work here and is
 not drawn: it moved to v1.0 (§1.2).
 
 ## 8. Suggested pull requests

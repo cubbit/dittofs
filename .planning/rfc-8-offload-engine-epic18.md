@@ -335,7 +335,7 @@ R13 by epic 15's Mark-after-commit check (T15.9), since only Mark sets the bit e
   limit it does not know: a wrong retry costs a wait, a wrong no-space a client failure. A share
   bound with no flow, which only the first part's rows build, counts as put-healthy, as epic 14's D8
   does for pressure. A `decision:` at the cause's mapping. Prior art: the first part's `unknownRow`.
-- **D8, the drift cause is mapped and never raised in v1.1.** `ErrDrift` lands with RFC 9's
+- **D8, the drift cause is mapped and never raised in v1.0.** `ErrDrift` lands with RFC 9's
   `Recheck` (the RFC 3 plan defers it), so the mapping names it in a comment and maps it to
   `ErrNoSpace` once the value exists. `evict` carries a `decision:` that it trusts the offloaded bit
   while bucket-setting drift goes undetected, so a drift that lost a committed body loses the held

@@ -67,7 +67,7 @@ name carries a version, and v2 neither reads nor migrates anything v1 wrote. No 
 code.
 **Inputs settled with the user (Step 0):** the RFC path; v1 and its deletion; the related RFCs as
 constraints only; the branch, `develop`; the programme #5488; no dashboards; the output path; the
-whole RFC planned; the package path and the deferral of what has no caller in v1.1. **Defaults used:** none beyond those. Epic issues are not created before this
+whole RFC planned; the package path and the deferral of what has no caller in v1.0. **Defaults used:** none beyond those. Epic issues are not created before this
 plan merges; epic 2 needs none (§1.4).
 
 ---

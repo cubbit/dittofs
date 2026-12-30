@@ -30,7 +30,7 @@ scope:
   - [RFC 19](../docs/internals/rfcs/rfc-19-authorization.md): what a resolved caller may do to a file;
   - [RFC 25](../docs/internals/rfcs/rfc-25-observability.md): RFC 18 §9.2's series and conditions;
   - [RFC 29](../docs/internals/rfcs/rfc-29-test-harness.md): the rules every epic follows.
-- **Out:** [RFC 21](../docs/internals/rfcs/rfc-21-nfs.md), NFS, is v1.1.
+- **Out:** [RFC 21](../docs/internals/rfcs/rfc-21-nfs.md), NFS, is v1.0-rc.
 
 **Not built by this plan.** The user decided to defer the following, each in §6 O2:
 - the NFS side of identity: `AUTH_SYS` and `AUTH_NONE` (RFC 18 §3.2), uid and gid mapping and the
@@ -1766,7 +1766,7 @@ What the plan knowingly does not build. Each row cites the section that defers i
 | The CHALLENGE's AV pairs, `MsvAvNbComputerName` among them put in through the seam E7's T7.11 builds | O3: an RFC 22 amendment. `MsvAvNbComputerName`'s value, `identity.netbios_name`, and the seam that hands `gss` it moved to E7's T7.11 on #4625, since Samba refuses a pass-through whose response names another computer. Amended by RFC 22 §4.1, which reads the names through `ServerNames` (RFC 17 §3.1), added by RFC 22's plan's T4.2 | RFC 22 plan (#3911) | its session epic |
 | `lsarpc`'s `OpenPolicy`, `LookupSids` and `OpenPolicy3` (opnums 6, 15, 130) | O3: RFC 22 §5.2 | RFC 22 plan (#3911) | its IPC$ epic |
 | RFC 20 §4.5's adapter rows for `ErrLogonFailure` and `ErrUnknownPrincipal`, which `Spell` and `Find` also return | O3, E1: SMB's in RFC 22's table, NFS's in RFC 21's | RFC 22 plan (#3911); RFC 21 plan | each plan's error-mapping epic |
-| `AUTH_SYS` and `AUTH_NONE` (RFC 18 §3.2) | NFS is v1.0 (header, O2) | RFC 21 plan | `post-v1`: RFC 21's plan starts |
+| `AUTH_SYS` and `AUTH_NONE` (RFC 18 §3.2) | NFS is v1.0-rc (header, O2) | RFC 21 plan | `post-v1`: RFC 21's plan starts |
 | uid and gid mapping and the mints a claimed uid triggers (RFC 18 §4.3, §5.5); until then a `Claimed` proof answers `ErrAccess` | header, O2, §4.3's `ponytail:` | RFC 21 plan | `post-v1`: RFC 21's plan starts |
 | NFSv4 owner strings (RFC 18 §4.5) and `FuzzOwnerString` | header, §1.4, O2 | RFC 21 plan | `post-v1`: RFC 21's plan starts |
 | `ManageGIDs` | header, O2 | RFC 21 plan | `post-v1`: RFC 21's plan starts |
@@ -1778,7 +1778,7 @@ What the plan knowingly does not build. Each row cites the section that defers i
 | Pass-through's semaphore count and its 5 s waits as settings | §4.3's `ponytail:`, D5: a constant 10 per node, Windows' `MaxConcurrentApi` default, and fixed waits | unowned | a deployment shows sign-ins answered `ErrUnavailable` with the controller below its own limit |
 | Leaving the domain's route and `dfsctl` command: `leave-domain` in RFC 23 §4.1 and §4.5, `409` `not_joined`; its runner kind is epic 7's, as the join's is (#4515) | O5: RFC 18 §3.5 defined the leave after RFC 23's plan was broken down | RFC 23 plan (#4050) | #4515 is scheduled |
 | Deleting the machine password's versions at a leave (RFC 18 §3.5's leave), in a step after its first | RFC 16 §3 has no delete of a whole secret, its current version included, and RFC 13 §7's `Delete` refuses until it has one (`pkg/secrets/delete.go`); until then the versions stay sealed, used by no path while `Join` reads not joined, and a later join prunes them | RFC 16 | RFC 16 §3 gains a whole-secret delete |
-| Interop against a Windows Server domain controller: online and offline join, pass-through, a Windows client's ticket | O11: CI has only Samba AD (§1.5 rule 8) | unowned | v1.0-rc's release candidate is cut |
+| Interop against a Windows Server domain controller: online and offline join, pass-through, a Windows client's ticket | O11: CI has only Samba AD (§1.5 rule 8) | unowned | v1.0's first release candidate that serves SMB is cut |
 | "roles grant nothing" | §1.4: RFC 23 §12's row | RFC 23 plan (#4050) | its epic that runs RFC 23 §12 |
 | Listing every user or group record: machines, unnamed users and unnamed groups, which `ControlPlane.Users` and `ControlPlane.Groups` leave out because they walk the name index (RFC 16 §3; RFC 18 §2.4 gives a machine no name, §5.1 leaves a directory group without one) | E2: no RFC asks for it, and no RFC 23 endpoint lists them; T2.3's `UnnamedPrincipals` conformance case pins the subset | RFC 23 plan (#4050) | an RFC 23 endpoint that lists machines, unnamed users or unnamed groups; the walk it needs is now declared (RFC 16 §3's `ControlPlane.UserRecords` and `GroupRecords`, which `remap-ids` uses under #2985) |
 | The share gate's flavor and Kerberos-level policy and its netgroup allowlist, deleted by RFC 20's epic 1 (its D23), to be re-derived in `internal/vfs/admit` | §6's RFC 20 rows: no epic of this plan builds them | unowned | their owner is ruled on |

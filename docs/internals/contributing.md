@@ -706,9 +706,9 @@ candidate is tagged on `develop` alone and leaves `main` where it is:
 scripts/release.sh 0.38.0          # on an up-to-date develop
 ```
 
-**Versions.** A release named vX.0 has the features of the line before it. So v1.0, the first
-release of the v2 line, has feature parity with 0.x, SMB and offload included, because a v1.0
-without them would break what users run on 0.x today. Any number of release candidates may come
+**Versions.** v1.0, the first release of the v2 line, ships SMB and offload, because a v1.0
+without them would break the workflows users run on 0.x today. It is not full parity with 0.x:
+deduplication (RFC 8 §6.5) and share snapshots (milestone `v1.1`) come later. Any number of release candidates may come
 before a release: `vX.Y.Z-rc1`, `vX.Y.Z-rc2` and so on, each tagged on `develop`. Until the final
 `vX.Y.Z`, only release candidates are released. A release's work is its GitHub milestone (`v1.0`,
 `v1.1`, …); the `v1.0-rc` milestone holds what the first release candidates shipped.

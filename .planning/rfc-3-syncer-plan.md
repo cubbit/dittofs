@@ -35,7 +35,7 @@ Related RFCs, with how far each is in scope:
 **Tracks.** A, B and C, with no owner (§3.4).
 
 **Programme.** The umbrella issue #5488, "offload: RFC 2–5 and the engine's offload part", release
-v1.1. Roadmap epic: #3619. The work builds on the journal-only engine
+v1.0. Roadmap epic: #3619. The work builds on the journal-only engine
 (`.planning/rfc-8-journal-only-engine-plan.md`). #4276's syncer half, composing the syncer in the
 node, is RFC 8 offload plan epic 21's, which closes #4276's row; this plan builds what it composes. The
 synchronisation points shared across #5488 are the RFC 8 offload plan's, and this plan cites them
