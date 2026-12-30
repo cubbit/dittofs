@@ -28,8 +28,8 @@ type dirRef struct {
 //
 // ponytail: held in memory only, so a directory whose deltas were written
 // before the store opened is not here until it is written to again; one
-// never written again keeps its few old deltas, which its Get applies
-// correctly. Find them at open with a share-wide index of directories
+// never written again keeps its few old deltas, which a read of it
+// applies correctly. Find them at open with a share-wide index of directories
 // holding deltas, or a scan of the version index (one key per file, the
 // delta entries longer by their unique suffix), once a restart shows them.
 type unfolded struct {
@@ -87,7 +87,7 @@ type FoldFailure struct {
 }
 
 // FoldDeltas is the shard primary's background fold of the deltas creates,
-// renames and removes write, so a directory's Get and a share's Usage read
+// renames and removes write, so a read of a directory and a share's Usage read
 // few of them: one call folds a batch of each remembered directory's time
 // deltas, up to foldDirsPerCall directories, and a batch of each share
 // shard's usage deltas, and reports More while deltas are left. A caller
@@ -112,7 +112,7 @@ func (n Nodes) FoldDeltas(ctx context.Context) (Folded, error) {
 
 	ns := n.s.Namespace()
 	for d, seq := range batch {
-		tok := n.s.dirStates.token(d.share, d.dir)
+		m := n.s.dirStates.mark()
 		more, done, err := foldDirectory(ctx, ns, d, &fd)
 		if errors.Is(err, entity.ErrStale) {
 			more, done, err = false, true, nil // the directory is gone, its deltas with it
@@ -136,9 +136,9 @@ func (n Nodes) FoldDeltas(ctx context.Context) (Folded, error) {
 		if !done {
 			continue
 		}
-		// The fold's snapshot was taken after tok and left no delta; a
+		// The fold's snapshot was taken after m and left no delta; a
 		// recount writes none.
-		n.s.dirStates.markClean(tok)
+		n.s.dirStates.markClean(m, d)
 		u.mu.Lock()
 		if u.dirs[d] == seq {
 			delete(u.dirs, d)

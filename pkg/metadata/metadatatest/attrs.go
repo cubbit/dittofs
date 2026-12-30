@@ -1255,6 +1255,65 @@ func testDirectoryTimeSet(t *testing.T, kvo Opener) {
 	}
 }
 
+// RFC 16 §4.4: every read that answers a directory's attributes answers
+// Get's, before a fold too: the times, version and subdirectory count an entry
+// made in it moved, not those of its record.
+func testDirectoryReadsAgree(t *testing.T, kvo Opener) {
+	f := newFS(t, kvo, entity.FoldIdentity)
+	files, ns := f.s.Files(), f.s.Namespace()
+	past := time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
+	dir, _ := f.create(f.admin, f.root, "d", directory(0o755))
+	for _, h := range []entity.Handle{f.root, dir} {
+		must(t, errOf(files.SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithModify(past), nil, nil, nil)))
+	}
+	f.create(f.admin, dir, "sub", directory(0o755))
+	f.create(f.admin, f.root, "other", directory(0o755))
+
+	name := []byte("d")
+	for _, c := range []struct {
+		name string
+		of   entity.Handle
+		read func() (entity.File, error)
+	}{
+		{"Lookup", dir, func() (entity.File, error) {
+			_, d, err := ns.Lookup(ctx, f.admin, f.root, name)
+			return d, err
+		}},
+		{"LookupEntry", dir, func() (entity.File, error) {
+			l, err := ns.LookupEntry(ctx, f.admin, f.root, name)
+			return l.File, err
+		}},
+		{"Named", dir, func() (entity.File, error) {
+			d, _, err := ns.Named(ctx, f.root, name)
+			return d, err
+		}},
+		{"EntriesPlus", dir, func() (entity.File, error) {
+			for l, err := range ns.EntriesPlus(ctx, f.admin, f.root, 0) {
+				if err != nil || string(l.Entry.Name) == "d" {
+					return l.File, err
+				}
+			}
+			return entity.File{}, nil
+		}},
+		{"Root", f.root, func() (entity.File, error) {
+			_, d, err := files.Root(ctx, f.admin, f.share.ID)
+			return d, err
+		}},
+	} {
+		got, err := c.read()
+		must(t, err)
+		want, err := files.Get(ctx, f.admin, c.of)
+		must(t, err)
+		if !want.Modify.After(past) {
+			t.Fatalf("Get after a mkdir in the directory: Modify %v, want later than the %v set before it", want.Modify, past)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s of a directory changed since its last fold: modify %v change %v version %d subdirs %d, want Get's %v %v %d %d", c.name,
+				got.Modify, got.Change, got.Version.Counter(), got.Subdirs, want.Modify, want.Change, want.Version.Counter(), want.Subdirs)
+		}
+	}
+}
+
 // A read-only share grant refuses every attribute change, a privileged
 // caller's too: privilege skips the file's mode and ACL, never the grant.
 // The flags of an immutable file, which only privilege may change, are

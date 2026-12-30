@@ -1090,7 +1090,8 @@ A lookup **MUST** be O(log *n*) or better in the number of entries in the
 directory, and **MUST NOT** be answered by enumerating it. A backend that
 answers lookup with a scan turns every path resolution into a directory read,
 so a deep path in a large tree costs the sum of every directory along it. A
-lookup reads the entry, then the file it names: two reads, which is the price
+lookup reads the entry, then the file it names: two reads, and for a directory
+the scan of its deltas that [§2.5](#2.5%20Where%20%60size%60%20lives) gives `Files.Get`, which is the price
 of the split [§2.2](#2.2%20Entry) keeps for handles and hard links.
 
 Resolution of a multi-component path is the caller's loop over this operation,
@@ -1162,7 +1163,9 @@ A listing **MUST** be answered by a scan bounded by the entries returned —
 O(log *n* + results) — never by reading the directory whole to return a page of
 it. `EntriesPlus` serves listings that return attributes with each name: it
 **MUST** read the children's File records in batches, not
-one read per name.
+one read per name. A child directory's time deltas not yet folded
+([§9.2](#9.2%20Timestamps)) are read beside its record, one scan for each child directory
+not known to hold none.
 
 `.` and `..` are synthesised at the boundary that needs them, from the directory
 itself and its `Parent` ([§2.1](#2.1%20File)). They **MUST NOT** be stored, because a stored
@@ -3000,7 +3003,7 @@ interfaces of [§11.1](#11.1%20Interface) and never read a key.
 | --- | --- |
 | [§2.2](#2.2%20Entry) entry records | Create *N* entries in one directory. Assert records **written** per create is constant in *N*. A correctness assertion on the resulting listing passes a quadratic implementation. |
 | [§3.1](#3.1%20Lookup%20resolves%20a%20name%20to%20a%20file%2C%20and%20that%20is%20all%20it%20does) lookup | Assert records **read** per lookup grow at most logarithmically in *N*. |
-| [§3.4](#3.4%20Enumeration) listing | Assert records read per page are bounded by the page size, and that `EntriesPlus` issues batched reads, not one per entry. |
+| [§3.4](#3.4%20Enumeration) listing | Assert records read per page are bounded by the page size, and that `EntriesPlus` issues batched reads, not one per entry, but for a scan of each child directory not known to hold no unfolded delta. |
 | [§2.5](#2.5%20Where%20%60size%60%20lives) `GetAttr` | Assert one record read for a regular file with no uncommitted writes, and for a directory with no unfolded delta. |
 | [§9.2](#9.2%20Timestamps) directory times | 64 clients create in one directory. Assert no transaction reads the directory's record to update its times. |
 | [§6.4](#6.4%20Resolution%20does%20not%20touch%20the%20namespace) resolution | Assert handle resolution reads no entry record, at any path depth. |

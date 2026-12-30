@@ -35,18 +35,19 @@ func (n Namespace) Entries(ctx context.Context, id entity.Identity, dir entity.H
 	return n.list(ctx, id, dir, after, false)
 }
 
-// EntriesPlus is Entries with each child's File.
+// EntriesPlus is Entries with each child's File, as Get reads it.
 func (n Namespace) EntriesPlus(ctx context.Context, id entity.Identity, dir entity.Handle, after uint64) iter.Seq2[Listed, error] {
 	return n.list(ctx, id, dir, after, true)
 }
 
 // LookupEntry is the one entry EntriesPlus would yield for name, compared as
 // Lookup compares it, under its stored spelling: one entry read and one file
-// read, after the caller's list right on dir is checked, not the traverse
+// read, as Get reads it, after the caller's list right on dir is checked, not the traverse
 // right Lookup asks. A name no entry of the share can have, "." and ".."
 // among them, is not found, as any other name a listing does not yield.
 func (n Namespace) LookupEntry(ctx context.Context, id entity.Identity, dir entity.Handle, name []byte) (l Listed, err error) {
 	defer opError(&err, "lookup entry", dir, name)
+	m := n.s.dirStates.mark()
 	err = n.s.kv.View(ctx, func(r kv.Reader) error {
 		share, d, err := dirIn(r, dir)
 		if err != nil {
@@ -77,6 +78,9 @@ func (n Namespace) LookupEntry(ctx context.Context, id entity.Identity, dir enti
 				return merrs.NewNotFoundError(string(name), "entry")
 			}
 		}
+		if f, err = n.s.current(r, m, f); err != nil {
+			return err
+		}
 		l = Listed{Entry: e, Cookie: b.digest.Digest(b.fold.Fold(e.Name)), File: f}
 		return nil
 	})
@@ -90,9 +94,20 @@ func (n Namespace) list(ctx context.Context, id entity.Identity, dir entity.Hand
 	return func(yield func(Listed, error) bool) {
 		for {
 			var page []Listed
+			m := n.s.dirStates.mark()
 			err := n.s.kv.View(ctx, func(r kv.Reader) (err error) {
-				page, err = listPage(r, id, dir, after, plus, n.hides(id))
-				return err
+				if page, err = listPage(r, id, dir, after, plus, n.hides(id)); err != nil || !plus {
+					return err
+				}
+				for i := range page {
+					if page[i].hidden {
+						continue
+					}
+					if page[i].File, err = n.s.current(r, m, page[i].File); err != nil {
+						return err
+					}
+				}
+				return nil
 			})
 			if err != nil {
 				yield(Listed{}, err)
