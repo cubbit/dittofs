@@ -876,6 +876,22 @@ func (e *Engine) OnQueueEvent(f func(event string) bool) {
 	e.seams.dropping.Store(&f)
 }
 
+// ForgetSettings takes e back to before its first Apply.
+func (e *Engine) ForgetSettings() {
+	e.settings.Store(nil)
+}
+
+// SetPressure turns pressure on or off in the work queue of every journal.
+func (e *Engine) SetPressure(on bool) {
+	e.gcMu.Lock()
+	gcs := slices.Collect(maps.Values(e.gcs))
+	e.gcMu.Unlock()
+
+	for _, g := range gcs {
+		g.queue.pressure(on)
+	}
+}
+
 // OnWorkTenant sets f to run before each SetTenant of a work queue, with its
 // ctx, its source's name and what it sends. It answers nothing.
 func (e *Engine) OnWorkTenant(

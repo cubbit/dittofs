@@ -52,8 +52,9 @@ const (
 // The retry bounds a share is added with before the first Apply, as the
 // scheduler takes no tenant without them.
 const (
-	retryMinUnset = time.Second
-	retryMaxUnset = time.Minute
+	retryMinUnset         = time.Second
+	retryMaxUnset         = time.Minute
+	retryMaxPressureUnset = 5 * time.Second
 )
 
 // workHooks are a test's hooks on every journal's queue, unset in production.
@@ -88,7 +89,15 @@ type journalQueue struct {
 	sources [workSources]workSource
 	dirtied atomic.Int64 // the Dirty events
 	ticks   atomic.Int64 // the age ticks
+	changes atomic.Int64 // the changes of pressure
 	tick    ageTick
+
+	// pressed is whether pressure is on. It is set under mu, so of two sends of
+	// a share's retry bounds the later follows the state in force, and read
+	// without it by a write.
+	pressed atomic.Bool
+	// changed is set by a change of pressure the tick's goroutine has not seen.
+	changed atomic.Bool
 
 	// mu guards the fields below. It is held across a re-send and a cancel,
 	// so a share dropped is sent nothing more, and across no Rebuild.
@@ -103,7 +112,7 @@ type journalQueue struct {
 type ageTick struct {
 	ctx    context.Context // ended as a stop of the queue begins
 	cancel context.CancelFunc
-	wake   chan struct{} // holds one request to read the shares' maximum ages again
+	wake   chan struct{} // holds one request to read the shares and the pressure again
 	loop   sync.WaitGroup
 }
 
@@ -224,17 +233,26 @@ func workKey(shard entity.ShardID, kind uint8, file [16]byte) workqueue.Key {
 	}
 }
 
-// retryTenant is what every share is sent to every source as: the offload
-// retry bounds in force, and the weight newJournalQueue's decision gives.
-func (e *Engine) retryTenant() workqueue.Tenant {
+// retryTenant is what every share is sent to source i as: the offload retry
+// bounds in force, and the weight newJournalQueue's decision gives. Pressure
+// lowers the cap of an offload, which frees room in the journal, and not that
+// of a removal (RFC 8 §6.1). Every shard counts as put-healthy, as no share
+// has a store here to be unhealthy.
+func (q *journalQueue) retryTenant(i int) workqueue.Tenant {
 	t := workqueue.Tenant{
 		Weight:     shareWeight,
 		BackoffMin: retryMinUnset,
 		BackoffMax: retryMaxUnset,
 	}
+	pressed := retryMaxPressureUnset
 
-	if s := e.settings.Load(); s != nil {
+	if s := q.e.settings.Load(); s != nil {
 		t.BackoffMin, t.BackoffMax = s.OffloadRetryMin, s.OffloadRetryMax
+		pressed = s.OffloadRetryMaxPressure
+	}
+
+	if i == offloadWork && q.pressed.Load() {
+		t.BackoffMax = pressed
 	}
 
 	return t
@@ -342,7 +360,7 @@ func (q *journalQueue) addTo(i int, shard entity.ShardID, s *queueShare) error {
 		return nil
 	}
 
-	t := q.e.retryTenant()
+	t := q.retryTenant(i)
 	q.mu.Unlock()
 
 	err := q.send(i, shard, t)
@@ -387,7 +405,7 @@ func (q *journalQueue) send(i int, shard entity.ShardID, t workqueue.Tenant) err
 // SetTenant must find the tenant: one it does not hold is added and rebuilt in
 // this call, and the offload source's Rebuild waits for mu.
 func (q *journalQueue) resend(i int, shard entity.ShardID, s *queueShare) error {
-	t := q.e.retryTenant()
+	t := q.retryTenant(i)
 	if t == s.sent[i] {
 		return nil
 	}
@@ -523,7 +541,8 @@ func (q *journalQueue) dirty(b *binding, f dirtyFile, now time.Time) {
 // is full, and an age tick finds the rest again.
 func (q *journalQueue) offer(b *binding, now time.Time, files ...dirtyFile) {
 	stats := journalStats{
-		Workers: q.e.uploadWorkers,
+		Workers:  q.e.uploadWorkers,
+		Pressure: q.pressed.Load(),
 	}
 	view := shareView{
 		Share:  b.share.ID,
@@ -557,8 +576,9 @@ func (q *journalQueue) post(i int, key workqueue.Key) bool {
 
 // The events of a work queue, as Stats counts them.
 const (
-	eventDirty   = "dirty"
-	eventAgeTick = "age_tick"
+	eventDirty    = "dirty"
+	eventAgeTick  = "age_tick"
+	eventPressure = "pressure"
 )
 
 // losesEvent asks a test's seam whether to lose an event of a work queue.
@@ -575,8 +595,9 @@ func (q *journalQueue) events() map[string]int64 {
 	}
 
 	return map[string]int64{
-		eventDirty:   q.dirtied.Load(),
-		eventAgeTick: q.ticks.Load(),
+		eventDirty:    q.dirtied.Load(),
+		eventAgeTick:  q.ticks.Load(),
+		eventPressure: q.changes.Load(),
 	}
 }
 
@@ -595,8 +616,8 @@ func (q *journalQueue) startTick() {
 	go q.runTicks()
 }
 
-// wakeTick has the age tick read the shares' maximum ages again: a share was
-// bound or dropped, or its maximum age changed. It never blocks.
+// wakeTick has the age tick's goroutine read again what it runs by: a share was
+// bound or dropped, its maximum age changed, or pressure did. It never blocks.
 func (q *journalQueue) wakeTick() {
 	if q == nil {
 		return
@@ -608,7 +629,9 @@ func (q *journalQueue) wakeTick() {
 	}
 }
 
-// runTicks runs an age tick each tickPeriod until the queue stops.
+// runTicks runs an age tick each tickPeriod until the queue stops, and one at a
+// change of pressure, as pressure's decision limits them. It sends the shares
+// the retry cap each change gives, and again at each tick under pressure.
 //
 // decision: one tick serves every share of the journal, at a quarter of the
 // smallest offload.max_age among those bound, where RFC 8 §6.1 runs one timer
@@ -625,6 +648,9 @@ func (q *journalQueue) runTicks() {
 	var (
 		timer <-chan struct{} // nil while no tick is armed
 		due   time.Duration   // when the armed tick runs, on the clock's Elapsed
+		// The last tick a change of pressure ran, if any did.
+		ranAt time.Duration
+		ran   bool
 	)
 
 	for {
@@ -638,6 +664,16 @@ func (q *journalQueue) runTicks() {
 			timer, due = q.e.d.Clock.After(period), now+period
 		}
 
+		if q.changed.Swap(false) {
+			q.apply()
+
+			if period != 0 && (!ran || now-ranAt >= period) {
+				ranAt, ran = now, true
+
+				q.ageTick()
+			}
+		}
+
 		select {
 		case <-q.tick.ctx.Done():
 			return
@@ -645,9 +681,47 @@ func (q *journalQueue) runTicks() {
 		case <-timer:
 			timer = nil
 
+			if q.pressed.Load() {
+				q.apply()
+			}
+
 			q.ageTick()
 		}
 	}
+}
+
+// pressure sets whether the journal is under capacity pressure, for the
+// Pressure(on) and Pressure(off) events of RFC 8 §6.1: while it is on, every
+// file with dirty bytes is due and a failed offload is retried sooner. Setting
+// the state it has does nothing. It reads no journal and sends nothing itself:
+// a change is handed to the age tick's goroutine, so a write may call it.
+//
+// decision: of RFC 8 §6.1's "runs the age tick at once, at most once per tick
+// period", the limit counts only the ticks a change ran. A periodic one ran
+// within the last period at any time, so counting those too would leave no
+// change a tick of its own. The next change runs one again once exactly a period
+// has passed. One held back waits for the next periodic tick, and a change to
+// off is limited as one to on. Overturned if the ticks of a journal that hovers
+// at its threshold show in a profile.
+//
+// decision: it lands before its callers. The capacity checks that turn pressure
+// on and off come later, and call this.
+func (q *journalQueue) pressure(on bool) {
+	if q == nil {
+		return
+	}
+
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	if q.pressed.Load() == on {
+		return
+	}
+
+	q.pressed.Store(on)
+	q.changes.Add(1)
+	q.changed.Store(true)
+	q.wakeTick()
 }
 
 // tickPeriod is a quarter of the smallest maximum age among the shares bound,

@@ -2363,3 +2363,260 @@ func TestALateAttachStartsNoAgeTickAfterClose(t *testing.T) {
 		}
 	})
 }
+
+// wantPressure fails unless the journal's pressure changed n times so far and
+// its age tick ran ticks times.
+func (r *workRig) wantPressure(t *testing.T, when string, n, ticks int64) {
+	t.Helper()
+	synctest.Wait()
+
+	if got := r.e.Stats().Journals[bubbleDevice].QueueEvents["pressure"]; got != n {
+		t.Errorf("%s: %d changes of pressure, want %d", when, got, n)
+	}
+
+	r.wantTicks(t, when, ticks)
+}
+
+// Pressure is a state: setting the one it has does nothing. A change runs one
+// age tick at once, unless another change ran one within a tick's period, and
+// leaves the periodic ticks where they were.
+func TestAChangeOfPressureRunsOneTickAtOnce(t *testing.T) {
+	workBubble(t, 1, func(t *testing.T, r *workRig) {
+		s := r.aged(0, 4*time.Second)
+		r.start(t, s)
+		r.step(time.Second)
+		r.wantPressure(t, "at 1 s", 0, 1)
+		r.step(400 * time.Millisecond)
+
+		f := r.small(t, s)
+		r.wantDelivered(t, "before pressure", s)
+
+		for range 1000 {
+			r.e.SetPressure(true)
+		}
+
+		r.wantPressure(t, "on a thousand times at 1.4 s", 1, 2)
+		r.wantDelivered(t, "on at 1.4 s", s, f)
+
+		r.e.SetPressure(false)
+		r.wantPressure(t, "off at 1.4 s", 2, 2)
+		r.e.SetPressure(true)
+		r.wantPressure(t, "on again at 1.4 s", 3, 2)
+
+		r.step(500 * time.Millisecond)
+		r.wantPressure(t, "at 1.9 s", 3, 2)
+		r.step(100 * time.Millisecond)
+		r.wantPressure(t, "the periodic tick at 2 s", 3, 3)
+
+		r.step(400 * time.Millisecond)
+		r.e.SetPressure(false)
+		r.wantPressure(t, "off a period after the last change's tick", 4, 4)
+		r.e.SetPressure(true)
+		r.wantPressure(t, "on right after", 5, 4)
+
+		if err := r.drop(s); err != nil {
+			t.Fatal(err)
+		}
+
+		r.step(time.Minute)
+		r.e.SetPressure(false)
+		r.wantPressure(t, "off with no share bound", 6, 4)
+
+		r.e.CloseGroupCommits()
+		r.e.SetPressure(true) // a journal whose queue is gone takes no change
+	})
+}
+
+// wantCaps fails unless, since the last call, each of shares was sent once to
+// the offload source with the retry cap limit, and none to the removal one.
+func (r *workRig) wantCaps(
+	t *testing.T,
+	when string,
+	limit time.Duration,
+	shares ...engine.Share,
+) {
+	t.Helper()
+	synctest.Wait()
+
+	sends := r.taken()
+
+	for _, s := range shares {
+		if n := sentTo(sends, offloadSource, s); n != 1 {
+			t.Errorf("%s: %d sends to offload for shard %d, want 1", when, n, s.Shard)
+		}
+	}
+
+	if len(sends) != len(shares) {
+		t.Errorf("%s: sent %+v, want one send for each of %d shares", when, sends, len(shares))
+	}
+
+	for _, s := range sends {
+		if s.source != offloadSource || s.tenant.BackoffMax != limit {
+			t.Errorf("%s: sent %+v to %s, want the cap %v to offload alone",
+				when, s.tenant, s.source, limit)
+		}
+	}
+}
+
+// Pressure lowers the retry cap of each share's offload work and restores it
+// as it ends, whether or not the change runs a tick. Removals keep their cap.
+func TestPressureLowersTheOffloadRetryCap(t *testing.T) {
+	low, high := enginetest.Settings.OffloadRetryMaxPressure, enginetest.Settings.OffloadRetryMax
+
+	t.Run("on and off", func(t *testing.T) {
+		workBubble(t, 2, func(t *testing.T, r *workRig) {
+			r.start(t, r.shares...)
+			r.taken()
+
+			for _, when := range []string{"with a tick", "with none"} {
+				r.e.SetPressure(true)
+				r.wantCaps(t, "on "+when, low, r.shares...)
+				r.e.SetPressure(false)
+				r.wantCaps(t, "off "+when, high, r.shares...)
+			}
+		})
+	})
+
+	t.Run("before the first Apply", func(t *testing.T) {
+		workBubble(t, 1, func(t *testing.T, r *workRig) {
+			r.e.ForgetSettings()
+			r.start(t, r.shares[0])
+			r.taken()
+
+			r.e.SetPressure(true)
+			r.wantCaps(t, "on", 5*time.Second, r.shares[0])
+			r.e.SetPressure(false)
+			r.wantCaps(t, "off", time.Minute, r.shares[0])
+		})
+	})
+
+	t.Run("an Apply while on", func(t *testing.T) {
+		workBubble(t, 1, func(t *testing.T, r *workRig) {
+			s := r.shares[0]
+			r.start(t, s)
+			r.e.SetPressure(true)
+			synctest.Wait()
+			r.taken()
+
+			settings, normal := changedRetry()
+			pressed := normal
+			pressed.BackoffMax = settings.OffloadRetryMaxPressure
+
+			if err := r.e.Apply(settings); err != nil {
+				t.Fatal(err)
+			}
+
+			want := []workSend{
+				{source: offloadSource, shard: s.Shard, tenant: pressed},
+				{source: removalSource, shard: s.Shard, tenant: normal},
+			}
+			if got := r.taken(); !slices.Equal(got, want) {
+				t.Errorf("Apply sent %+v, want %+v", got, want)
+			}
+
+			r.e.SetPressure(false)
+			r.wantCaps(t, "off", settings.OffloadRetryMax, s)
+		})
+	})
+
+	t.Run("a share bound while on", func(t *testing.T) {
+		workBubble(t, 2, func(t *testing.T, r *workRig) {
+			r.start(t, r.shares[0])
+			r.e.SetPressure(true)
+			synctest.Wait()
+			r.taken()
+			r.bind(t, r.shares[1])
+
+			got := map[string]time.Duration{}
+			for _, s := range r.taken() {
+				got[s.source] = s.tenant.BackoffMax
+			}
+
+			want := map[string]time.Duration{
+				offloadSource: low,
+				removalSource: high,
+			}
+			if !maps.Equal(got, want) {
+				t.Errorf("the new share was sent the caps %v, want %v", got, want)
+			}
+		})
+	})
+
+	t.Run("on during a Start", func(t *testing.T) {
+		workBubble(t, 1, func(t *testing.T, r *workRig) {
+			s := r.shares[0]
+			g, _ := r.heldSend(t, func(s workSend) bool {
+				return s.source == removalSource
+			})
+
+			started := async(func() error {
+				return r.e.Start(context.Background(), []engine.Share{s})
+			})
+
+			reachedGate(t, "the removal add", g)
+			r.taken()
+			r.e.SetPressure(true)
+			r.wantCaps(t, "while the adds go on", low)
+			g.open()
+
+			if err := returned(t, "Start", started); err != nil {
+				t.Fatalf("Start = %v", err)
+			}
+
+			r.wantCaps(t, "once they ended", low, s)
+		})
+	})
+
+	t.Run("a cap that changed with no event", func(t *testing.T) {
+		workBubble(t, 2, func(t *testing.T, r *workRig) {
+			a, b := r.aged(0, 4*time.Second), r.aged(1, 4*time.Second)
+			r.start(t, a, b)
+
+			settings := enginetest.Settings
+			settings.OffloadRetryMaxPressure = 7 * time.Second
+
+			if err := r.e.Apply(settings); err != nil {
+				t.Fatal(err)
+			}
+
+			r.taken()
+			r.e.SetPressure(true)
+			r.wantCaps(t, "on", settings.OffloadRetryMaxPressure, a, b)
+
+			r.e.ForgetSettings() // the cap is 5 s again, and nothing says so
+			r.wantCaps(t, "before a tick", 0)
+			r.step(time.Second)
+			r.wantCaps(t, "the next tick", 5*time.Second, a, b)
+			r.step(time.Second)
+			r.wantCaps(t, "the tick after", 0)
+		})
+	})
+}
+
+// Under pressure a write offers its file however few its bytes, with no time
+// passed. Once pressure is off the next one waits for its maximum age.
+func TestAWriteUnderPressureOffersASmallFile(t *testing.T) {
+	workBubble(t, 1, func(t *testing.T, r *workRig) {
+		s := r.aged(0, 4*time.Second)
+		r.start(t, s)
+		r.e.SetPressure(true)
+		r.wantPressure(t, "on", 1, 1)
+
+		pressed := r.small(t, s)
+		r.wantDelivered(t, "written under pressure", s, pressed)
+		r.offload(t, s, pressed, 1)
+
+		r.e.SetPressure(false)
+		synctest.Wait()
+
+		later := r.small(t, s)
+
+		for range 3 {
+			r.step(time.Second)
+		}
+
+		r.wantDelivered(t, "written after, younger than the maximum age", s, pressed)
+		r.step(time.Second)
+		r.wantDelivered(t, "written after, at the maximum age", s, pressed, later)
+	})
+}
