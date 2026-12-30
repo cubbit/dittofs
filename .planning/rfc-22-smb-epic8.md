@@ -796,7 +796,8 @@ A suggestion only: one pull request per subtask works as well.
   (E7, E8 and E12): no subtask here records them, and they land with the first of those epics whose
   code reaches RFC 20's recorder.
 - **O9. Settled** by [RFC 22 §12.2](../docs/internals/rfcs/rfc-22-smb.md#12.2%20Case): a buffer that holds
-  an entry's fixed part and not its first name is `STATUS_INFO_LENGTH_MISMATCH`.
+  an entry's fixed part and not its first name is `STATUS_INFO_LENGTH_MISMATCH`, from what Samba
+  answers and without the Windows capture this point asked for.
 - **O10. Settled** by [RFC 17 §5.3](../docs/internals/rfcs/rfc-17-vfs.md#5.3%20Open%20and%20close): `AttrChange.IgnoreReadOnly`
   and `AttrChange.DeleteNow` beside `DeleteOnClose`; RFC 22 §16.3 maps every `DispositionEx` flag.
 - **O11. Settled** by [RFC 22 §12.2](../docs/internals/rfcs/rfc-22-smb.md#12.2%20Case) (`.` and `..`) and its Appendix G

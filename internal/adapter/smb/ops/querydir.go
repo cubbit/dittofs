@@ -86,7 +86,9 @@ func entries[E any, P interface {
 // decision: an entry of a file that is no reparse point has an EaSize of 0
 // whatever extended attributes the file has, where Samba counts them, since that
 // takes a service call for each entry of a listing. The file's own classes tell
-// it. Overturned if a client is found that goes by a listing's.
+// it, and smbtorture's smb2.dir.find fails on a file that has some, as it compares
+// the two. Overturned if a client is found that goes by a listing's: the size is
+// then kept with the entry, as NTFS does.
 var dirClasses = map[uint8]dirClass{
 	wire.FileDirectoryInfo: entries(vfs.EntryFile, func(l listed) wire.DirectoryEntry {
 		return wire.DirectoryEntry{
@@ -163,9 +165,9 @@ func queryDirectoryBound(_ *core.Request, a *queryDirectoryRequest, _ int) (int,
 // 3.3.4.4 sends as an error with no entry, so its client could not go on past
 // it. Overturned if a capture of Windows shows the cut name sent.
 //
-// ponytail: a scan starts over when it is refused or outlasts its request, so a
-// pattern that matches nothing in a directory too large to read in one never
-// ends. Keep how far it read once such a directory is seen.
+// ponytail: a scan that found nothing before it was refused or outlasted its
+// request starts over, so a pattern that matches nothing in a directory too large
+// to read in one never ends. Keep how far it read once such a directory is seen.
 func (h *Handlers) queryDirectory(ctx context.Context, r *core.Request, a queryDirectoryRequest) (queryInfoResponse, error) {
 	s := r.State.(*protocol.State)
 	o, err := openOf(s, wire.FileID{Persistent: a.Persistent, Volatile: a.Volatile})
@@ -232,20 +234,45 @@ type lister struct {
 	class   dirClass
 	pattern *translate.Pattern
 
-	kept, length int // the entries found for the answer, and its length
-	charge       resources.Reservation
+	length int   // the answer's
+	held   int64 // what its entries hold
+	charge resources.Reservation
 }
 
-// entryCost is what an entry held for an answer is charged: its file and its
-// name as the service answers them, and its place in the answer.
+// entryCost is what an entry about to be read is charged: its file and its name as
+// the service answers them.
 //
 // ponytail: it is flat, so an entry of a name past about 150 characters holds
-// more, twice it at most. Charge each its own once listings of such names show
+// more, twice it at most. Read fewer at a time once listings of such names show
 // in the node's memory.
 const entryCost = 1 << 10
 
+// What an entry the answer keeps is charged: for its places in the listing and in
+// the answer, for its file, and for each copy of its name.
+const (
+	placeCost  = 256
+	fileCost   = 512
+	nameCopies = 3
+)
+
+// keep adds es, which the client's buffer takes, to the answer.
+func (l *lister) keep(es []vfs.DirEntry) {
+	for _, e := range es {
+		l.length = l.after(l.length, e)
+		l.held += int64(placeCost + nameCopies*len(e.Name))
+		if e.File != nil {
+			l.held += fileCost
+		}
+	}
+}
+
+// after is where e ends in the client's buffer when the entry before it ends at end.
+func (l *lister) after(end int, e vfs.DirEntry) int {
+	return (end+entryAlign-1)&^(entryAlign-1) + l.class.fixed + codeUnit*len(utf16.Encode([]rune(string(e.Name))))
+}
+
 // How many entries one ReadDir is asked for: as many as the client's buffer
-// could take, within these.
+// could take, within these, and the least for a client that asks for one entry.
 //
 // ponytail: the entries of a page the buffer had no room for are read again by
 // the next query. Size a page by the names' usual length if that shows in a
@@ -260,17 +287,20 @@ const entryAlign = align8
 
 // list is the entries from scan on that answer a query, each under the name SMB
 // shows: as many as fit in room bytes, or with single the first of them; and how
-// far the enumeration then is. A first entry that does not fit is errInfoRoom.
+// far the enumeration then is. A first entry that does not fit is errInfoRoom. A
+// page that fails after others were read ends the answer with theirs: the next
+// query starts at it.
 func (l *lister) list(ctx context.Context, scan protocol.Scan, room int, single bool) ([]vfs.DirEntry, protocol.Scan, error) {
-	var found []vfs.DirEntry
-	end := 0 // of the entries found, in the client's buffer
-	size := func(e vfs.DirEntry) int {
-		before := end
-		end = (end+entryAlign-1)&^(entryAlign-1) + l.class.fixed + codeUnit*len(utf16.Encode([]rune(string(e.Name))))
-		return end - before
+	most := min(max(room/l.class.fixed, leastPage), mostPage)
+	if single {
+		most = leastPage
 	}
+	var found []vfs.DirEntry
 	for !scan.Done {
-		p, err := l.page(ctx, scan, min(max(room/l.class.fixed, leastPage), mostPage))
+		p, err := l.page(ctx, scan, most)
+		if err != nil && len(found) > 0 {
+			break
+		}
 		if err != nil {
 			return nil, scan, err
 		}
@@ -278,9 +308,14 @@ func (l *lister) list(ctx context.Context, scan protocol.Scan, room int, single 
 		if single {
 			es = es[:firstRun(es)]
 		}
-		n := translate.Fit(es, room-end, size)
+		end := l.length
+		n := translate.Fit(es, room-end, func(e vfs.DirEntry) int {
+			before := end
+			end = l.after(end, e)
+			return end - before
+		})
 		found = append(found, es[:n]...)
-		l.kept = len(found)
+		l.keep(es[:n])
 		if n < len(p.Entries) {
 			if len(found) == 0 {
 				return nil, scan, fmt.Errorf("%w: %d bytes for a whole entry", errInfoRoom, room)
@@ -295,17 +330,19 @@ func (l *lister) list(ctx context.Context, scan protocol.Scan, room int, single 
 			break
 		}
 	}
-	l.length = min(end, room)
 	return found, scan, nil
 }
 
 // readDir is one page of the directory as the service answers it, charged with
-// what the answer keeps already, before it is read.
-func (l *lister) readDir(ctx context.Context, after vfs.Cursor, most int) (p vfs.Page, err error) {
-	l.charge.Release()
-	if l.charge, err = l.h.chargeBeside(ctx, l.call, int64(l.kept+most)*entryCost); err != nil {
+// what the answer keeps already, before it is read. One with no room leaves what
+// is kept charged as it was.
+func (l *lister) readDir(ctx context.Context, after vfs.Cursor, most int) (vfs.Page, error) {
+	charge, err := l.h.chargeBeside(ctx, l.call, l.held+int64(most)*entryCost)
+	if err != nil {
 		return vfs.Page{}, err
 	}
+	l.charge.Release()
+	l.charge = charge
 	return l.vfs.ReadDir(ctx, l.call, l.dir, after, most, l.class.want)
 }
 
@@ -392,7 +429,7 @@ func (l *lister) dots(ctx context.Context, after vfs.Cursor) (vfs.Page, error) {
 		return l.pattern.Match(name)
 	}
 	add := func(name string, at vfs.Cursor, f vfs.File) {
-		p.Entries = append(p.Entries, vfs.DirEntry{Name: []byte(name), Cursor: at, Number: f.Number, File: &f})
+		p.Entries = append(p.Entries, vfs.DirEntry{Name: []byte(name), Cursor: at, Number: f.Number, Type: f.Type, File: &f})
 	}
 	if after < protocol.ListedDot && matches(".") {
 		f, err := l.vfs.GetAttr(ctx, l.call, l.dir)
@@ -416,18 +453,18 @@ func (l *lister) dots(ctx context.Context, after vfs.Cursor) (vfs.Page, error) {
 // information is es as the class tells of them.
 //
 // decision: an entry whose file the caller may not read of, one who may list the
-// directory and not traverse it, is listed with its name and number, no size, no
-// time and no attribute, as readdir tells them, where Samba leaves it out.
+// directory and not traverse it, is listed with its name, number and type, no
+// size, no time and no marker, as readdir tells them, where Samba leaves it out.
 // Overturned if a client is found that takes the zeros for the file's own.
 func (l *lister) information(es []vfs.DirEntry) information {
 	ls := make([]listed, len(es))
 	for i, e := range es {
 		ls[i] = listed{name: string(e.Name), number: e.Number, id: translate.FileID128(l.tree.FileIDHigh, e.Number)}
-		if e.File == nil {
-			continue
+		ls[i].Attributes = translate.TypeAttributes(e.Type)
+		if e.File != nil {
+			ls[i].FileInfo = translate.SMBFileInfo(*e.File)
 		}
-		ls[i].FileInfo = translate.SMBFileInfo(*e.File)
-		if e.File.Type == vfs.TypeSymlink {
+		if e.Type == vfs.TypeSymlink {
 			ls[i].tag = wire.ReparseTagSymlink
 		}
 	}

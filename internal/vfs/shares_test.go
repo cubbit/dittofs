@@ -1221,8 +1221,9 @@ func TestAPausedSharesMountIsListedWhateverIsAsked(t *testing.T) {
 	}
 }
 
-// A share's mount lists with its pseudo directory's number, the file id it
-// is mounted on, whether or not the listing asks for the share root's File.
+// A share's mount lists as a directory with its pseudo directory's number, the
+// file id it is mounted on, whether or not the listing asks for the share root's
+// File.
 func TestAMountListsWithItsPseudoNumber(t *testing.T) {
 	s := newShares(t, nil, nil)
 	ctx := t.Context()
@@ -1238,6 +1239,9 @@ func TestAMountListsWithItsPseudoNumber(t *testing.T) {
 	}
 	if a, b := h.Entries[0].Number, f.Entries[0].Number; a == 0 || a != b {
 		t.Errorf("the mount numbered %d by handle and %d with attributes, want one non-zero number", a, b)
+	}
+	if a, b := h.Entries[0].Type, f.Entries[0].Type; a != entity.Directory || b != entity.Directory {
+		t.Errorf("the mount's type is %v by handle and %v with attributes, want a directory's", a, b)
 	}
 }
 
