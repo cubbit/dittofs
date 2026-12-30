@@ -12,6 +12,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/smbclient"
 	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
+	"github.com/cubbit/dittofs/pkg/adapter"
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
 )
@@ -113,6 +114,12 @@ type watched struct {
 func watch(t *testing.T) *watched {
 	t.Helper()
 	d, svc := withPassword(t)
+	return watchOver(t, d, svc)
+}
+
+// watchOver is watch of a directory of svc's share, on a server over d.
+func watchOver(t *testing.T, d adapter.Deps, svc *memory.Service) *watched {
+	t.Helper()
 	w := &watched{
 		mem: svc, admin: svc.Admin(),
 		calls: &watchCalls{Service: svc, ended: make(chan vfs.WatchID, 1<<12)},

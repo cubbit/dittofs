@@ -89,6 +89,13 @@ func WithPassword(t *testing.T, password string) *Service {
 	return serve(t, creds{password: password}, entity.FoldIdentity)
 }
 
+// WithPasswordUpcase is WithPassword over NewCaseInsensitive's share, which has the
+// windows name rule too.
+func WithPasswordUpcase(t *testing.T, password string) *Service {
+	t.Helper()
+	return serve(t, creds{password: password}, entity.FoldUpcase)
+}
+
 // WithLogons is New whose SignIn accepts keytab's tickets as WithKeytab's does,
 // and password as WithPassword's.
 func WithLogons(t *testing.T, keytab []byte, password string) *Service {

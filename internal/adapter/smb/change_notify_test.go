@@ -9,9 +9,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/smbclient"
 	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
+	"github.com/cubbit/dittofs/pkg/adapter"
 	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
@@ -55,11 +57,13 @@ func (w *watched) swept(t *testing.T) reply {
 
 // What a caller of another protocol does in a directory is told to a client that
 // waits, spelled as a listing spells it, and what a listing hides is not (RFC 22 §8,
-// §12.3). Catches a server that reports its own changes alone, a name the client can't
-// open, and one that shows a file no listing does.
+// §12.3), nor is a change below the directory, which the client did not ask for. Catches
+// a server that reports its own changes alone, a name the client can't open, one that
+// shows a file no listing does, and a tree watched for every client.
 func TestAChangeIsTold(t *testing.T) {
 	const hidden = "a\xff" // no UTF-8
 	w := watch(t)
+	var sub vfs.Handle
 	renames := func(from, to string) func(*testing.T) {
 		return func(t *testing.T) {
 			if _, err := w.mem.Rename(t.Context(), w.admin, vfs.Target{H: w.dir}, []byte(from), w.dir, []byte(to), false); err != nil {
@@ -84,12 +88,15 @@ func TestAChangeIsTold(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, want: []string{"2 old"}},
-		"a file renamed":                    {before: makes("old"), change: renames("old", "new"), want: []string{"4 old", "5 new"}},
-		"a name Windows reserves":           {change: makes("a:b"), want: []string{"1 a\uf022b"}},
-		"a hidden name, then a shown one":   {change: makes(hidden, "shown"), want: []string{"1 shown"}},
-		"a hidden name renamed to a shown":  {before: makes(hidden), change: renames(hidden, "shown"), want: []string{"1 shown"}},
-		"a shown name renamed to a hidden":  {before: makes("shown"), change: renames("shown", hidden), want: []string{"2 shown"}},
-		"a change in a directory below its": {change: func(t *testing.T) { w.makes(t, w.makes(t, w.dir, "sub", vfs.CreateDir), "f", vfs.CreateRegular) }, want: []string{"1 sub"}},
+		"a file renamed":                   {before: makes("old"), change: renames("old", "new"), want: []string{"4 old", "5 new"}},
+		"a name Windows reserves":          {change: makes("a:b"), want: []string{"1 a\uf022b"}},
+		"a hidden name, then a shown one":  {change: makes(hidden, "shown"), want: []string{"1 shown"}},
+		"a hidden name renamed to a shown": {before: makes(hidden), change: renames(hidden, "shown"), want: []string{"1 shown"}},
+		"a shown name renamed to a hidden": {before: makes("shown"), change: renames("shown", hidden), want: []string{"2 shown"}},
+		"a change below, then one in it": {before: func(t *testing.T) { sub = w.makes(t, w.dir, "sub", vfs.CreateDir) }, change: func(t *testing.T) {
+			w.makes(t, sub, "f", vfs.CreateRegular)
+			w.makes(t, w.dir, "shown", vfs.CreateRegular)
+		}, want: []string{"1 shown"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w.dir = w.makes(t, w.mem.Store.Root, name, vfs.CreateDir)
@@ -102,6 +109,20 @@ func TestAChangeIsTold(t *testing.T) {
 			w.hearsSoon(t, q, tc.want...)
 		})
 	}
+}
+
+// A share with the windows name rule stores a name that Windows reserves as it shows it,
+// so the change of one is told by that rule. Catches a name spelled by another share's
+// rule, by which no listing shows it.
+func TestAChangeIsToldByItsSharesNameRule(t *testing.T) {
+	d := adapter.Deps{Budgets: newBudgets()}
+	adaptertest.CheckLeaks(t, d.Budgets)
+	mem := memory.WithPasswordUpcase(t, password)
+	d.VFS = mem
+	w := watchOver(t, d, mem)
+	q := w.waitsFor(t, fileNames)
+	w.makes(t, w.dir, "a:b", vfs.CreateRegular)
+	w.hears(t, q, "1 a\uf022b")
 }
 
 // A request that asks for the tree is told of a change below its directory, by its path
@@ -213,16 +234,18 @@ func TestRequestsAreAnsweredInTheirOrder(t *testing.T) {
 	w.keeps(t, 2)
 }
 
-// A CANCEL ends its request and leaves the watch and the requests beside it: a change
-// after it is the next request's. Catches a cancel that ends the watch, or another
+// A CANCEL ends its request and leaves the watch and the requests on either side of it:
+// the changes after it are theirs. Catches a cancel that ends the watch, or another
 // request.
 func TestACancelLeavesTheWatch(t *testing.T) {
 	w := watch(t)
-	first, second := w.waitsFor(t, everyKind), w.waitsFor(t, everyKind)
-	send(t, w.Client, w.cancel(first))
-	w.ends(t, statusCancelled, first)
+	first, second, third := w.waitsFor(t, everyKind), w.waitsFor(t, everyKind), w.waitsFor(t, everyKind)
+	send(t, w.Client, w.cancel(second))
+	w.ends(t, statusCancelled, second)
 	w.says(t, added("a"))
-	w.hears(t, second, "1 a")
+	w.hears(t, first, "1 a")
+	w.says(t, added("b"))
+	w.hears(t, third, "1 b")
 	w.keeps(t, 1)
 }
 
@@ -247,7 +270,7 @@ func TestMoreChangesThanCanBeTold(t *testing.T) {
 		"lost by the service, one waits":    {true, oneCreditPays, []vfs.Change{enumerate}, false},
 		"lost by the service, none waits":   {false, oneCreditPays, []vfs.Change{enumerate}, false},
 		"lost by the service among others":  {false, oneCreditPays, []vfs.Change{added("a"), enumerate}, false},
-		"a path longer than a name may be":  {false, oneCreditPays, []vfs.Change{added(strings.Repeat("a", long+1))}, false},
+		"lost among others, one waits":      {true, oneCreditPays, []vfs.Change{added("a"), enumerate}, false},
 		"more than the first request took":  {false, oneCreditPays, []vfs.Change{added(strings.Repeat("a", long)), added("b")}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -272,6 +295,27 @@ func TestMoreChangesThanCanBeTold(t *testing.T) {
 			w.keeps(t, 1)
 		})
 	}
+}
+
+// A path longer than a name may be is told to no client, however much its buffer takes:
+// it is to list the tree again. Catches an entry no client can read.
+func TestAPathTooLongToBeTold(t *testing.T) {
+	const longest = 32767 // the characters of a name
+	w := watch(t)
+	w.handlers.Changes = resources.NewBudget("notify", 64<<20)
+	asks := func() smbclient.Request {
+		q := w.request(watchTree, 2*oneCreditPays, everyKind)
+		q.Charge = 2
+		w.NextID++ // the message ID the second credit pays for
+		return q
+	}
+	q := w.waits(t, asks()) // which sets the watch, and what it tells at most
+	w.says(t, added("before"))
+	w.hears(t, q, "1 before")
+	w.says(t, added(strings.Repeat("a", longest+1)))
+	q = asks()
+	w.sends(t, q)
+	w.ends(t, statusNotifyEnumDir, q)
 }
 
 // An open's first request bounds what every later one is told, for as long as its watch
@@ -427,11 +471,37 @@ func TestAWordBeforeItsWatchIsKnown(t *testing.T) {
 	}
 }
 
+// A change that comes as the server learns of its watch, or puts the request off, is
+// that request's. Catches one kept for the next request while this one waits.
+func TestAChangeAsTheWatchIsSet(t *testing.T) {
+	const spread = 300 // of the moments tried, 200 ns apart
+	w := watch(t)
+	for i := range spread {
+		w.ref, w.id = w.lists(t, w.dir)
+		w.calls.set = func() {
+			_, id, _ := w.calls.last()
+			go func() {
+				for at := time.Now().Add(time.Duration(i) * 200 * time.Nanosecond); time.Now().Before(at); {
+				}
+				if err := w.words.Notify(context.Background(), id, []vfs.Change{added("a")}); err != nil {
+					t.Error(err)
+				}
+			}()
+		}
+		q := w.request(0, oneCreditPays, everyKind)
+		w.sends(t, q)
+		w.answers(t, w.last(t), q, "1 a")
+		w.closes(t)
+		w.closed(t)
+	}
+}
+
 // Once a watched directory is removed, or marked to be, every request that waits is
 // answered so, or else the next one, and the one after sets a new watch by its own
-// filter, which the service refuses while the directory is to go (RFC 22 §8). The
-// watch that ended is not taken back. Catches a client left waiting on a directory that
-// can change no more, and one told of its end twice for one mark.
+// filter, which the service refuses while the directory is to go (RFC 22 §8), each time
+// it is asked. The watch that ended is not taken back. Catches a client left waiting on
+// a directory that can change no more, one told of its end twice for one mark, and one
+// told of lost changes in its place.
 func TestADirectoryThatGoesEndsItsRequests(t *testing.T) {
 	removes := func(t *testing.T, w *watched) { w.removes(t) }
 	marks := func(as ...bool) func(t *testing.T, w *watched) {
@@ -453,13 +523,15 @@ func TestADirectoryThatGoesEndsItsRequests(t *testing.T) {
 	for name, tc := range map[string]struct {
 		goes  func(t *testing.T, w *watched)
 		waits int
-		stays bool // the directory is not to go after all
+		last  vfs.Change // the service's word before it, where none waits
+		stays bool       // the directory is not to go after all
 	}{
-		"removed, two wait":             {removes, 2, false},
-		"removed, none waits":           {removes, 0, false},
-		"marked, one waits":             {marks(true), 1, false},
-		"marked, none waits":            {marks(true), 0, false},
-		"marked for a while, one waits": {marks(true, false), 1, true},
+		"removed, two wait":                {removes, 2, vfs.Change{}, false},
+		"removed, none waits":              {removes, 0, added("lost with the directory"), false},
+		"removed after changes, none told": {removes, 0, vfs.Change{What: vfs.ChangeEnumerate}, false},
+		"marked, one waits":                {marks(true), 1, vfs.Change{}, false},
+		"marked, none waits":               {marks(true), 0, added("lost with the directory"), false},
+		"marked for a while, one waits":    {marks(true, false), 1, vfs.Change{}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := watch(t)
@@ -471,7 +543,7 @@ func TestADirectoryThatGoesEndsItsRequests(t *testing.T) {
 				q := w.waitsFor(t, everyKind)
 				w.says(t, added("before"))
 				w.hears(t, q, "1 before")
-				w.says(t, added("lost with the directory"))
+				w.says(t, tc.last)
 				<-w.words.taken
 				<-w.words.taken
 			}
@@ -494,6 +566,9 @@ func TestADirectoryThatGoesEndsItsRequests(t *testing.T) {
 				}
 				return
 			}
+			w.sends(t, q)
+			w.ends(t, statusDeletePending, q)
+			q = w.request(0, oneCreditPays, everyKind) // which finds no watch of the refused one's
 			w.sends(t, q)
 			w.ends(t, statusDeletePending, q)
 			w.closes(t)

@@ -2,6 +2,7 @@ package ops
 
 import (
 	"encoding/binary"
+	"strings"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
@@ -9,6 +10,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
+	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -99,6 +101,20 @@ func TestAChangeNotifyRefusedBeforeItsCall(t *testing.T) {
 	f.Faults.Fail(vfs.OpWatch, vfs.ErrNoSpace)
 	if got := f.sends(t, 0x0311, notifyOf(lists, maxTransfer), vfs.OpWatch).Status; got != statusDiskFull {
 		t.Errorf("the most it may ask: status %#x, want the service's own, %#x", uint32(got), uint32(statusDiskFull))
+	}
+}
+
+// The reply reserved for a CHANGE_NOTIFY holds as many bytes of entries as it may be
+// answered. Catches changes answered from a buffer no pool was charged for.
+func TestAChangeNotifysBoundHoldsItsLargestReply(t *testing.T) {
+	entries := []wire.FileNotifyInformation{{Action: actionAdded, FileName: strings.Repeat("a", 30000)}}
+	var out resources.Buf
+	if err := (&changeNotifyReply{res: &wire.ChangeNotifyResponse{Entries: entries}}).EncodeWire(0x0311, &out); err != nil {
+		t.Fatal(err)
+	}
+	asks := &wire.ChangeNotifyRequest{OutputBufferLength: uint32(wire.NotifySize(entries))}
+	if n, ok := changeNotifyBound(&core.Request{}, asks, 0); !ok || n < len(out.B) {
+		t.Errorf("a reply is bounded at %d bytes, %v; one of the entries it asks for takes %d", n, ok, len(out.B))
 	}
 }
 
