@@ -125,8 +125,8 @@ Any one of these:
    configuration. What a client does includes unusual but legitimate patterns, such as a program
    that keeps writing to a file after making it read-only, or names that differ only by case across
    SMB and NFS. Corruption includes a read that returns wrong bytes or zeros, and **content that
-   comes back**: a deleted file, or bytes that were overwritten, truncated or dropped, held or
-   readable again, for example after a restart. Content that comes back is corruption even when
+   comes back**: a deleted file, or bytes that were overwritten, truncated or dropped and are held
+   or readable again, for example after a restart. Content that comes back is corruption even when
    nothing has been lost. Unreadable data is still stored but can no longer be read back, for
    example after a restart or an upgrade. The trigger has to be the operation, not the bytes: when
    the loss needs file content chosen to collide with an internal format, it is Bugs P1.2.
