@@ -700,7 +700,9 @@ func extentOverlaps(a, b core.Extent) bool {
 // the set but its name still possibly on disk. A retirement another path
 // holds the claim of — the retirement worker's, over a segment the drops left
 // not held — is waited for until its directory sync answers, the same rule
-// holding for it. One still standing after the pass — held by a record no
+// holding for it. A claim that shuts the repack of a held segment out is
+// waited for too, until it is released or the segment retires, unless it is
+// a held copy's. One still standing after the pass — held by a record no
 // carry moved, or never sealed — answers an error naming it.
 //
 // decision: a segment already gone when this call first looks is taken as
@@ -728,7 +730,8 @@ func extentOverlaps(a, b core.Extent) bool {
 // worker's other refusals stay silent, for this call checks none of them: an
 // offered location not yet durable, an ended segment's open window or
 // reclaim block and the prompt-only tick; each ends with a later pass of the
-// worker's own, whose retirement answers the call. A class already in
+// worker's own, whose retirement answers the call, or which finds the
+// segment held again and drops it, a release that wakes the call. A class already in
 // flight cannot refuse the worker's hand-over of this segment while the call
 // holds its marks; before it takes them the call waits out a refusal itself
 // (waitClassMates). A read-only journal retries
@@ -763,9 +766,6 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 			// the retirement that took it answers gone, even when it has not
 			// yet, for the set gives the segment up before the retirer
 			// reports its directory sync.
-			if c.ackParked != nil {
-				c.ackParked(seg)
-			}
 			again, werr := c.waitRetired(ctx, seg, gone)
 			if again {
 				continue
@@ -791,7 +791,6 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 			continue
 		}
 		if c.liveness.Held(seg) || len(c.dur.DeferredAgainst(seg)) > 0 {
-			steps++
 			// Held again since a settle wait — a failed window re-holding
 			// older bytes — the segment owes a new wait once the repack
 			// moves them, for a retried write over them may be pending.
@@ -804,10 +803,35 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 			}
 			// A retirement of the segment by the repack's own pass answers
 			// gone, which the next look waits for.
-			if _, err := c.Repack(ctx, c.set.Cap(), reclaim.Scope{Segments: []core.SegmentID{seg}}); err != nil {
+			out, err := c.runRepack(ctx, c.set.Cap(), reclaim.Scope{Segments: []core.SegmentID{seg}})
+			if err != nil {
 				return err
 			}
-			continue
+			// decision: a held copy's claim spends a step like a pass that
+			// ran, so the call answers that the segment still stands, for
+			// that claim may never be released: a copy gone bad is retried
+			// on every pass and keeps it. Every other holder's claim ends
+			// with its own bounded work. The ceiling is a hold that would
+			// have ended soon, answered as an error the caller retries.
+			// Overturned by a hold that gives its claim up in bounded time.
+			if !out.ClaimRefused || c.dur.HoldsCopy(seg) {
+				steps++
+				continue
+			}
+			// Another path holds the segment's claim, so the pass moved
+			// nothing: the retirement worker takes it to read a candidate
+			// again, and a class-mate's sweep can hold the segment meanwhile.
+			// The look spends no step and waits for the claim's release or
+			// the retirement it leads to. A reported release since the
+			// refusal is already in gone, whose registration precedes every
+			// look. A copy hold that takes the claim meanwhile wakes the wait
+			// too, for the look above to answer, and wakes it again once the
+			// index names the copy, which is when the segment reads as held.
+			again, werr := c.waitRetired(ctx, seg, gone)
+			if again {
+				continue
+			}
+			return werr
 		}
 		if !settled {
 			// A segment is unlinked only once the records that may describe
@@ -877,9 +901,6 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 			// Another path's retirement or hold keeps the segment, or another
 			// path retired it since the look above: any other retirement's
 			// marks stay, and its sync's answer reaches gone.
-			if c.ackParked != nil {
-				c.ackParked(seg)
-			}
 			again, werr := c.waitRetired(ctx, seg, gone)
 			if again {
 				// The state may have changed: look again. A release
@@ -917,6 +938,9 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 // read-only check, which unlinks after the call answered: its resume finds
 // the segment gone (ErrNotInSet answers nil).
 func (c *Core) waitRetired(ctx context.Context, seg core.SegmentID, gone chan retiredAnswer) (again bool, err error) {
+	if c.ackParked != nil {
+		c.ackParked(seg)
+	}
 	select {
 	case r := <-gone:
 		return r == retiredReleased, retiredResult(seg, r)
@@ -1060,7 +1084,8 @@ func (c *Core) closeAcked(seg core.SegmentID) error {
 
 // ackRetireSteps bounds retireAcked's looks that change one segment: one
 // closes it, one repacks its live records, and one retires it. A look that
-// ends on a claim released without a retirement spends none.
+// ends on a claim released without a retirement spends none, and neither does
+// one whose repack another path's claim shut out.
 const ackRetireSteps = 3
 
 // retiredAnswer is what a waited-on retirement, or a claim released without
