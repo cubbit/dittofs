@@ -163,6 +163,12 @@ func TestRFC1C_ReleaseRecordLost(t *testing.T) {
 		stub(t, "Sync", err)
 		t.Fatalf("Sync returned (%v) without reaching a segment sync, want it held before the release record is durable", err)
 	}
+
+	// The retirement worker takes the emptied segment on a goroutine and a
+	// real-time tick of its own, and reports nothing when it refuses one, so
+	// the crash gives it time to unlink the segment too early. A journal that
+	// waits for the held sync cannot, however long this lasts.
+	time.Sleep(200 * time.Millisecond) // bounded wait is the assertion
 	crashHeld(t, f, hold)
 	synced := <-done
 	stub(t, "Sync", synced)
