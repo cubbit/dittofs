@@ -102,11 +102,11 @@ func newCarvingWith(t *testing.T, f *enginetest.Fixture, o enginetest.PutsOption
 	for i, id := range files {
 		pf[i] = offload.File{ID: id, Oldest: f.Clock.Now()}
 	}
-	c.d = offload.Deps{Offers: f.Handle(), Store: f.FS.Store.Content(), Carver: cutter{}, Clock: f.Clock}
+	c.d = offload.Deps{Offers: f.Handle(), Store: f.FS.Store.Content(), Carver: cutter{}, Clock: f.Clock, Tracer: unsampled}
 	c.p = offload.Pass{
 		Share: f.Share.ID, Files: pf, Limit: limit,
 		Namespace: f.Share.Namespace, MaxAge: maxAge, BlockTarget: carver.MinBlockTarget,
-		Stats: offload.NewStats(),
+		Stats: offload.NewStats(), Failures: offload.NewFailures(),
 		Capture: func(ctx context.Context, ids []entity.FileID) ([]journal.Capture, func(), error) {
 			var out []journal.Capture
 			for _, id := range ids {

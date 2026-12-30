@@ -2610,6 +2610,9 @@ limit cut still returns `Retry` (amended 2026-12-28, from #9070's review).
   ([§11.1](#11.1%20Health%20is%20derived%20from%20recent%20outcomes%2C%20offload%20included)). A pass skipped for a put-unhealthy store, or refused
   by a full syncer queue (`Throttled`), is not a failed pass and never counts
   toward the five, so an outage raises the store's condition, not one per file.
+  Nor is a file held by rule, which returns `Done`, or a `Retry` with no error
+  (an offer the limit cut, a file a commit left out at `K`): neither is the
+  file's fault (amended 2026-12-30).
   The count is kept by file in the binding's policy state
   ([§3.3](#3.3%20Policy%20state%20is%20memory%2C%20and%20disposable)), not on the queue's entry, so it survives the entry being dropped
   and re-derived.

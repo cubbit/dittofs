@@ -67,15 +67,24 @@ func commit(ctx context.Context, d Deps, p Pass, offers map[journal.FileID]journ
 	// not yet check the materials the result names: nothing evicts what a
 	// pass reported until it does, so no read depends on a block whose
 	// material a destroy reported after the commit.
+	began := d.Clock.Now()
 	unlock, err := p.Guard(ctx, ids)
 	if err != nil {
+		a.tally.retry(stateCommit)
 		return fmt.Errorf("offload: the guards of block %x's files: %w", name, err)
 	}
 	res, err := d.Store.Commit(ctx, bc)
 	unlock()
+	a.tally.observe(stateCommit, d.Clock.Now().Sub(began))
 	if err != nil {
+		a.tally.retry(stateCommit)
+		if errors.Is(err, entity.ErrNoIntent) {
+			a.tally.IntentMissing++
+		}
 		return fmt.Errorf("offload: commit block %x: %w", name, err)
 	}
+	began = d.Clock.Now()
+	defer func() { a.tally.observe(stateMark, d.Clock.Now().Sub(began)) }()
 	for _, fc := range bc.Files {
 		done := res.Files[fc.File]
 		if len(done) == 0 {
@@ -86,6 +95,7 @@ func commit(ctx context.Context, d Deps, p Pass, offers map[journal.FileID]journ
 			xs[i] = journal.Extent{Off: e.Offset, Len: e.Length}
 		}
 		if err := a.report(journal.NewFileID(fc.File), xs); err != nil {
+			a.tally.retry(stateMark)
 			a.failed.set(fc.File, fmt.Errorf("offload: report file %s's extents of block %x: %w", fc.File, name, err))
 			continue
 		}
@@ -208,11 +218,13 @@ const abandonTimeout = 10 * time.Second
 // costs an intent and an abandon, a retired record the deleter visits for an
 // object that never existed. Skip the intent until the put starts if
 // throttled passes are seen to load the store.
-func abandon(ctx context.Context, d Deps, p Pass, name entity.BlockName, cause error) error {
+func abandon(ctx context.Context, d Deps, p Pass, t *PipelineStats, name entity.BlockName, cause error) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), abandonTimeout)
 	defer cancel()
+	t.AttemptsAbandoned++
 	if err := d.Store.Abandon(ctx, p.Namespace, []entity.BlockName{name}); err != nil {
 		return errors.Join(cause, fmt.Errorf("offload: abandon block %x's put intent: %w", name, err))
 	}
+	t.IntentsAbandoned++
 	return cause
 }

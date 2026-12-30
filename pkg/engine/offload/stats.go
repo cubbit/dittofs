@@ -13,8 +13,109 @@ import (
 // is reached only through its methods, under its lock, since a binding's
 // passes run concurrently.
 type Stats struct {
-	mu     sync.Mutex
-	carver map[entity.NamespaceID]CarverStats
+	mu       sync.Mutex
+	carver   map[entity.NamespaceID]CarverStats
+	pipeline PipelineStats
+}
+
+// The pipeline's states, as engine_pipeline_state_seconds and
+// engine_pipeline_retries_total label them.
+const (
+	stateCapture  = "capture"
+	stateCarve    = "carve"
+	stateAssemble = "assemble"
+	stateIntent   = "intent"
+	statePut      = "put"
+	stateCommit   = "commit"
+	stateMark     = "mark"
+)
+
+// A pass's results, as engine_offload_passes_total labels them.
+const (
+	resultDone      = "done"
+	resultThrottled = "throttled"
+	resultRetry     = "retry"
+)
+
+// PipelineStats is RFC 8 §14's pipeline series of one binding, each field
+// named for the engine's Stats field it is copied into.
+type PipelineStats struct {
+	// OffloadPasses is engine_offload_passes_total by result: done when every
+	// file was Done, retry when any was Retry, throttled otherwise.
+	OffloadPasses map[string]int64
+	// PipelineStateSeconds is engine_pipeline_state_seconds by state: each
+	// pass's capture, carve and assemble time, and each block's intent, put,
+	// commit and mark time, on the binding's clock.
+	PipelineStateSeconds map[string]StateTime
+	// PipelineRetries is engine_pipeline_retries_total by state: each failed
+	// try of a step, whether it was tried again or ended its block or pass.
+	PipelineRetries map[string]int64
+	// AttemptsAbandoned is engine_attempts_abandoned_total: the attempts given
+	// up once their intent was tried. IntentsAbandoned is
+	// engine_intents_abandoned_total: those whose abandonment transaction the
+	// pipeline then ran to its end, an intent never recorded or one a commit
+	// with its reply lost consumed included, as the store answers both alike.
+	AttemptsAbandoned, IntentsAbandoned int64
+	// FailingFiles is engine_failing_files: the files whose last pass failed,
+	// each backed off and offered in passes of its own.
+	FailingFiles int64
+	// IntentMissing is engine_intent_missing_total: the commits that found
+	// their intent gone.
+	IntentMissing int64
+}
+
+// StateTime is one state's time, as a histogram's count and sum.
+type StateTime struct {
+	Count int64
+	Total time.Duration
+}
+
+// observe adds one stay of d in state.
+func (t *PipelineStats) observe(state string, d time.Duration) {
+	if t.PipelineStateSeconds == nil {
+		t.PipelineStateSeconds = map[string]StateTime{}
+	}
+	st := t.PipelineStateSeconds[state]
+	st.Count++
+	st.Total += d
+	t.PipelineStateSeconds[state] = st
+}
+
+// retry counts one failed try in state.
+func (t *PipelineStats) retry(state string) {
+	if t.PipelineRetries == nil {
+		t.PipelineRetries = map[string]int64{}
+	}
+	t.PipelineRetries[state]++
+}
+
+// add sums b into t, field by field.
+func (t *PipelineStats) add(b PipelineStats) {
+	for k, n := range b.OffloadPasses {
+		if t.OffloadPasses == nil {
+			t.OffloadPasses = map[string]int64{}
+		}
+		t.OffloadPasses[k] += n
+	}
+	for k, st := range b.PipelineStateSeconds {
+		if t.PipelineStateSeconds == nil {
+			t.PipelineStateSeconds = map[string]StateTime{}
+		}
+		sum := t.PipelineStateSeconds[k]
+		sum.Count += st.Count
+		sum.Total += st.Total
+		t.PipelineStateSeconds[k] = sum
+	}
+	for k, n := range b.PipelineRetries {
+		if t.PipelineRetries == nil {
+			t.PipelineRetries = map[string]int64{}
+		}
+		t.PipelineRetries[k] += n
+	}
+	t.AttemptsAbandoned += b.AttemptsAbandoned
+	t.IntentsAbandoned += b.IntentsAbandoned
+	t.FailingFiles += b.FailingFiles
+	t.IntentMissing += b.IntentMissing
 }
 
 // CarverStats is RFC 2 §2.3's carver_ series of one namespace, each derived
@@ -52,6 +153,25 @@ func (s *Stats) Carver() map[entity.NamespaceID]CarverStats {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return maps.Clone(s.carver)
+}
+
+// Pipeline is a copy of the pipeline's series.
+//
+// decision: only tests read it until a binding's offload source copies it
+// into the engine's Stats, so nothing else holds its signature until then.
+func (s *Stats) Pipeline() PipelineStats {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out PipelineStats
+	out.add(s.pipeline)
+	return out
+}
+
+// addPipeline adds one pass's pipeline series.
+func (s *Stats) addPipeline(t PipelineStats) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pipeline.add(t)
 }
 
 // addCarver adds one pass's carver_ series to namespace ns's.

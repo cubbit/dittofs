@@ -777,6 +777,58 @@ func TestRFC8A_RestartReoffer(t *testing.T) {
 	}
 }
 
+// RFC 8 §6.3 O1's crash leg, over the real journal on a real directory and
+// the metadata store: a process crash in a pass's state leaves every extent
+// offloaded or Dirty, and readable, after the restart; a fresh pass then
+// starts from no state of the dead one and offloads every byte (O8). The
+// legs crash before the capture, with the pass's commit held, and after the
+// pass with its report never synced. A pass that kept state across the
+// crash, or a commit the restart lost, fails a check.
+func TestRFC8A_OffloadSurvivesACrashInEachState(t *testing.T) {
+	const n = 4 * mebi
+	for _, leg := range []struct {
+		name  string
+		crash func(t *testing.T, f *enginetest.Fixture, id entity.FileID)
+	}{
+		{"capture", func(t *testing.T, f *enginetest.Fixture, _ entity.FileID) { f.Crash() }},
+		{"commit", func(t *testing.T, f *enginetest.Fixture, id entity.FileID) {
+			commit := newHold(t, "set", "F‖*‖file="+hex.EncodeToString(id[:4])+"‖ref‖*", errors.New("the process died"))
+			f.FaultStore(commit)
+			dead := make(chan error, 1)
+			go func() { dead <- f.RunPass(t.Context(), f.Share.ID) }()
+			recv(t, commit.entered, "the dead pass's commit")
+			commit.open()
+			f.Crash()
+			f.Heal()
+			_ = recv(t, dead, "the dead pass") // its error is the crash's, of no matter
+		}},
+		{"mark", func(t *testing.T, f *enginetest.Fixture, id entity.FileID) {
+			offPass(t, f)
+			f.Crash() // the report's record was never synced, so the crash loses it
+			if got := f.Offloaded(id); len(got) != 0 {
+				t.Fatalf("the journal marks %v after the crash; the leg needs the report lost", got)
+			}
+		}},
+	} {
+		t.Run(leg.name, func(t *testing.T) {
+			f := offloadFixture(t)
+			_, id := f.File("a")
+			p := pattern(n, 60)
+			offWrite(t, f, id, 0, p)
+			ageOut(f)
+			leg.crash(t, f, id)
+			if got := offRead(t, f, id, 0, n); !bytes.Equal(got, p) {
+				t.Fatal("after the crash the file reads other than its bytes")
+			}
+			offPass(t, f)
+			evictMarked(t, f, id, n)
+			if got := offRead(t, f, id, 0, n); !bytes.Equal(got, p) {
+				t.Error("after the fresh pass and the evict the file reads other than its bytes")
+			}
+		})
+	}
+}
+
 // offloadFixture is a fixture composing the carver, the chain and the syncer,
 // with opts after them.
 func offloadFixture(t *testing.T, opts ...enginetest.Option) *enginetest.Fixture {

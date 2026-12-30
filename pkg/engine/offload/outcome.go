@@ -1,0 +1,105 @@
+package offload
+
+import (
+	"sync"
+
+	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/workqueue"
+)
+
+// Failures is one binding's count of each file's consecutive failed passes
+// (RFC 8 §6.3 O6), kept in the binding's policy state rather than on the work
+// queue's entry, so it outlives the entry being dropped and re-derived. Only
+// NewFailures makes one, and it is reached only through its methods, under its
+// lock, since a binding's passes run concurrently and offloadDue reads the
+// counts meanwhile.
+//
+// decision: the count is kept whole and never capped: the five-failures
+// threshold, past which a file is a health condition naming it, is the
+// condition's to apply when it reads Count. Five is fixed, not a setting, as
+// it decides only when a file's failures are reported, never what is retried,
+// and the backoff already spaces the passes (RFC 8 §6.3 O6). Lower it if a
+// stuck file goes unreported for longer than the oldest-unoffloaded alert
+// would catch it.
+type Failures struct {
+	mu sync.Mutex
+	n  map[entity.FileID]int
+}
+
+// NewFailures is a binding's count, with no file failing.
+func NewFailures() *Failures {
+	return &Failures{n: map[entity.FileID]int{}}
+}
+
+// Failed counts one more failed pass of file, and answers its count.
+func (f *Failures) Failed(file entity.FileID) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.n[file]++
+	return f.n[file]
+}
+
+// Reset forgets file's failed passes, and answers the count it forgot.
+func (f *Failures) Reset(file entity.FileID) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := f.n[file]
+	delete(f.n, file)
+	return n
+}
+
+// Count is file's consecutive failed passes.
+//
+// decision: only tests read it until the binding's offload source hands the
+// counts to offloadDue and the health condition; nothing else holds its
+// signature until then.
+func (f *Failures) Count(file entity.FileID) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.n[file]
+}
+
+// account records each file's result in fs, and answers how many files began
+// and how many stopped failing: a Done resets the file's count, and a Retry
+// that carries an error counts one more failed pass.
+//
+// decision: a Retry with no error is not counted: an offer the limit may have
+// cut, a file the offer or a commit at K left out, each stays Dirty with no
+// fault of its own, so it is no failed pass. A Throttled result never counts
+// (RFC 8 §6.3 O6); Run answers a throttled put alone Throttled, never Retry. The work
+// queue still backs every Retry off; only the count O6 reports by is spared.
+// Count such a Retry if a file is seen to stay Dirty past its passes with no
+// error to show for it.
+func (fs *Failures) account(files []File, rs []workqueue.Result) (began, ended int64) {
+	for i, f := range files {
+		switch r := rs[i]; {
+		case r.Outcome == workqueue.Done:
+			if fs.Reset(f.ID) > 0 {
+				ended++
+			}
+		case r.Outcome == workqueue.Retry && r.Err != nil:
+			if fs.Failed(f.ID) == 1 {
+				began++
+			}
+		}
+	}
+	return began, ended
+}
+
+// passResult is the label engine_offload_passes_total counts a pass under: the
+// worst of its files' outcomes, a Retry worse than a Throttled.
+func passResult(rs []workqueue.Result) string {
+	result := resultDone
+	for _, r := range rs {
+		switch r.Outcome {
+		case workqueue.Done:
+		case workqueue.Throttled:
+			if result == resultDone {
+				result = resultThrottled
+			}
+		default:
+			return resultRetry
+		}
+	}
+	return result
+}

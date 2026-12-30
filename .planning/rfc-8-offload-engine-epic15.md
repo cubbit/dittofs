@@ -1087,6 +1087,22 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
   offer the limit cut (once T16.3 answers it `Done`), is not counted toward O6, and `offloadDue` offers it again when its bytes reach the target or its age
   the maximum age (handed here by T15.9's as-built note, R46, D11).
 - **Rules:** rule 6, the new entry; rule 8, the crash leg's real journal.
+- **As built, first half (2026-12-30):** `Failures` (`Failed`, `Reset`, `Count`, each under its
+  lock) is a `Pass` field beside `Stats`, and `Run` updates it from each file's result: `Done`
+  resets the count, and a `Retry` counts only when it carries an error, so an offer the limit
+  may have cut and a file a commit left out at `K`, `Retry` with no error, are not counted, and
+  a throttled put alone is `Throttled`, never `Retry` (a `decision:` at `account`; RFC 8 §6.3
+  O6 amended). The work queue still backs every `Retry` off. `offload.Stats.Pipeline()` holds
+  seven of the eight series, named for epic 11's fields: passes by `done`, `retry` or
+  `throttled`, each state's time as a count and a sum on the pass's clock, failed tries by
+  state, attempts abandoned once their intent was tried and the abandonments that succeeded,
+  the failing files as a gauge kept by the transitions `Run` makes, and the commits refused
+  `entity.ErrNoIntent`, which moves to `entity` with an alias in `pkg/metadata`. `Deps.Tracer`
+  opens `engine.offload_pass` with no attribute, so an unsampled span allocates nothing. The O1
+  crash row's legs are subtests, each with its own entry under epic 16's issue, since the
+  journal plan's epic 9b issue is closed and the row fails at the syncer's refusal. Not built
+  yet, each waiting on a decision: the states' deadlines, the stage busy ratio, the fault table
+  per state and the O6 poison-file row over the scheduler.
 
 ## 7. Order of work
 

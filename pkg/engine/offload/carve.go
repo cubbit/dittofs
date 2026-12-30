@@ -30,10 +30,17 @@ import (
 // not carved, and a run is not split at a hold mark, because no snapshot cut
 // exists to mark one: the journal offers none until snapshots land. Carve
 // them, in version order before the newer content, when snapshots do.
-func carve(ctx context.Context, d Deps, p Pass, offers []journal.Offer, emit func(carver.ChunkInfo) error, hold func(entity.FileID, entity.Extent)) error {
+func carve(ctx context.Context, d Deps, p Pass, t *PipelineStats, offers []journal.Offer, emit func(carver.ChunkInfo) error, hold func(entity.FileID, entity.Extent)) (err error) {
 	b := d.Store.Budget()
 	c := &carveState{d: d, p: p, budget: b, emit: emit, hold: hold, buf: make([]byte, p.Settings.Max())}
-	defer func() { p.Stats.addCarver(p.Namespace, c.stats) }()
+	defer func() {
+		p.Stats.addCarver(p.Namespace, c.stats)
+		t.observe(stateCarve, c.stats.Duration)
+		// A failed emit is the fold's or a block's, not the carve's.
+		if err != nil && c.stats.EmitErrors == 0 {
+			t.retry(stateCarve)
+		}
+	}()
 	// Unreachable over the metadata store, whose floor holds one replaced
 	// ref; a Store below it would leave stops making no progress.
 	if b.Replaced < 1 {

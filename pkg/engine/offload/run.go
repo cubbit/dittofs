@@ -31,11 +31,40 @@ import (
 // decision: only tests call Run until the binding's offload source runs
 // passes through it; nothing else holds its signature until then.
 func Run(ctx context.Context, d Deps, p Pass) []workqueue.Result {
+	ctx, end := span(ctx, d)
+	var t PipelineStats
+	rs, err := run(ctx, d, p, &t)
+	end(err)
+	began, ended := p.Failures.account(p.Files, rs)
+	t.FailingFiles = began - ended
+	t.OffloadPasses = map[string]int64{passResult(rs): 1}
+	p.Stats.addPipeline(t)
+	return rs
+}
+
+// passSpan is the name of a pass's root span.
+const passSpan = "engine.offload_pass"
+
+// span opens the pass's root span with no attribute: the attributes of a call
+// through a function value escape, so even an unsampled span would allocate
+// them.
+func span(ctx context.Context, d Deps) (context.Context, func(error)) {
+	return d.Tracer(ctx, passSpan)
+}
+
+// run is Run's pass, its series added to t, answering each file's result and
+// the pass's own failure.
+func run(ctx context.Context, d Deps, p Pass, t *PipelineStats) ([]workqueue.Result, error) {
 	removed := false
 	var a *assembly
 	var byID map[journal.FileID]journal.Offer
 	var cut map[journal.FileID]bool
+	began := d.Clock.Now()
 	c, err := capture(ctx, p)
+	t.observe(stateCapture, d.Clock.Now().Sub(began))
+	if err != nil {
+		t.retry(stateCapture)
+	}
 	if err == nil {
 		defer c.end()
 		err = d.Offers.OffloadMany(ctx, c.throughs, p.Limit, p.Widen, func(ctx context.Context, offers []journal.Offer, report func(journal.FileID, []journal.Extent) error) error {
@@ -47,7 +76,7 @@ func Run(ctx context.Context, d Deps, p Pass) []workqueue.Result {
 			}
 			byID, cut = offersByID(offers), limitCut(p.Limit, offers)
 			var err error
-			if a, err = assemble(d, p, report, func(pl carver.BlockPlan) error {
+			if a, err = assemble(d, p, t, report, func(pl carver.BlockPlan) error {
 				if len(pl.Carried) == 0 {
 					return commit(ctx, d, p, byID, a, pl, entity.BlockName{}, nil)
 				}
@@ -63,7 +92,7 @@ func Run(ctx context.Context, d Deps, p Pass) []workqueue.Result {
 				}
 				return a.add(ci)
 			}
-			if err := carve(ctx, d, p, offers, emit, a.hold); err != nil {
+			if err := carve(ctx, d, p, t, offers, emit, a.hold); err != nil {
 				return err
 			}
 			return a.finish(d.Clock.Now())
@@ -75,12 +104,13 @@ func Run(ctx context.Context, d Deps, p Pass) []workqueue.Result {
 	// not cover waits for its next age tick, no more. Answer such a file
 	// Retry if removals are seen to strand dirty bytes past that tick.
 	if removed {
-		return slices.Repeat([]workqueue.Result{{Outcome: workqueue.Done}}, len(p.Files))
+		return slices.Repeat([]workqueue.Result{{Outcome: workqueue.Done}}, len(p.Files)), nil
 	}
 	rs := slices.Repeat([]workqueue.Result{{Outcome: workqueue.Retry, Err: err}}, len(p.Files))
 	if a == nil {
-		return rs
+		return rs, err
 	}
+	t.observe(stateAssemble, a.folding)
 	for i, f := range p.Files {
 		switch o, offered := byID[journal.NewFileID(f.ID)]; {
 		case a.failed[f.ID] != nil:
@@ -107,7 +137,7 @@ func Run(ctx context.Context, d Deps, p Pass) []workqueue.Result {
 			rs[i] = workqueue.Result{Outcome: workqueue.Done}
 		}
 	}
-	return rs
+	return rs, err
 }
 
 // limitCut is the offers the limit may have cut: when the bytes offered reach

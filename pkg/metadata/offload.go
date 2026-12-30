@@ -19,7 +19,7 @@ import (
 var (
 	// ErrNoIntent is a commit of a block name with no put intent: it was
 	// abandoned, or never recorded.
-	ErrNoIntent = errors.New("metadata: put intent absent")
+	ErrNoIntent = entity.ErrNoIntent
 	// ErrInconsistent is a store that contradicts itself: a block record
 	// already present for a freshly minted name, or a count about to go
 	// negative.

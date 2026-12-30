@@ -673,13 +673,14 @@ func (e *Engine) OffloadPass(s entity.ShareID, files []entity.FileID, limit int6
 	for i, f := range files {
 		pf[i] = offload.File{ID: f}
 	}
-	return offload.Deps{Offers: b.h, Store: e.d.Content, Clock: e.d.Clock}, offload.Pass{
+	return offload.Deps{Offers: b.h, Store: e.d.Content, Clock: e.d.Clock, Tracer: e.d.Tracer}, offload.Pass{
 		Share:     s,
 		Files:     pf,
 		Limit:     limit,
 		Namespace: b.share.Namespace,
 		MaxAge:    b.settings.Load().MaxAge,
 		Stats:     offload.NewStats(),
+		Failures:  offload.NewFailures(),
 		Capture: func(ctx context.Context, files []entity.FileID) ([]journal.Capture, func(), error) {
 			return e.offerCapture(ctx, b, files)
 		},

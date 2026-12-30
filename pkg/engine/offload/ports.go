@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"iter"
+	"log/slog"
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/carver"
@@ -104,6 +105,11 @@ type Deps struct {
 	// from: crypto/rand.Reader, or a seeded source in a test. A short read
 	// fails the attempt, never a weaker nonce.
 	Rand io.Reader
+	// Tracer opens each pass's root span, as the engine's Tracer does: the
+	// span named op, with attrs, under the span ctx carries, which a pass's
+	// ctx, the work scheduler's, never does. An unsampled pass's span must
+	// allocate nothing (RFC 25 §6.3).
+	Tracer func(ctx context.Context, op string, attrs ...slog.Attr) (context.Context, func(err error))
 }
 
 // File is one file of a pass, with its oldest dirty write, which every chunk
@@ -147,6 +153,9 @@ type Pass struct {
 	// one under carver.MinBlockTarget.
 	BlockTarget int64
 	Stats       *Stats // the binding's, which the pass adds its series to
+	// Failures is the binding's count of each file's failed passes, which
+	// the pass updates from each file's result (RFC 8 §6.3 O6).
+	Failures *Failures
 
 	// Capture takes the files' guards in file-identity order, syncs them and
 	// commits their pending existence, and answers each file's Through, the
