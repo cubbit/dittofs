@@ -2190,8 +2190,10 @@ Every management action leaves an **audit record**:
   forms, a netgroup's excepted, reads as a UUID when it is 16 bytes and as `0x`
   and lower case hex otherwise. A refused listing of a share's grants or quotas
   records the share's ID alone, so it reads `grant:<share ID>` or
-  `quota:<share ID>`. A refused listing or creation of a user's API tokens
-  records the user's ID, so it reads `api-token:<user ID>`.
+  `quota:<share ID>`. The latter names the share's own quota too, and the
+  record's request tells which of the two was asked for. A refused listing or
+  creation of a user's API tokens records the user's ID, so it reads
+  `api-token:<user ID>`.
 
   An empty ID, as in `share:`, names the other refused requests that named no
   resource of that kind, a failed sign-in's `session:` included. The filter
