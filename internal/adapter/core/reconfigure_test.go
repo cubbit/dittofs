@@ -262,32 +262,48 @@ func TestAHeldPortOnAnAddedAddressChangesNothing(t *testing.T) {
 	}
 	snap := drainOn("127.0.0.1")
 	snap.MaxVersion = 2
-	srv, err := core.NewServer(adapter.Deps{Budgets: b}, snap, ls...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	stopAtEnd(t, srv)
-	if err := srv.Start(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	before := srv.Addrs()
-	pa, pb := before[key("a")][0].Port(), before[key("b")][0].Port()
-	if pa == pb {
-		t.Fatalf("the two port-0 listeners share a port, %d", pa)
-	}
-	held, lerr := net.Listen("tcp6", netip.AddrPortFrom(netip.IPv6Loopback(), pb).String())
-	if lerr != nil {
-		t.Skipf("::1's port cannot be held here: %v", lerr)
-	}
-	defer func() { _ = held.Close() }()
-
 	// The refused shape lowers MaxVersion, so the cap a snapshot swapped
 	// before the failing bind would store is a number the negotiation sees.
 	next := drainOn("127.0.0.1", "::1")
 	next.MaxVersion = 1
-	if err := srv.Reconfigure(context.Background(), next); err == nil || !strings.Contains(err.Error(), netip.AddrPortFrom(netip.IPv6Loopback(), pb).String()) {
-		t.Fatalf("Reconfigure over a held port: %v, want the refusal naming [::1]:%d", err, pb)
-	}
+
+	var (
+		srv    *core.Server
+		held   net.Listener
+		before map[adapter.Socket][]netip.AddrPort
+		pa, pb uint16
+	)
+	onFreePort(t, func() error {
+		var err error
+		if srv, err = core.NewServer(adapter.Deps{Budgets: b}, snap, ls...); err != nil {
+			t.Fatal(err)
+		}
+		stopAtEnd(t, srv)
+		if err := srv.Start(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		before = srv.Addrs()
+		pa, pb = before[key("a")][0].Port(), before[key("b")][0].Port()
+		if pa == pb {
+			t.Fatalf("the two port-0 listeners share a port, %d", pa)
+		}
+		if held, err = net.Listen("tcp6", netip.AddrPortFrom(netip.IPv6Loopback(), pb).String()); err != nil {
+			_ = srv.Stop(context.Background())
+			return err
+		}
+		err = srv.Reconfigure(context.Background(), next)
+		if err != nil && strings.Contains(err.Error(), `listener ["a"] on `+netip.AddrPortFrom(netip.IPv6Loopback(), pa).String()) {
+			_ = held.Close()
+			_ = srv.Stop(context.Background())
+			return err // another process holds listener a's port, so b's was never tried
+		}
+		if err == nil || !strings.Contains(err.Error(), netip.AddrPortFrom(netip.IPv6Loopback(), pb).String()) {
+			_ = held.Close()
+			t.Fatalf("Reconfigure over a held port: %v, want the refusal naming [::1]:%d", err, pb)
+		}
+		return nil
+	})
+	defer func() { _ = held.Close() }()
 	if got := srv.Addrs(); !sameAddrs(got, before) {
 		t.Errorf("a failed Reconfigure moved Addrs from %v to %v", before, got)
 	}

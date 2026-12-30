@@ -29,13 +29,15 @@ jobs:
     # Same-repo PRs only: fork PRs get a read-only GITHUB_TOKEN, so commenting
     # would fail and turn this warn-only check into a red job.
     if: github.event.pull_request.head.repo.full_name == github.repository
-    # PR comments are posted via the `/issues/{pr}/comments` endpoint, which is
-    # authorized by `issues: write` — not `pull-requests: write`. `actions: read`
-    # is for the `gh run list` develop-status queries.
+    # `pull-requests: write`: GitHub refuses a comment on a pull request, though
+    # it goes through the `/issues/{pr}/comments` endpoint, from a token that
+    # holds `issues: write` alone. `actions: read` is for the `gh run list`
+    # develop-status queries.
     permissions:
       contents: read
       actions: read
       issues: write
+      pull-requests: write
 
     steps:
       - name: Post/update develop-red warning
@@ -54,13 +56,14 @@ jobs:
           # returns a run that was superseded and says nothing about the code --
           # the alarm went quiet exactly when merges were landing fast. Look back
           # over recent runs for the newest non-cancelled verdict instead.
-          # `none` (no run has reached a verdict) stays benign.
+          # `none` (no run has reached a verdict) stays benign. A failed read
+          # says nothing about develop, so it leaves the comments as they are.
           RED=""
           for wf in tests.yml; do
             CONC=$(gh run list --repo "$REPO" --workflow "$wf" --branch develop \
               --status completed -L 20 --json conclusion \
-              --jq 'map(select(.conclusion != "cancelled")) | .[0].conclusion // "none"' \
-              || echo "none")
+              --jq 'map(select(.conclusion != "cancelled")) | .[0].conclusion // "none"') \
+              || { echo "warn-only: could not read develop's runs (non-blocking)."; exit 0; }
             echo "  $wf -> $CONC"
             if [ "$CONC" != "success" ] && [ "$CONC" != "none" ]; then
               RED="$RED $wf"
@@ -71,15 +74,20 @@ jobs:
           # --paginate walks all pages so a stale marker is never missed (which
           # would otherwise post a duplicate comment each run).
           EXISTING_COMMENT=$(gh api --paginate "repos/$REPO/issues/$PR/comments?per_page=100" \
-            --jq ".[] | select(.body | contains(\"$MARKER\")) | .id" 2>/dev/null | head -n1 || true)
+            --jq ".[] | select(.body | contains(\"$MARKER\")) | .id" 2>/dev/null) \
+            || { echo "warn-only: could not list the comments (non-blocking)."; exit 0; }
+          EXISTING_COMMENT=$(printf '%s\n' "$EXISTING_COMMENT" | head -n1)
 
           if [ -z "$RED" ]; then
             echo "develop is green; no warning needed."
             if [ -n "$EXISTING_COMMENT" ]; then
               CLEARED=$(printf '%s\n✅ develop is green again — earlier warning cleared.' "$MARKER")
-              gh api -X PATCH "repos/$REPO/issues/comments/$EXISTING_COMMENT" \
-                -f body="$CLEARED" >/dev/null || echo "warn-only: could not clear comment (non-blocking)."
-              echo "Cleared stale warning comment $EXISTING_COMMENT"
+              if gh api -X PATCH "repos/$REPO/issues/comments/$EXISTING_COMMENT" \
+                -f body="$CLEARED" >/dev/null; then
+                echo "Cleared stale warning comment $EXISTING_COMMENT"
+              else
+                echo "warn-only: could not clear comment (non-blocking)."
+              fi
             fi
             exit 0
           fi
@@ -87,11 +95,17 @@ jobs:
           BODY=$(printf '%s\n⚠️ **develop is currently RED** (failing:%s). Your PR builds on a broken base — fix/await develop before merging. (Warning only; this does not block the merge.)' "$MARKER" "$RED")
 
           if [ -n "$EXISTING_COMMENT" ]; then
-            gh api -X PATCH "repos/$REPO/issues/comments/$EXISTING_COMMENT" \
-              -f body="$BODY" >/dev/null || echo "warn-only: could not update comment (non-blocking)."
-            echo "Updated existing warning comment $EXISTING_COMMENT"
+            if gh api -X PATCH "repos/$REPO/issues/comments/$EXISTING_COMMENT" \
+              -f body="$BODY" >/dev/null; then
+              echo "Updated existing warning comment $EXISTING_COMMENT"
+            else
+              echo "warn-only: could not update comment (non-blocking)."
+            fi
           else
-            gh api -X POST "repos/$REPO/issues/$PR/comments" \
-              -f body="$BODY" >/dev/null || echo "warn-only: could not post comment (non-blocking)."
-            echo "Posted new warning comment"
+            if gh api -X POST "repos/$REPO/issues/$PR/comments" \
+              -f body="$BODY" >/dev/null; then
+              echo "Posted new warning comment"
+            else
+              echo "warn-only: could not post comment (non-blocking)."
+            fi
           fi
