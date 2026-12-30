@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cubbit/dittofs/internal/identity"
+	"github.com/cubbit/dittofs/internal/identity/directory"
 	"github.com/cubbit/dittofs/pkg/auth/sid"
 	pid "github.com/cubbit/dittofs/pkg/identity"
 	"github.com/cubbit/dittofs/pkg/identity/identitytest"
@@ -182,45 +183,64 @@ func TestSignInPublishedExample(t *testing.T) {
 	}
 }
 
-// The domain table, local and refusal rows (RFC 18 §3.5, §10 "NTLM domain"):
-// the NetBIOS name in another case and an empty domain are local; any other
-// domain, a qualified user name with an empty domain or the NetBIOS name,
-// the Kelvin sign for K,
-// a trailing dot and an alternate UPN suffix are unknown_domain; a response
-// computed for an empty domain but sent naming the NetBIOS name is refused,
-// so no domain but the one the message names is tried.
+// The domain table, local and refusal rows (RFC 18 §3.5, §10 "NTLM domain").
+// With no directory every domain is local. With one, only the NetBIOS name in
+// any case and an empty domain are; any other domain, the Kelvin sign for K
+// and a trailing dot are unknown_domain. A qualified user name or a UPN is
+// unknown_domain with or without a directory. A response computed for an empty
+// domain but sent naming another is refused, so no domain but the one the
+// message names is tried.
 func TestSignInDomains(t *testing.T) {
+	const ok, failed, unknown = "ok", "logon_failure", "unknown_domain"
 	r, p := ntlmServer(t, "KIOSK")
 	alice := r.ntlmUser(t, p, "alice", "1500", alicePassword)
 	r.ntlmUser(t, p, "bob", "1501", alicePassword)
-	for _, c := range []struct {
+	for i, c := range []struct {
 		name                 string
 		user, domain, sentAs string
-		err                  error
-		outcome              string
+		alone, directory     string // the outcome with no directory, and with one
 	}{
-		{"the NetBIOS name in lower case", "alice", "kiosk", "kiosk", nil, "ok"},
-		{"an empty domain", "alice", "", "", nil, "ok"},
-		{"another domain", "alice", "OTHER", "OTHER", vfserr.ErrLogonFailure, "unknown_domain"},
-		{"a UPN, empty domain", "alice@corp.example.com", "", "", vfserr.ErrLogonFailure, "unknown_domain"},
-		{"an alternate UPN suffix", "alice@alt.example", "", "", vfserr.ErrLogonFailure, "unknown_domain"},
-		{`CORP\bob, empty domain`, `CORP\bob`, "", "", vfserr.ErrLogonFailure, "unknown_domain"},
-		{"a UPN, sent as KIOSK", "alice@corp.example.com", "KIOSK", "KIOSK", vfserr.ErrLogonFailure, "unknown_domain"},
-		{`CORP\bob, sent as KIOSK`, `CORP\bob`, "KIOSK", "KIOSK", vfserr.ErrLogonFailure, "unknown_domain"},
-		{`KIOSK\alice, sent as KIOSK`, `KIOSK\alice`, "KIOSK", "KIOSK", vfserr.ErrLogonFailure, "unknown_domain"},
-		{"the Kelvin sign for K", "alice", "KIOSK", "KIOSK", vfserr.ErrLogonFailure, "unknown_domain"},
-		{"a trailing dot", "alice", "KIOSK.", "KIOSK.", vfserr.ErrLogonFailure, "unknown_domain"},
-		{"computed for no domain, sent as KIOSK", "alice", "", "KIOSK", vfserr.ErrLogonFailure, "logon_failure"},
+		{"the NetBIOS name in lower case", "alice", "kiosk", "kiosk", ok, ok},
+		{"an empty domain", "alice", "", "", ok, ok},
+		{"another domain", "alice", "OTHER", "OTHER", ok, unknown},
+		{"the directory's domain", "alice", "CORP", "CORP", ok, unknown},
+		{"the Kelvin sign for K", "alice", "\u212aIOSK", "\u212aIOSK", ok, unknown},
+		{"a trailing dot", "alice", "KIOSK.", "KIOSK.", ok, unknown},
+		{"a UPN, empty domain", "alice@corp.example.com", "", "", unknown, unknown},
+		{"an alternate UPN suffix", "alice@alt.example", "", "", unknown, unknown},
+		{`CORP\bob, empty domain`, `CORP\bob`, "", "", unknown, unknown},
+		{"a UPN, sent as KIOSK", "alice@corp.example.com", "KIOSK", "KIOSK", unknown, unknown},
+		{`CORP\bob, sent as KIOSK`, `CORP\bob`, "KIOSK", "KIOSK", unknown, unknown},
+		{`KIOSK\alice, sent as KIOSK`, `KIOSK\alice`, "KIOSK", "KIOSK", unknown, unknown},
+		{"computed for no domain, sent as KIOSK", "alice", "", "KIOSK", failed, failed},
+		{"computed for no domain, sent as OTHER", "alice", "", "OTHER", failed, unknown},
 	} {
-		step := ntlmStep(alicePassword, c.user, c.domain, false)
-		step.NTLM.Domain = c.sentAs
-		res, oc, err := r.srv.SignInOutcome(context.Background(), step)
-		if c.err != nil {
-			refused(t, c.name, res, oc, err, c.err, c.outcome)
-			continue
-		}
-		if err != nil || oc != c.outcome || res.Identity.Evidence.Principal != alice.Principal {
-			t.Errorf("%s: SignIn = %v, %v, outcome %q; want alice's principal, nil, ok", c.name, res.Identity.Evidence.Principal, err, oc)
+		for _, on := range []struct {
+			name      string
+			directory *directory.Record
+			outcome   string
+		}{
+			{"no directory", nil, c.alone},
+			{"a directory", &directory.Record{Address: "ldaps://dc.corp.example", Base: "DC=corp,DC=example",
+				Realm: "CORP.EXAMPLE", NetBIOSDomain: "CORP"}, c.directory},
+		} {
+			st := *r.srv.Applied()
+			st.Directory = on.directory
+			if err := r.srv.Apply(st); err != nil {
+				t.Fatalf("Apply with %s: %v", on.name, err)
+			}
+			// Each row signs in from an address of its own, so none is throttled.
+			step := from(ntlmStep(alicePassword, c.user, c.domain, false), netip.AddrFrom4([4]byte{192, 0, 2, byte(100 + i)}))
+			step.NTLM.Domain = c.sentAs
+			what := c.name + ", " + on.name
+			res, oc, err := r.srv.SignInOutcome(context.Background(), step)
+			if on.outcome != ok {
+				refused(t, what, res, oc, err, vfserr.ErrLogonFailure, on.outcome)
+				continue
+			}
+			if err != nil || oc != ok || res.Identity.Evidence.Principal != alice.Principal {
+				t.Errorf("%s: SignIn = %v, %v, outcome %q; want alice's principal, nil, ok", what, res.Identity.Evidence.Principal, err, oc)
+			}
 		}
 	}
 }

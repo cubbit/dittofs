@@ -1032,7 +1032,7 @@ never forwards one to a domain controller that would accept it.
 
 | The message's domain, compared with ASCII letters folded, since realms and NetBIOS names are ASCII (a simple case fold would match the Kelvin sign U+212A to `k`) | Source | How |
 | --- | --- | --- |
-| empty with a user name that holds neither `@` nor `\`, or the installation's own NetBIOS name, which the CHALLENGE advertises when no pass-through is configured | **local** | the user is found by name; its NT hash, a `Secret` of kind nt-hash, verifies the NTLMv2 response computed with the user and domain as the message names them (MS-NLMP 3.3.2). A directory principal is refused: it has no local NT hash |
+| empty with a user name that holds neither `@` nor `\`, or the installation's own NetBIOS name, which the CHALLENGE advertises when no pass-through is configured; with no directory configured, any domain with a user name that holds neither | **local** | the user is found by name; its NT hash, a `Secret` of kind nt-hash, verifies the NTLMv2 response computed with the user and domain as the message names them (MS-NLMP 3.3.2). A directory principal is refused: it has no local NT hash |
 | the directory's NetBIOS domain or its realm, or empty with a user name ending `@` and the directory's realm (a UPN sign-in), with pass-through configured | **pass-through** | the response is sent once to a domain controller over the secure channel of the installation's machine account (MS-NRPC `NetrLogonSamLogonEx`), sealed and signed with AES; the reply carries the user's SID and group SIDs with their attributes, used as a PAC's are (§3.4), and the evidence maps by that user SID. The reply's `UserSessionKey` (MS-NRPC 2.2.1.4.11) is the session base key the domain controller computed (MS-APDS 3.1.5.2.1), used as a local sign-in's computed one is (below); a reply whose key is missing, short or all zero fails `ErrLogonFailure`, and so does a guest logon, a reply whose `UserFlags` holds `LOGON_GUEST` or whose user RID is 501, the domain's Guest (§3.6). The reply's `LogonDomainID` **MUST** be the directory's domain SID (§5.1); with none read, pass-through fails `ErrUnavailable` |
 | anything else | — | `ErrLogonFailure`, counted with outcome `unknown_domain` so it is told apart from a wrong password |
 
@@ -1063,10 +1063,20 @@ record's domain, and a directory record naming the installation's own name as
 its domain, later records included, are each refused at validation, naming the
 other ([RFC 13 Appendix B](rfc-13-configuration.md#Appendix%20B%20%E2%80%94%20the%20settings)).
 
-> decision: a UPN under one of the forest's alternate suffixes (`uPNSuffixes`),
-> or a domain written with a trailing dot, is `unknown_domain`: only the
-> directory record's realm routes to pass-through, and nothing reads the
-> forest's suffixes. Overturned when a deployment's users sign in with an
+> decision: with no directory applied, any domain is local; a first directory
+> record that is refused leaves none applied. A client that is
+> given no domain may send its own workgroup, as Samba's does, and refusing it
+> would refuse a right password. No other source could decide the sign-in, and
+> the response is still verified with the domain as sent. Samba's standalone
+> server and a Windows server in no domain do the same. With a directory
+> configured, joined or not, an unknown domain stays refused, so a directory
+> user's sign-in is never tried against a local user of that name. Overturned
+> if an installation with no directory ever routes a domain elsewhere.
+
+> decision: with a directory configured, a UPN under one of the forest's
+> alternate suffixes (`uPNSuffixes`), or a domain written with a trailing dot,
+> is `unknown_domain`: only the directory record's realm routes to
+> pass-through, and nothing reads the forest's suffixes. Overturned when a deployment's users sign in with an
 > alternate suffix; the directory then reads `uPNSuffixes` from the partitions
 > container at each record change.
 
@@ -3334,7 +3344,7 @@ RFC 16's conformance suite's, not repeated here.
 | `ManageGIDs` (deferred, §3.2) | 2 | A user in 20 store groups calls over `AUTH_SYS`: a file whose ACL grants only the 20th group is granted. Written with RFC 21's plan, which adds the field. | groups capped at the credential's 16 |
 | NTLM off | 2 | Make a call on a local NTLM session and a cache hit on a pass-through one, then turn `identity.ntlm` off with no principal change and apply it: both refused on their next call, a fresh NTLM sign-in refused, and once the deletion ends, no NT hash in the store. Hold a password set between `NewHashes` and its write across the change: its write refused, and no `Secret` of kind nt-hash stored. While the deletion runs, after it fails part way through a fault wrapper around the store, and after it is cancelled, turning `identity.ntlm` on is refused as RFC 23 §4.1 rules; once a deletion has completed, it is accepted. | an NTLM context outliving the setting; a stray hash; hashes a failed deletion never reached made valid again |
 | NTLM MIC | 1 | An AUTHENTICATE with a corrupted MIC, and one with the MIC zeroed in `Raw` while the `MsvAvFlags` in `NTResponse` marks it present: both `ErrLogonFailure`, locally and through pass-through. A pass-through reply whose `UserSessionKey` is all zero, or whose `LogonDomainID` is another domain's: `ErrLogonFailure`; with the directory's domain SID unread: `ErrUnavailable`. | the drop-the-MIC relay |
-| NTLM domain | 1 | A standalone installation's CHALLENGE advertises its own NetBIOS name; an AUTHENTICATE naming it in another case: verified locally. With pass-through configured, `alice@corp.example.com` with an empty domain, and `corp.example.com\alice`: both passed through. A domain matching nothing, and an installation name holding `K` sent with the Kelvin sign U+212A in its place: `ErrLogonFailure`, outcome `unknown_domain`. | every standalone login refused; UPN and DNS-domain sign-ins refused as a wrong password |
+| NTLM domain | 1 | A standalone installation's CHALLENGE advertises its own NetBIOS name; an AUTHENTICATE naming it in another case: verified locally. With pass-through configured, `alice@corp.example.com` with an empty domain, and `corp.example.com\alice`: both passed through. With a directory configured, a domain matching nothing, and an installation name holding `K` sent with the Kelvin sign U+212A in its place: `ErrLogonFailure`, outcome `unknown_domain`. With none, both verified locally, and one with a user name that holds `@` or `\`: `unknown_domain`. | every standalone login refused, or the login of a client that sends its own workgroup; UPN and DNS-domain sign-ins refused as a wrong password |
 | no local password for a directory user | 1 | `NewHashes` for a directory principal: `ErrInvalid`, nothing stored; a local NTLM sign-in naming one: refused. | two passwords for one principal |
 | directory TLS | 1 | A record asking for plain LDAP, or for skipping verification, and one whose realm is `corp.example` rather than `CORP.EXAMPLE`: refused at validation. A directory behind a self-signed certificate, then one whose host name does not match: no bind sent, lookups `ErrUnavailable`, nothing cached. A referral to another host: not followed. | a bind credential handed to whoever answers |
 | one query per key | 1 | 100 concurrent lookups of one key: `identity_directory_lookups_total` rises by 1. | a sign-in storm multiplied per connection |

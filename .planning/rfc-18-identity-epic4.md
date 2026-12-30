@@ -44,7 +44,7 @@ first and recorded once.
 
 - an NTLM AUTHENTICATE naming a local user, with an empty domain or the installation's NetBIOS
   name, signs in as that user with proof `Secret`, and the exported session key in `Keys`;
-- every other domain is `ErrLogonFailure` with outcome `unknown_domain`, until E7 adds
+- every other domain, with a directory configured, is `ErrLogonFailure` with outcome `unknown_domain`, until E7 adds
   pass-through's row;
 - MS-NLMP §4.2.4's published vectors pass through identity's code, and the NTLMv2 response
   decoder has a fuzz target;
@@ -148,8 +148,8 @@ tests can cite them. Sources are RFC 18 unless named.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R5 | The message's domain is compared with ASCII letters folded only: empty with a user name that holds neither `@` nor `\`, or `identity.netbios_name`, is local; with no pass-through row, anything else, an empty domain with a user name holding `\` among it, is `ErrLogonFailure` counted `unknown_domain`; E7 adds the pass-through row | MUST | §3.5, §4.6 | T4.2 |
-| R6 | A UPN under an alternate suffix, or a domain with a trailing dot, is `unknown_domain`, by §3.5's `decision:` note | invariant | §3.5 | T4.2 |
+| R5 | The message's domain is compared with ASCII letters folded only: empty with a user name that holds neither `@` nor `\`, or `identity.netbios_name`, is local, and so is any domain with such a user name while no directory is configured; with no pass-through row, anything else, an empty domain with a user name holding `\` among it, is `ErrLogonFailure` counted `unknown_domain`; E7 adds the pass-through row | MUST | §3.5, §4.6 | T4.2 |
+| R6 | With a directory configured, a UPN under an alternate suffix, or a domain with a trailing dot, is `unknown_domain`, by §3.5's `decision:` note | invariant | §3.5 | T4.2 |
 
 **NTLMv2 verification**
 
@@ -197,7 +197,7 @@ tests can cite them. Sources are RFC 18 unless named.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R27 | §10's "NTLM MIC" row, its local half: a corrupted MIC, and a zeroed one while `MsvAvFlags` marks it present, each `ErrLogonFailure` | test row | §10 | T4.2 |
-| R28 | §10's "NTLM domain" row, its local and refusal halves: the NetBIOS name in another case verified locally; a domain matching nothing, and the name with `K` sent as the Kelvin sign U+212A, `ErrLogonFailure` with outcome `unknown_domain` | test row | §10 | T4.2, T4.5 |
+| R28 | §10's "NTLM domain" row, its local and refusal halves: the NetBIOS name in another case verified locally; with a directory configured, a domain matching nothing, and the name with `K` sent as the Kelvin sign U+212A, `ErrLogonFailure` with outcome `unknown_domain` | test row | §10 | T4.2, T4.5 |
 | R29 | `*vfs.Filesystem` passes `vfs.Service`'s `SignIn` straight through to the `Authenticator` | invariant | §3.1; RFC 17 §3.1 | T4.3 |
 
 Which test or enforcer holds each row is in its subtask's **Tests**.
