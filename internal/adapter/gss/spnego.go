@@ -149,7 +149,11 @@ func (s *spnego) leg(ctx context.Context, in []byte) ([]byte, bool, error) {
 	var chosen, out []byte // chosen is the mechanism's OID, which the first answer alone names
 	if first {
 		s.list = bytes.Clone(t.mechs)
-		if chosen, err = s.choose(ctx); err != nil {
+		names, err := s.svc.ServerNames(ctx)
+		if err != nil {
+			return nil, false, fmt.Errorf("whether a key is held for Kerberos: %w", err)
+		}
+		if chosen, err = s.choose(names); err != nil {
 			return nil, false, err
 		}
 	}
@@ -201,16 +205,12 @@ func (s *spnego) leg(ctx context.Context, in []byte) ([]byte, bool, error) {
 	return encodeNegTokenResp(negCompleted, chosen, out, mic), true, nil
 }
 
-// choose takes the first mechanism of the client's list that the server has, and
-// answers its OID as the client wrote it: a Windows client refuses the other of
+// choose takes the first mechanism of the client's list that the server names has,
+// and answers its OID as the client wrote it: a Windows client refuses the other of
 // Kerberos's two (MS-SPNG 3.2.5). One that is not the first offered needs the
 // client's MIC. With none, the error is ErrUnavailable for a client that offered
 // Kerberos, which a key would let in.
-func (s *spnego) choose(ctx context.Context) ([]byte, error) {
-	names, err := s.svc.ServerNames(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("whether a key is held for Kerberos: %w", err)
-	}
+func (s *spnego) choose(names vfs.ServerNames) ([]byte, error) {
 	keyless := false // the client offered Kerberos, which the server has no key for
 	list, err := derWhole(s.list, derSequence)
 	for i := 0; err == nil && len(list) > 0; i++ {
