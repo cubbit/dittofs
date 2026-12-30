@@ -56,10 +56,13 @@ func TestRetireAckedAnswersBesideACopyHoldThatNeverEnds(t *testing.T) {
 
 			// The copy goes bad after the read served it and before its first
 			// re-append reads it, so every re-append fails and the hold stays.
-			bad := make(chan struct{})
-			var once sync.Once
+			served, bad := make(chan struct{}), make(chan struct{})
+			var once, serveOnce sync.Once
+			serve := func() { serveOnce.Do(func() { close(served) }) }
+			t.Cleanup(serve) // a failed read still frees the worker before the core closes
 			c.SetBeforeReappendAppend(func(core.ShareTag) {
 				once.Do(func() {
+					<-served
 					flip(t, seam, seg, cp.Off+format.RecordHeaderSize+8+100)
 					close(bad)
 				})
@@ -78,6 +81,7 @@ func TestRetireAckedAnswersBesideACopyHoldThatNeverEnds(t *testing.T) {
 				if _, missing, _, _, err := c.ReadAt(ctx, s, f, 0, sentinels(4<<10)); err != nil || len(missing) != 0 {
 					t.Fatalf("ReadAt served from the copy = missing %v, err %v, want the whole range", missing, err)
 				}
+				serve()
 			}
 
 			if tc.parkFirst {
