@@ -862,7 +862,7 @@ type answerer interface {
 	// connection closed by a split, while it looked up or reserved.
 	halted() bool
 	// answered takes the message's encoded reply, its key, its status and
-	// whether that status is a failure (RFC 20 §4.3).
+	// whether that fails the related members after it (RFC 20 §4.3).
 	answered(tr *track, h Header, reply *resources.Buf, key uint64, s Status, failed bool, err error)
 	// unanswered ends a message a NoReply row answered: with an interim where
 	// tb holds, and with nothing where tb is nil, its interim being out.
