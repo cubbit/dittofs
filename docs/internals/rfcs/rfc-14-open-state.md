@@ -1153,7 +1153,8 @@ period later, and a lease sweep at most: its confirm keeps the ID (RFC 7530
 §16.34.5), under which it starts over, and changes nothing until the service has
 told the client's old callbacks of that end (`ClientEnded`'s `told`), so nothing
 dropped for the ended lease is what the confirm brings. A confirm that comes
-before the lease ends leaves the client what it holds. A record whose proposal
+before the lease ends leaves the client what it holds, and its lease where it
+was: neither the proposal nor its confirm renews one (RFC 7530 §9.5). A record whose proposal
 goes unconfirmed then ends as any lapsed one, with no shard left to name. The
 proposal does not renew the lease, so every other call finds it ended, and a
 proposal made after its end names a new ID. A status client, which hears its

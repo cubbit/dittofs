@@ -138,8 +138,8 @@ type Clients interface {
 	// and a known name whose lease has lapsed ends its old ID first, as does
 	// the confirm of a new owner's proposal over a record that refuses it and
 	// whose client holds no state. A refusal client's confirm of a proposal
-	// made before its lease lapsed keeps the ID, its state released. The
-	// waiters a release here frees are served under each file's admission
+	// made before its lease lapsed keeps the ID, its state released; one that
+	// keeps the ID while the lease runs does not renew it. The waiters a release here frees are served under each file's admission
 	// lock, which the table takes itself: the service must not hold one when
 	// calling.
 	// An SMB client's Connect also lists this node in its Reach.Sessions, as
@@ -730,7 +730,14 @@ func (t *Table) connect(
 		delete(t.leases, ended.ID)
 		delete(t.known, ended.ID)
 	}
-	t.leases[rec.ID] = t.leaseEnd(rec.Recovery)
+	// decision: a refusal client's confirm that keeps its ID leaves a lease still
+	// running as it was, since RFC 7530 §9.5 has a confirm renew none. A status
+	// client's CREATE_SESSION still starts a full one, as RFC 8881 has no such
+	// rule. Overturned if a client is seen expired between its confirm and its
+	// next call.
+	if end := t.leases[rec.ID]; rec.Recovery != entity.RecoverRefusal || t.d.Clock.Elapsed() >= end {
+		t.leases[rec.ID] = t.leaseEnd(rec.Recovery)
+	}
 	t.know(*rec)
 	if rec.Recovery == entity.RecoverNotice {
 		k := t.known[rec.ID]

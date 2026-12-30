@@ -653,6 +653,51 @@ func TestEachLeaseEndUnderAKeptIDIsRaisedAndServesWaiters(t *testing.T) {
 	}
 }
 
+// A refusal client's confirm that keeps its ID leaves the lease it has: the client
+// is stale once that ends. A confirm after the lease ended, one of a new instance
+// and one on a node that holds no lease for the client each start a full one.
+func TestAConfirmThatKeepsTheIDRenewsNoLease(t *testing.T) {
+	const left = 10 * time.Second
+	for _, tc := range []struct {
+		name   string
+		boot   byte
+		before func(f *fixture, id entity.ClientID) // between the proposal and the confirm
+		full   bool
+	}{
+		{"while the lease runs", 1, func(*fixture, entity.ClientID) {}, false},
+		{"after it ended", 1, func(f *fixture, _ entity.ClientID) { f.clock.advance(left) }, true},
+		{"of a new instance", 2, func(*fixture, entity.ClientID) {}, true},
+		{"with no lease on the node", 1, func(f *fixture, id entity.ClientID) { delete(f.leases, id) }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f0 := newFixture(t)
+			f := unstarted(t, f0.fs, f0.clock) // no lease timer to end the client first
+			f.serveWith(f.sink)
+			c := nfs("host-a", 1, entity.NewUser())
+			c.Recovery = entity.RecoverRefusal
+			who := f.caller(t, c)
+			f.clock.advance(leasePeriod - left)
+			c.Boot = nfs("host-a", tc.boot, c.Owner).Boot
+			p, err := f.Propose(ctx, c, addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.before(f, who.Client)
+			id, _, err := f.Connect(ctx, c, &p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := left
+			if tc.full {
+				want = leasePeriod
+			}
+			if rec, err := f.Record(ctx, id); err != nil || rec.Expires-f.clock.Elapsed() != want {
+				t.Errorf("the lease ends %v after the confirm (%v), want %v", rec.Expires-f.clock.Elapsed(), err, want)
+			}
+		})
+	}
+}
+
 // A confirm that came before the lease ended is in time, though the lease ends
 // while it runs: the client keeps its ID, its state and its marks, and no end is
 // raised.
