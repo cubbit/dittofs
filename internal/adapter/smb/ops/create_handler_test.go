@@ -494,7 +494,7 @@ func TestCreateOnATreeDisconnectedMeanwhile(t *testing.T) {
 }
 
 // A directory of the path removed between its lookup and the Open is a path that
-// is not found, where the root gone stale is the share's end.
+// is not found, where the root gone stale, or the whole share, is the share's end.
 func TestCreateInADirectoryRemovedMeanwhile(t *testing.T) {
 	for name, d := range map[string]uint32{
 		"supersede": supersede, "open": openOnly, "create": makeNew,
@@ -519,6 +519,16 @@ func TestCreateInADirectoryRemovedMeanwhile(t *testing.T) {
 			}
 		})
 	}
+	t.Run("its share", func(t *testing.T) {
+		f := newOpened(t, 0)
+		f.make(t, "a", vfs.CreateArgs{Kind: vfs.CreateDir})
+		removed := f.removesShareAt(t, vfs.OpOpen)
+		status, _ := f.create(t, createMessage{Name: `a\b`, CreateDisposition: openIf}, true)
+		<-removed
+		if status != statusNetworkNameDeleted {
+			t.Errorf("a CREATE as its share is removed is answered %#x, want %#x", uint32(status), uint32(statusNetworkNameDeleted))
+		}
+	})
 	t.Run("the root", func(t *testing.T) {
 		f := newOpened(t, 0)
 		f.Faults.Fail(vfs.OpOpen, vfs.ErrStale)

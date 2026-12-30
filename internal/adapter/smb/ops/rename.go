@@ -66,15 +66,13 @@ func (c setting) rename(ctx context.Context) error {
 	}
 	replace := r.ReplaceIfExists != 0
 	res, err := c.h.VFS.Rename(ctx, c.call, vfs.Target{H: c.open.Ref.Handle, Open: &c.open.Ref}, nil, at.dir, at.name, !replace || c.open.Directory)
-	// Onto another name of its file the rename moves nothing, and the open keeps the
-	// name it was made through.
-	kept := err == nil && res.From.Before != nil && res.From.Before.Version == res.From.After.Version
-	if err != nil || kept || !c.s.Files.Renamed(c.s.Tree.ID, c.open.ID, moved) { // closed meanwhile, the open needs no name
+	// Where the file keeps both names, the open keeps the one it was made through.
+	if err != nil || res.Kept || !c.s.Files.Renamed(c.s.Tree.ID, c.open.ID, moved) { // closed meanwhile, the open needs no name
 		moved.Release()
 	}
 	switch {
 	case len(path.dirs) > 0 && errors.Is(err, vfs.ErrStale):
-		return errPathNotFound // a directory the walk found, removed since
+		return c.h.removedSince(ctx, c.call, c.s.Tree.Root)
 	case replace && (errors.Is(err, vfs.ErrExist) || errors.Is(err, vfs.ErrIsDir)):
 		return fmt.Errorf("%w: a rename of a directory, or over one, replaces nothing", vfs.ErrAccess)
 	case !c.open.Directory && errors.Is(err, vfs.ErrInvalid) && !errors.Is(err, &vfs.InvalidError{Cause: vfs.BadName}):

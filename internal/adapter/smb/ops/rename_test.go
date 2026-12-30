@@ -17,6 +17,7 @@ import (
 const (
 	setRename, setLink = 10, 11
 
+	allInformation = 18
 	normalizedName = 48
 
 	statusDeletePending core.Status = 0xC0000056
@@ -399,6 +400,79 @@ func TestANewNameInADirectoryRemovedMeanwhile(t *testing.T) {
 			}
 			if status != statusObjectPathNotFound {
 				t.Errorf("status %#x, want %#x", uint32(status), uint32(statusObjectPathNotFound))
+			}
+		})
+	}
+}
+
+// removesShareAt removes the share once the next op has reached the service, and only
+// then lets the op go on. What it returns is closed when that is done.
+func (f *opened) removesShareAt(t *testing.T, op vfs.Op) <-chan struct{} {
+	t.Helper()
+	share, _, err := f.Mem.Store.Root.Parse()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hold, removed := f.Faults.Hold(op), make(chan struct{})
+	go func() {
+		defer close(removed)
+		<-hold.Reached()
+		defer hold.Release()
+		f.Mem.RemoveShare(t, share)
+	}()
+	return removed
+}
+
+// A share removed while a new name is given in one of its directories is told as the
+// share's end, not as a path that is not found.
+func TestANewNameWhileItsShareIsRemoved(t *testing.T) {
+	for name, c := range map[string]struct {
+		class uint8
+		op    vfs.Op
+	}{"a rename": {setRename, vfs.OpRename}, "a link": {setLink, vfs.OpLink}} {
+		t.Run(name, func(t *testing.T) {
+			f := newOpened(t, 0)
+			f.makeIn(t, f.Mem.Store.Root, "d", vfs.CreateDir)
+			f.filled(t, "f", 1)
+			id := f.open(t, "f", deleteFile, 0)
+			removed := f.removesShareAt(t, c.op)
+			status := f.sets(t, id, c.class, nameOf(0, 0, `d\n`), c.op)
+			<-removed
+			if status != statusNetworkNameDeleted {
+				t.Errorf("status %#x, want %#x", uint32(status), uint32(statusNetworkNameDeleted))
+			}
+		})
+	}
+}
+
+// An open whose file has the name asked for already answers that name after a
+// rename to it: one another caller gave the file, and one in the letters its share
+// holds it by. Catches an open that keeps a name its file does not have.
+func TestAnOpenTakesTheNameItsFileHas(t *testing.T) {
+	for name, c := range map[string]struct {
+		mem       func(*testing.T) *memory.Service
+		is, open  string // the file's name, and the one its open is made by
+		meanwhile string // the name another caller gives it then, if any
+		to        string
+	}{
+		"given by another caller":  {memory.New, "f", "f", "g", "g"},
+		"spelled as the share has": {memory.NewCaseInsensitive, "README", "readme", "", "README"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newOpenedOver(t, 0, c.mem)
+			f.filled(t, c.is, 1)
+			id := f.open(t, c.open, readAttributes|deleteFile, 0)
+			if c.meanwhile != "" {
+				if _, err := f.Mem.Rename(t.Context(), f.Mem.Admin(), vfs.Target{H: f.Mem.Store.Root}, []byte(c.is), f.Mem.Store.Root, []byte(c.meanwhile), true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if status := f.sets(t, id, setRename, nameOf(0, 0, c.to), vfs.OpRename); status != 0 {
+				t.Fatalf("the rename to %q: status %#x, want a success", c.to, uint32(status))
+			}
+			all, want := f.tells(t, id, allInformation), le(uint32(2+2*len(c.to)), `\`+c.to)
+			if !bytes.HasSuffix(all, want) { // FileNormalizedNameInformation is refused on a share that folds case
+				t.Errorf("FileAllInformation is % x, want it to end with %q", all, c.to)
 			}
 		})
 	}

@@ -465,10 +465,12 @@ type CreateResult struct {
 type UnlinkResult struct{ Dir WCC }
 
 // RenameResult is what Rename answers; Moved is set when the moved file's own
-// attributes changed.
+// attributes changed. Kept is whether the new name was another of the file's
+// already, so that the file keeps both and nothing was renamed (RFC 7 §5.4).
 type RenameResult struct {
 	From, To WCC
 	Moved    *WCC
+	Kept     bool
 }
 
 // ShareRef names a share as the client sent it: Path over NFS, Name over SMB.

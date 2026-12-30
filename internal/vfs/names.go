@@ -699,6 +699,7 @@ func (fs *Filesystem) renameLocked(ctx context.Context, a *admitted, c vfs.Call,
 		// held it unchanged, so a client sees the rename changed nothing.
 		r.From.After, r.To.After = fs.attrs(ctx, a, from.H), fs.attrs(ctx, a, to)
 		r.From.Before, r.To.Before = new(r.From.After), new(r.To.After)
+		r.Kept = !same
 		return r, false, nil
 	}
 	if _, err := fs.addable(ctx, a, c, vfs.OpRename, to, toName, addRight(src.Type), &r.To); err != nil {

@@ -243,8 +243,8 @@ func TestPathResolves(t *testing.T) {
 }
 
 // The walk keeps the stream it was given and the error the service answered, and
-// a directory removed after it was found is a missing one, where the root's
-// staleness is the share's.
+// a directory removed after it was found is a missing one, unless its whole share
+// was, which the root's staleness tells.
 func TestPathWalkKeeps(t *testing.T) {
 	s := memory.New(t)
 	c := smbCall(t, s)
@@ -273,6 +273,12 @@ func TestPathWalkKeeps(t *testing.T) {
 	f.Fail(vfs.OpLookup, vfs.ErrStale)
 	if _, err := walk(`a\x\b`); statusOf(err) != statusObjectPathNotFound {
 		t.Errorf("a walk whose directory is removed under it answers %v, want STATUS_OBJECT_PATH_NOT_FOUND", err)
+	}
+	f.Hold(vfs.OpLookup).Release()
+	f.Fail(vfs.OpLookup, vfs.ErrStale)
+	f.Fail(vfs.OpGetAttr, vfs.ErrStale)
+	if _, err := walk(`a\x\b`); !errors.Is(err, vfs.ErrStale) {
+		t.Errorf("a walk whose share is removed under it answers %v, want ErrStale", err)
 	}
 }
 
