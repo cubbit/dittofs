@@ -1829,7 +1829,7 @@ func (x *readMessage) EncodeWire(v uint32, out *resources.Buf) error {
 func (x *readMessage) decodeSMB2(d *wire.Decoder, v uint32) {
 	d.Size(49, 49)
 	d.Skip(1)
-	d.Skip(1)
+	x.Flags = d.Uint8()
 	x.Length = d.Uint32()
 	x.Offset = d.Uint64()
 	x.FileIDPersistent = d.Uint64()
@@ -1845,7 +1845,7 @@ func (x *readMessage) decodeSMB2(d *wire.Decoder, v uint32) {
 func (x *readMessage) encodeSMB2(e *wire.Encoder, v uint32) {
 	e.Uint16(49)
 	e.Zero(1)
-	e.Zero(1)
+	e.Uint8(x.Flags)
 	e.Uint32(x.Length)
 	e.Uint64(x.Offset)
 	e.Uint64(x.FileIDPersistent)
@@ -1864,7 +1864,8 @@ func (*readMessage) MaxWire(v uint32) int {
 }
 
 func (x *readMessage) IsZero() bool {
-	return x.Length == 0 &&
+	return x.Flags == 0 &&
+		x.Length == 0 &&
 		x.Offset == 0 &&
 		x.FileIDPersistent == 0 &&
 		x.FileIDVolatile == 0 &&

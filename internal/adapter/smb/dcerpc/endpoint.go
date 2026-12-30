@@ -76,12 +76,12 @@ type Endpoint struct {
 	binding
 	call     *partial // the request whose last fragment has not arrived
 	skipping bool     // a refused request's fragments are dropped up to its last
-	broken   bool
-	charged  int // what in and call are charged
+	charged  int      // what in and call are charged
 
-	mu   sync.Mutex
-	out  []byte // replies, every byte charged; only the Write holding the turn adds
-	read int    // how many of out's bytes were read, always under half
+	mu     sync.Mutex
+	out    []byte // replies, every byte charged; only the Write holding the turn adds
+	read   int    // how many of out's bytes were read, always under half
+	broken bool   // bytes came that were no RPC, and out has the last reply; only that Write sets it
 }
 
 // binding is what a client's bind and alter_contexts settled.
@@ -126,6 +126,14 @@ func (e *Endpoint) Peek(p []byte) (n, left int) {
 	return n, len(e.out) - e.read - n
 }
 
+// Broken reports a pipe whose bytes were no RPC: it takes no more, and once the
+// replies it holds are read there is none to come.
+func (e *Endpoint) Broken() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.broken
+}
+
 // Write takes a client's bytes, cut anywhere, and answers each request they
 // complete, with c and ctx for its service calls, before it returns. Writes
 // take turns in the order they arrive; one whose ctx ends first is refused
@@ -167,7 +175,7 @@ func (e *Endpoint) Write(ctx context.Context, c vfs.Call, b []byte) error {
 
 	var refused error
 	for len(b) > 0 {
-		if e.broken {
+		if e.Broken() {
 			return ErrBroken
 		}
 		need := headerLen
@@ -181,8 +189,12 @@ func (e *Endpoint) Write(ctx context.Context, c vfs.Call, b []byte) error {
 		}
 		h, err := readHeader(NewReader(e.in))
 		if err != nil {
-			e.broken, e.in, e.call = true, nil, nil
-			return e.unreadable(h, err)
+			e.in, e.call = nil, nil
+			err = e.unreadable(h, err)
+			e.mu.Lock()
+			e.broken = true
+			e.mu.Unlock()
+			return err
 		}
 		if len(e.in) < int(h.fragLen) {
 			continue

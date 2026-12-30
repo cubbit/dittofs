@@ -188,6 +188,7 @@ const (
 	StatusInfoLengthMismatch     = 0xC0000004
 	StatusInvalidHandle          = 0xC0000008
 	StatusInvalidParameter       = 0xC000000D
+	StatusInvalidDeviceRequest   = 0xC0000010
 	StatusEndOfFile              = 0xC0000011
 	StatusMoreProcessingRequired = 0xC0000016
 	StatusAccessDenied           = 0xC0000022

@@ -218,6 +218,7 @@ func errorTable() *core.ErrorTable {
 		// The source of a clone (MS-SMB2 3.3.5.15.17, 3.3.5.15.18).
 		{Err: ioctl.ErrNoSource, Status: wire.StatusInvalidHandle},
 		{Err: ioctl.ErrNotReparsePoint, Status: wire.StatusNotAReparsePoint},
+		{Err: ioctl.ErrNotPipes, Status: wire.StatusInvalidDeviceRequest},
 		// The control code closed the connection (MS-SMB2 3.3.5.15.12).
 		{Err: ioctl.ErrValidate, NoReply: true},
 
@@ -242,6 +243,6 @@ func receives() []error {
 		errFileClosed, protocol.ErrPipeClosed, dcerpc.ErrTooMany, dcerpc.ErrLimit, dcerpc.ErrBroken, errUnserved, errDurablePair, errDescriptor, errDescriptorOwner, errDescriptorGroup, errNameInvalid, errPathParameter, errPathSyntax, errStreamTarget, errPathNotFound, errSymlink,
 		translate.ErrShareAccess, translate.ErrDisposition, translate.ErrCreateOption, translate.ErrFileAttributes, translate.ErrNoAccess,
 		translate.ErrOptionUnserved, translate.ErrImpersonation,
-		ioctl.ErrNoReferral, translate.ErrTarget, ioctl.ErrBufferTooSmall, ioctl.ErrNotReparsePoint, ioctl.ErrNoSource, ioctl.ErrRangesCut,
+		ioctl.ErrNoReferral, translate.ErrTarget, ioctl.ErrBufferTooSmall, ioctl.ErrNotReparsePoint, ioctl.ErrNoSource, ioctl.ErrRangesCut, ioctl.ErrNotPipes,
 	})
 }

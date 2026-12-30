@@ -7,6 +7,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -34,7 +35,7 @@ func FuzzPipeWait(f *testing.F) {
 				known = string(utf16.Decode(units)) == "srvsvc"
 			}
 		}
-		out, err := h.pipeWait(t.Context(), &core.Request{Version: 0x0311}, Call{Input: in})
+		out, err := h.pipeWait(t.Context(), &core.Request{Version: 0x0311, State: &protocol.State{Tree: &protocol.Tree{Pipe: true}}}, Call{Input: in})
 		if out != nil || known != (err == nil) || err != nil && !errors.Is(err, vfs.ErrNotFound) {
 			t.Fatalf("a wait whose input is % x is answered % x, %v; want its name found: %t", in, out, err, known)
 		}

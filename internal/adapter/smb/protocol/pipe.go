@@ -104,7 +104,8 @@ func (w *waiter) endLocked(err error) (answer func()) {
 // READs wait for them already, parks r until there are and answers
 // core.ErrParked with the buffer they will be in, which stays empty where the
 // READ ends without any. A parked READ gets no more than parkedRead bytes, and
-// the rest stay for the next (RFC 22 §3.3).
+// the rest stay for the next (RFC 22 §3.3). dcerpc.ErrBroken is a pipe with none
+// left and none to come.
 //
 // It joins the waiting before it parks, under the lock it looked at the pipe
 // with, so a reply that comes between the two finds it.
@@ -114,11 +115,16 @@ func (p *Pipe) Read(r *core.Request, n int) (*resources.Buf, error) {
 		p.mu.Unlock()
 		return nil, ErrPipeClosed
 	}
+	broken := p.end.Broken() // before the bytes, since the last reply comes before it is
 	if len(p.waiting) == 0 || n == 0 {
 		if b, _ := p.takeLocked(n); len(b) > 0 || n == 0 {
 			p.mu.Unlock()
 			return &resources.Buf{B: b}, nil
 		}
+	}
+	if broken {
+		p.mu.Unlock()
+		return nil, dcerpc.ErrBroken
 	}
 	w := &waiter{most: min(n, parkedRead), data: &resources.Buf{}}
 	p.waiting = append(p.waiting, w)
@@ -172,10 +178,11 @@ func (p *Pipe) Write(ctx context.Context, c vfs.Call, b []byte) error {
 }
 
 // deliver answers the READs that wait, the oldest first, for as long as there
-// are bytes.
+// are bytes, and ends those left where none are to come.
 func (p *Pipe) deliver() {
 	p.mu.Lock()
 	var answers []func()
+	broken := p.end.Broken() // before the bytes, as in Read
 	for _, w := range p.waiting {
 		b, _ := p.takeLocked(w.most)
 		if len(b) == 0 {
@@ -185,6 +192,12 @@ func (p *Pipe) deliver() {
 		answers = append(answers, w.endLocked(nil))
 	}
 	p.waiting = p.waiting[len(answers):]
+	if broken {
+		for _, w := range p.waiting {
+			answers = append(answers, w.endLocked(dcerpc.ErrBroken))
+		}
+		p.waiting = nil
+	}
 	p.mu.Unlock()
 	for _, answer := range answers {
 		answer()

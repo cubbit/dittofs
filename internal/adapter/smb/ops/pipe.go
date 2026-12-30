@@ -1,6 +1,7 @@
 package ops
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -33,14 +34,29 @@ func (ps pipes) known(name string) bool {
 	return ok
 }
 
+// impersonationDelegate is the Delegate level, the last one MS-SMB2 2.2.13 has.
+const impersonationDelegate = 0x00000003
+
 // openPipe answers a CREATE on IPC$: it opens the pipe of that name.
 //
-// decision: the name alone is judged. A pipe has one mode and no access list, so
-// the access asked, the disposition, the sharing and the contexts, none of which
-// is answered, change nothing, and what a caller may learn is each RPC call's to
-// say. Overturned by a client that needs one of them refused.
-func (h *Handlers) openPipe(r *core.Request, name string) (createAnswer, error) {
-	i, ok := h.pipes[strings.ToLower(name)]
+// An impersonation level of Delegate or past it is refused (MS-SMB2 3.3.5.9), and so
+// are the options a file's CREATE is refused for (2.2.13).
+//
+// decision: nothing else is judged but the name. The server ignores a pipe's
+// disposition, sharing and attributes (MS-SMB2 2.2.13, 3.3.5.9). A pipe has one
+// mode and no access list, so the access asked changes nothing, and what a caller
+// may learn is each RPC call's to say. No context is answered. Overturned by a
+// client that needs one of them refused.
+func (h *Handlers) openPipe(r *core.Request, a *createRequest) (createAnswer, error) {
+	if a.ImpersonationLevel >= impersonationDelegate {
+		return createAnswer{}, translate.ErrImpersonation
+	}
+	// The disposition is one every option goes with.
+	err := translate.CreateOptions(a.DesiredAccess, vfs.OpenExisting, a.CreateOptions, &vfs.OpenRequest{})
+	if err != nil && !errors.Is(err, translate.ErrNoAccess) {
+		return createAnswer{}, err
+	}
+	i, ok := h.pipes[strings.ToLower(a.Name)]
 	if !ok {
 		return createAnswer{}, fmt.Errorf("%w: a named pipe that is not served", vfs.ErrNotFound)
 	}
@@ -63,11 +79,15 @@ func (h *Handlers) openPipe(r *core.Request, name string) (createAnswer, error) 
 	}}, nil
 }
 
-// readPipe answers a READ of n bytes on a named pipe, whose Offset and
-// MinimumCount mean nothing there: what fits of the unread replies, as a success
-// however short, or, where there are none, a parked READ (RFC 22 §3.3).
-func readPipe(r *core.Request, p *protocol.Pipe, n int) (readAnswer, error) {
-	data, err := p.Read(r, n)
+// readPipe answers a READ on a named pipe, whose Offset and MinimumCount mean
+// nothing there: what fits of the unread replies, as a success however short, or,
+// where there are none, a parked READ (RFC 22 §3.3). An unbuffered one is refused
+// on the dialects that have it (MS-SMB2 2.2.19, 3.3.5.12).
+func readPipe(r *core.Request, p *protocol.Pipe, a *readRequest) (readAnswer, error) {
+	if r.Version >= wire.Dialect302 && a.Flags&flagReadUnbuffered != 0 {
+		return readAnswer{}, fmt.Errorf("%w: an unbuffered READ of a named pipe", core.ErrDecode)
+	}
+	data, err := p.Read(r, int(a.Length))
 	switch {
 	case errors.Is(err, core.ErrParked):
 		return readAnswer{readResponse{Data: data}}, err
@@ -75,6 +95,23 @@ func readPipe(r *core.Request, p *protocol.Pipe, n int) (readAnswer, error) {
 		return readAnswer{}, err
 	}
 	return readAnswer{readResponse{Data: lent(data)}}, nil
+}
+
+// writePipe answers a WRITE to a named pipe.
+//
+// decision: an unbuffered or a write-through one is refused on the 3.x dialects
+// and its flags ignored on 2.1. MS-SMB2 3.3.5.13 refuses it on a server that
+// implements 3.x, whatever the connection's dialect, and two sentences on has the
+// server ignore the unbuffered flag before 3.0.2. Overturned by a client of 2.1
+// that counts on the refusal, or one of 3.0 that sends the unbuffered flag.
+func writePipe(ctx context.Context, r *core.Request, p *protocol.Pipe, a *writeRequest) (writeResponse, error) {
+	if r.Version >= wire.Dialect300 && a.Flags&(flagWriteThrough|flagWriteUnbuffered) != 0 {
+		return writeResponse{}, fmt.Errorf("%w: an unbuffered or write-through WRITE to a named pipe", core.ErrDecode)
+	}
+	if err := p.Write(ctx, r.Call, a.Data); err != nil {
+		return writeResponse{}, err
+	}
+	return writeResponse{Count: uint32(len(a.Data))}, nil //nolint:gosec // its tag's max is 8 MiB
 }
 
 // lent is data, or nil where it holds no byte.

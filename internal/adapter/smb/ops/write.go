@@ -74,9 +74,15 @@ type writeResponse struct {
 	_     uint16 // WriteChannelInfoLength
 }
 
-// flagWriteThrough is SMB2_WRITEFLAG_WRITE_THROUGH, a WRITE answered once its
-// data is stable. A server may ignore the other flag, an unbuffered write.
-const flagWriteThrough = 0x00000001
+// The Flags of a WRITE.
+const (
+	// flagWriteThrough is SMB2_WRITEFLAG_WRITE_THROUGH, a WRITE answered once its
+	// data is stable.
+	flagWriteThrough = 0x00000001
+	// flagWriteUnbuffered is SMB2_WRITEFLAG_WRITE_UNBUFFERED, which a server may
+	// ignore on a file.
+	flagWriteUnbuffered = 0x00000002
+)
 
 // write answers WRITE: one Write of the client's own bytes, never copied, stable
 // before the reply where the request or its open asks it (MS-SMB2 3.3.5.13, RFC
@@ -92,10 +98,7 @@ func (h *Handlers) write(ctx context.Context, r *core.Request, a writeRequest) (
 		return writeResponse{}, err
 	}
 	if o.Pipe != nil {
-		if err := o.Pipe.Write(ctx, r.Call, a.Data); err != nil {
-			return writeResponse{}, err
-		}
-		return writeResponse{Count: n}, nil
+		return writePipe(ctx, r, o.Pipe, &a)
 	}
 	off, err := fileOffset(a.Offset, n)
 	if err != nil {

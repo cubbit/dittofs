@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
 	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -37,8 +38,12 @@ const (
 
 // pipeWait answers FSCTL_PIPE_WAIT (MS-SMB2 3.3.5.15.10): every pipe served is
 // always free to be opened, so it never waits, and any other name, a malformed
-// one included, is not found.
+// one included, is not found. On a share of files it is ErrNotPipes, as Samba
+// answers it, where MS-SMB2 says nothing.
 func (h *Handlers) pipeWait(_ context.Context, r *core.Request, c Call) ([]byte, error) {
+	if !r.State.(*protocol.State).Tree.Pipe {
+		return nil, ErrNotPipes
+	}
 	var a pipeWaitRequest
 	if _, err := a.DecodeWire(c.Input, r.Version); err != nil {
 		return nil, fmt.Errorf("%w: a pipe wait's name: %v", vfs.ErrNotFound, err)
@@ -63,7 +68,17 @@ func transceive(ctx context.Context, r *core.Request, c Call) ([]byte, error) {
 // peek answers FSCTL_PIPE_PEEK (MS-SMB2 3.3.5.15.4): how many bytes the pipe
 // holds, and as many of them as the client has room for, which stay. It counts no
 // message, since the pipe is a stream of bytes.
+//
+// decision: a client with no room at all is answered a success with no byte, not
+// even the head, whatever the pipe holds: MS-SMB2 3.3.5.15.4 allows it, as a read
+// of no byte that succeeds. MS-FSCC 2.3.46 has every reply start with the head,
+// so room for a part of it is refused. Overturned by a client that reads the
+// status of the first as whether bytes wait.
 func peek(_ context.Context, r *core.Request, c Call) ([]byte, error) {
+	if c.Room == 0 {
+		_, _, err := c.Open.Pipe.Peek(nil)
+		return nil, err
+	}
 	if c.Room < peekHeadLen {
 		return nil, TooSmall(peekHeadLen)
 	}

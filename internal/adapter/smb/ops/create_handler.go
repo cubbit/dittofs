@@ -61,7 +61,7 @@ func (h *Handlers) create(ctx context.Context, r *core.Request, a createRequest)
 	s := r.State.(*protocol.State)
 	t := s.Tree
 	if t.Pipe {
-		return h.openPipe(r, a.Name)
+		return h.openPipe(r, &a)
 	}
 	req, path, err := openRequest(t, &a)
 	if err != nil {

@@ -33,11 +33,11 @@ func (x *readRequest) DecodeWire(b []byte, v uint32) (int, error) {
 
 // readMessage is MS-SMB2 2.2.19's READ request, whose Buffer a client sends one
 // byte of with no channel information in it. Its Flags ask for an unbuffered or
-// a compressed read, which a server may leave unanswered.
+// a compressed read, which a server may leave unanswered on a file.
 type readMessage struct {
 	_                uint16 `smb2:"size=49"`
 	_                uint8  // Padding
-	_                uint8  // Flags
+	Flags            uint8
 	Length           uint32
 	Offset           uint64
 	FileIDPersistent uint64
@@ -49,6 +49,9 @@ type readMessage struct {
 	_                uint16 // ReadChannelInfoLength
 	_                uint8  // Buffer
 }
+
+// flagReadUnbuffered is SMB2_READFLAG_READ_UNBUFFERED, which 3.0.2 brought.
+const flagReadUnbuffered = 0x01
 
 // readResponse is MS-SMB2 2.2.20's READ response, its data lent to the reply.
 type readResponse struct {
@@ -137,7 +140,7 @@ func (h *Handlers) read(ctx context.Context, r *core.Request, a readRequest) (re
 		return readAnswer{}, err
 	}
 	if o.Pipe != nil {
-		return readPipe(r, o.Pipe, int(a.Length))
+		return readPipe(r, o.Pipe, &a)
 	}
 	off, err := fileOffset(a.Offset, a.Sent)
 	if err != nil {

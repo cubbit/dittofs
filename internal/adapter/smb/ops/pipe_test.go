@@ -21,7 +21,10 @@ const (
 	pipePeek       = 0x0011400C
 	pipeWait       = 0x00110018
 
-	statusPipeBroken core.Status = 0xC000014B
+	statusPipeBroken           core.Status = 0xC000014B
+	statusInvalidDeviceRequest core.Status = 0xC0000010
+
+	aFragment = 4280 // the bytes the captured client reads and takes an answer in
 
 	ioctlInput = wire.HeaderLen + 56 // where an IOCTL's input lies (MS-SMB2 2.2.31)
 
@@ -50,8 +53,14 @@ func (f *opened) ipc(t *testing.T) {
 // row sends msg, due no mutating call, and answers its status and its body.
 func (f *opened) row(t *testing.T, msg []byte) (core.Status, []byte) {
 	t.Helper()
+	return f.rowAt(t, 0x0311, msg)
+}
+
+// rowAt is row on a connection of dialect v.
+func (f *opened) rowAt(t *testing.T, v core.Version, msg []byte) (core.Status, []byte) {
+	t.Helper()
 	f.state.Current = nil
-	rep := smbharness.Row(t, f.Runner, f.table, smbharness.Request{Msg: msg, Version: 0x0311, Call: f.call, State: f.state})
+	rep := smbharness.Row(t, f.Runner, f.table, smbharness.Request{Msg: msg, Version: v, Call: f.call, State: f.state})
 	return rep.Status, rep.Msg[wire.HeaderLen:]
 }
 
@@ -118,18 +127,22 @@ func TestAPipeIsOpenedByItsName(t *testing.T) {
 // CLOSE, and the service is asked for the shares alone.
 func TestSharesAreListedOverAPipe(t *testing.T) {
 	f := onPipes(t)
+	const (
+		pastAnyFile = 1 << 63
+		typeAt      = 2 // of a PDU (C706 12.6.1)
+		bindAck     = 12
+	)
 	made := f.everyCall(vfs.OpListShares)
 	f.calls.made = nil
 	id := f.pipe(t, "srvsvc")
 	if status, _ := f.row(t, writeOf(id, 0, 0, rpcBind(t))); status != 0 {
 		t.Fatalf("a WRITE of a bind is answered %#x", uint32(status))
 	}
-	status, body := f.row(t, readOf(id, 1<<63, 4280, 4280)) // its offset and its least mean nothing on a pipe
-	const bindAck = 12
-	if status != 0 || len(body) < 100 || body[readFixed+2] != bindAck {
+	status, body := f.row(t, readOf(id, pastAnyFile, aFragment, aFragment)) // neither its offset nor its least means anything on a pipe
+	if status != 0 || len(body) <= readFixed+typeAt || body[readFixed+typeAt] != bindAck {
 		t.Fatalf("a READ of a bind's answer is answered %#x with % x", uint32(status), body)
 	}
-	status, out := f.control(t, pipeTransceive, id, rpcShares(t), 4280, false)
+	status, out := f.control(t, pipeTransceive, id, rpcShares(t), aFragment, false)
 	if name := utf16le(f.Mem.Store.Share.Name); status != 0 || !bytes.Contains(out, name) {
 		t.Errorf("NetShareEnumAll is answered %#x with % x, want the share %s in it", uint32(status), out, f.Mem.Store.Share.Name)
 	}
@@ -255,7 +268,7 @@ func TestAReplyIsReadInParts(t *testing.T) {
 	status, out := f.control(t, pipePeek, id, nil, 100, false)
 	want("a peek of an empty pipe", status, out, statusOK, peeked(0, nil))
 
-	status, whole := f.control(t, pipeTransceive, id, rpcBind(t), 4280, false)
+	status, whole := f.control(t, pipeTransceive, id, rpcBind(t), aFragment, false)
 	if status != 0 || len(whole) < 2*room {
 		t.Fatalf("a bind is answered %#x with % x", uint32(status), whole)
 	}
@@ -264,30 +277,35 @@ func TestAReplyIsReadInParts(t *testing.T) {
 
 	// Another pipe's bind has the same answer but for its association group.
 	id = f.pipe(t, "srvsvc")
-	const groupAt = 20
+	const groupAt, groupLen = 20, 4 // of a bind_ack (C706 12.6.4.4)
+	const pastGroup = groupAt + groupLen
 	status, first := f.control(t, pipeTransceive, id, rpcBind(t), room, false)
 	want("a transceive with room for less", status, first, statusBufferOverflow, whole[:room])
 	left := len(whole) - room
 	status, out = f.control(t, pipePeek, id, nil, peekHead+groupAt, false)
-	if status != statusBufferOverflow || len(out) != peekHead+groupAt || !bytes.Equal(out[:peekHead], peeked(left, nil)) || !bytes.Equal(out[peekHead+4:], whole[groupAt+4:][:groupAt-4]) {
+	if status != statusBufferOverflow || len(out) != peekHead+groupAt || !bytes.Equal(out[:peekHead], peeked(left, nil)) || !bytes.Equal(out[peekHead+groupLen:], whole[pastGroup:][:groupAt-groupLen]) {
 		t.Errorf("a peek with room for less is answered %#x with % x, want %d bytes waiting", uint32(status), out, left)
 	}
 	status, all := f.control(t, pipePeek, id, nil, uint32(peekHead+left), false)
-	if status != 0 || !bytes.Equal(all, peeked(left, append(bytes.Clone(out[peekHead:][:4]), whole[groupAt+4:]...))) {
+	if status != 0 || !bytes.Equal(all, peeked(left, append(bytes.Clone(out[peekHead:][:groupLen]), whole[pastGroup:]...))) {
 		t.Errorf("a peek with room for all is answered %#x with % x", uint32(status), all)
 	}
 	if status, _ := f.control(t, pipePeek, id, nil, peekHead-1, false); status != statusBufferTooSmall {
 		t.Errorf("a peek with no room for its fields is answered %#x, want %#x", uint32(status), uint32(statusBufferTooSmall))
 	}
+	status, out = f.control(t, pipePeek, id, nil, 0, false)
+	want("a peek with no room at all", status, out, statusOK, nil)
 	got, body := f.row(t, readOf(id, 0, 10, 0))
 	want("a READ of a part", got, body, statusOK, readBody(all[peekHead:][:10]))
 	got, body = f.row(t, readOf(id, 0, 0, 0))
 	want("a READ of nothing", got, body, statusOK, readBody(nil))
-	got, body = f.row(t, readOf(id, 0, 4280, 0))
+	got, body = f.row(t, readOf(id, 0, aFragment, 0))
 	want("a READ of more than is left", got, body, statusOK, readBody(all[peekHead+10:]))
+	status, out = f.control(t, pipePeek, id, nil, 0, false)
+	want("a peek of an empty pipe with no room at all", status, out, statusOK, nil)
 
 	bind := rpcBind(t)
-	status, out = f.control(t, pipeTransceive, id, bind[:20], 4280, false)
+	status, out = f.control(t, pipeTransceive, id, bind[:len(bind)/2], aFragment, false)
 	want("a transceive of half a request", status, out, statusOK, nil)
 }
 
@@ -340,6 +358,8 @@ func TestARemovedPipeIsClosed(t *testing.T) {
 	if status := related(); status != 0 {
 		t.Fatalf("a related FLUSH is answered %#x", uint32(status))
 	}
+	was, _ := f.state.Files.Get(f.state.Tree.ID, id)
+	was.Pipe.Close() // as another request's CLOSE does
 	f.state.Files.Remove(id)
 	if status := related(); status != statusFileClosed {
 		t.Errorf("a related member after its pipe was removed is answered %#x, want %#x", uint32(status), uint32(statusFileClosed))
@@ -365,13 +385,19 @@ func TestARemovedPipeIsClosed(t *testing.T) {
 	}
 }
 
-// Bytes that are no RPC are answered a fault, and the pipe takes nothing after.
+// Bytes that are no RPC are answered a fault, and the pipe takes nothing after,
+// nor has anything to read once the fault is.
 func TestAPipeOfNoRPCIsBroken(t *testing.T) {
 	f := onPipes(t)
 	id := f.pipe(t, "srvsvc")
 	for i, want := range []core.Status{statusOK, statusPipeBroken} {
 		if status, _ := f.row(t, writeOf(id, 0, 0, bytes.Repeat([]byte("no RPC"), 4))); status != want {
 			t.Errorf("WRITE %d of bytes that are no RPC is answered %#x, want %#x", i+1, uint32(status), uint32(want))
+		}
+	}
+	for i, want := range []core.Status{statusOK, statusPipeBroken} {
+		if status, _ := f.row(t, readOf(id, 0, aFragment, 0)); status != want {
+			t.Errorf("READ %d after them is answered %#x, want %#x", i+1, uint32(status), uint32(want))
 		}
 	}
 }
@@ -390,17 +416,23 @@ func TestPipesAreBoundedForTheConnection(t *testing.T) {
 	}
 	guest, null := of(protocol.SessionGuest), of(protocol.SessionNull)
 	// A request's first fragment, whose bytes are held for a last that never comes.
-	const fragment, header = 0xFFF8, 24
+	const (
+		fragment        = 0xFFF8 // the longest, a multiple of 8
+		header          = 24     // a request's, its common fields first (C706 12.6.4.9)
+		flagsAt         = 3
+		lengthAt        = 8
+		firstNotTheLast = 0x01
+	)
 	unfinished := make([]byte, fragment)
 	copy(unfinished, rpcShares(t)[:header])
-	unfinished[3] = 1 // the first fragment, not the last
-	binary.LittleEndian.PutUint16(unfinished[8:], fragment)
+	unfinished[flagsAt] = firstNotTheLast
+	binary.LittleEndian.PutUint16(unfinished[lengthAt:], fragment)
 	hold := func(s *opened) (core.Status, wire.FileID) {
 		id := s.pipe(t, "srvsvc")
 		if status, _ := s.row(t, writeOf(id, 0, 0, rpcBind(t))); status != 0 {
 			return status, id
 		}
-		if status, _ := s.row(t, readOf(id, 0, 4280, 0)); status != 0 {
+		if status, _ := s.row(t, readOf(id, 0, aFragment, 0)); status != 0 {
 			t.Fatalf("a READ of a bind's answer is answered %#x", uint32(status))
 		}
 		status, _ := s.row(t, writeOf(id, 0, 0, unfinished))
@@ -442,5 +474,85 @@ func TestPipesAreBoundedForTheConnection(t *testing.T) {
 	}
 	if got := f.pool.Reserved(); got != 0 {
 		t.Errorf("the ended sessions leave %d bytes charged, want none", got)
+	}
+}
+
+// A CREATE of a pipe at an impersonation level of Delegate, or past it, is
+// refused (MS-SMB2 3.3.5.9), and so is one with an option a file's is refused
+// for (2.2.13). Every other option, and none of its rights, changes nothing.
+func TestWhatACreateOfAPipeRefuses(t *testing.T) {
+	const statusBadImpersonation core.Status = 0xC00000A5
+	const (
+		identification, impersonation, delegate = 1, 2, 3 // MS-SMB2 2.2.13
+
+		directoryFile, nonDirectory, openByFileID, reserveOpfilter, undefined = 0x1, 0x40, 0x2000, 0x100000, 0x80000000
+		hints                                                                 = 0x2 | 0x4 | 0x8 | 0x10 | 0x20 | nonDirectory | 0x100 | 0x200 | 0x400000
+	)
+	f := onPipes(t)
+	for _, c := range []struct {
+		name           string
+		level, options uint32
+		want           core.Status
+	}{
+		{"at Anonymous", 0, 0, statusOK},
+		{"at Identification", identification, 0, statusOK},
+		{"at Impersonation", impersonation, 0, statusOK},
+		{"at Delegate", delegate, 0, statusBadImpersonation},
+		{"past Delegate", delegate + 1, 0, statusBadImpersonation},
+		{"by a file's number", impersonation, openByFileID, statusNotSupported},
+		{"with FILE_RESERVE_OPFILTER", impersonation, reserveOpfilter, statusNotSupported},
+		{"as a directory and none", impersonation, directoryFile | nonDirectory, statusInvalidParameter},
+		{"with an option there is none of", impersonation, undefined, statusInvalidParameter},
+		{"with the options that change nothing", impersonation, hints, statusOK},
+	} {
+		msg := createMessage{Name: "srvsvc", ImpersonationLevel: c.level, CreateOptions: c.options}
+		if status, _ := f.create(t, msg, false); status != c.want {
+			t.Errorf("a CREATE of a pipe %s is answered %#x, want %#x", c.name, uint32(status), uint32(c.want))
+		}
+	}
+}
+
+// The flags a READ and a WRITE of a file may carry are refused on a pipe, by the
+// dialects that have them, with no byte moved, and mean nothing on the others
+// (MS-SMB2 3.3.5.12, 3.3.5.13).
+func TestAPipeTakesNoFlags(t *testing.T) {
+	const (
+		readFlagsAt              = wire.HeaderLen + 3 // MS-SMB2 2.2.19
+		readUnbuffered           = 0x01
+		writeThrough, unbuffered = 0x1, 0x2 // 2.2.21
+		undefined                = 0x80
+	)
+	f := onPipes(t)
+	for _, v := range []core.Version{0x0210, 0x0300, 0x0302, 0x0311} {
+		for _, flags := range []uint32{writeThrough, unbuffered, writeThrough | unbuffered, undefined} {
+			id := f.pipe(t, "srvsvc")
+			want := statusOK
+			if v >= 0x0300 && flags != undefined {
+				want = statusInvalidParameter
+			}
+			if status, _ := f.rowAt(t, v, writeOf(id, 0, flags, rpcBind(t))); status != want {
+				t.Errorf("at %#x a WRITE to a pipe with flags %#x is answered %#x, want %#x", v, flags, uint32(status), uint32(want))
+			}
+			p, _ := f.state.Files.Get(f.state.Tree.ID, id)
+			if _, held, _ := p.Pipe.Peek(nil); (held > 0) != (want == statusOK) {
+				t.Errorf("at %#x a WRITE with flags %#x, answered %#x, leaves %d bytes to read", v, flags, uint32(want), held)
+			}
+		}
+
+		id := f.pipe(t, "srvsvc")
+		if status, _ := f.row(t, writeOf(id, 0, 0, rpcBind(t))); status != 0 {
+			t.Fatalf("a WRITE of a bind is answered %#x", uint32(status))
+		}
+		for _, flags := range []byte{readUnbuffered, undefined} {
+			msg := readOf(id, 0, 1, 0)
+			msg[readFlagsAt] = flags
+			want := statusOK
+			if v >= 0x0302 && flags == readUnbuffered {
+				want = statusInvalidParameter
+			}
+			if status, _ := f.rowAt(t, v, msg); status != want {
+				t.Errorf("at %#x a READ of a pipe with flags %#x is answered %#x, want %#x", v, flags, uint32(status), uint32(want))
+			}
+		}
 	}
 }
