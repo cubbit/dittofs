@@ -146,7 +146,7 @@ func TestAHungStateEndsAtItsDeadline(t *testing.T) {
 		{"commit", func(c *carving, h *hang) { c.d.Store = hungStore{c.d.Store, "commit", h} }, metaBound},
 		// The commit's guards take its deadline too: a hang there is the
 		// commit state's.
-		{"commit/guard", func(c *carving, h *hang) {
+		{"commit-guard", func(c *carving, h *hang) {
 			guard := c.p.Guard
 			c.p.Guard = func(ctx context.Context, ids []entity.FileID) (func(), error) {
 				if h.first() {
@@ -156,7 +156,7 @@ func TestAHungStateEndsAtItsDeadline(t *testing.T) {
 			}
 		}, metaBound},
 	} {
-		state, _, _ := strings.Cut(r.state, "/")
+		state, _, _ := strings.Cut(r.state, "-")
 		t.Run(r.state, func(t *testing.T) {
 			f, c, id, content := agedPass(t, enginetest.PutsOptions{}, 120, shortFile)
 			h := newHang(t)

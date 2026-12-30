@@ -62,6 +62,11 @@ func bounded(ctx context.Context, clk Clock, d time.Duration, state string) (con
 
 // past is err, named as its state's deadline when ctx, a bounded one, ended
 // there and err is the context's end; a store's own error is left as it is.
+//
+// decision: a port that answers its ended context with an error of its own,
+// one that wraps neither context.Canceled nor context.DeadlineExceeded,
+// loses the label; the file still Retries and counts. Every port today
+// returns or joins the context's error.
 func past(ctx context.Context, err error) error {
 	ended := errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 	if c := context.Cause(ctx); ended && errors.Is(c, errDeadline) {

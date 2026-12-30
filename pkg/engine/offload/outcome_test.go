@@ -197,7 +197,7 @@ func (s delays) CoveringRecords(ctx context.Context, share entity.ShareID, file 
 }
 
 const (
-	carveStay   = 6 * time.Second // each covering lookup's
+	carveStay   = 6 * time.Second // each covering lookup's; a short file's carve makes one
 	captureStay = 1 * time.Second
 	intentStay  = 2 * time.Second
 	putStay     = 3 * time.Second
