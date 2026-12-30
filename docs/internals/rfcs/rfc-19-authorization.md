@@ -457,7 +457,8 @@ Five kinds of call take a different path through the sequence:
   ([RFC 7 §7.7](rfc-7-namespace-metadata.md#7.7%20What%20a%20caller%20may%20be%20asked%20for%2C%20and%20what%20removing%20a%20name%20needs)),
   which steps 3–7 decide for the caller: `G` is that grant, less what step 8's
   flags refuse, its read-only marker aside, within the `C` of this call. Steps 2, 8, 9 and 10 run on every call, so a grant removed after
-  the open, or a narrowing to read-only, takes effect at the next call.
+  the open, or a narrowing to read-only, takes effect at the next call. A
+  narrowing leaves a flush as it was: the open's grant alone gives its right ([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations)).
 - **A data access the client checked at its open, which the server cannot tie
   to one** — NFSv3's `READ`, `WRITE` and a size `SETATTR`, I/O through a
   delegation, and any size or server-time `SETATTR` the walk decides after an

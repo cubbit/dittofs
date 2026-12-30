@@ -832,9 +832,11 @@ protocol; an adapter **MUST** state, per call, one of the profiles below,
 chosen by program and procedure, never a value built from a field of the
 request. The zero value of every
 capability is the plain behaviour and each capability changes only the rule
-it names; for `HostCall`, `PrivilegeOnEveryCall`, `WantOpenID`, `ClientIsMachine`,
+it names; for `HostCall`, `PrivilegeOnEveryCall`, `ClientIsMachine`,
 `SeesPseudoFS`, `SpellsReservedNames` and `ListsEveryEntry` the zero value is the narrower one, so one left unset fails
-closed. `OpenFilesKeepNames` and `GrantBelongsToOpen` are the exception (below). Each rule reads its capability in one named place, a method of the
+closed. `WantOpenID` left unset asks no right of a `Commit` through an open, so
+an adapter whose opens are named by their `OpenID` **MUST** state it.
+`OpenFilesKeepNames` and `GrantBelongsToOpen` are exceptions too (below). Each rule reads its capability in one named place, a method of the
 type that owns the rule (`Caller.keepsNames` reads `OpenFilesKeepNames`), so
 a search for `Has(OpenFilesKeepNames)` finds every rule that reads it.
 Per-request intents an adapter does not fix, backup intent and a lease key
@@ -902,7 +904,7 @@ The request fields that already carry an intent state the rest:
 | `OpenRequest.NonDirectory` | SMB, for `FILE_NON_DIRECTORY_FILE` | A directory is refused `ErrIsDir` for its type; a symbolic link, unless `RefuseSymlink` is set, and a directory's named stream open (§5.3). |
 | `OpenRequest.RefuseSymlink` | SMB, on every `CREATE` without `FILE_OPEN_REPARSE_POINT` | A name that reaches a symbolic link is refused `ErrInvalid`, a `TypeError` with `Symlink` set, before every other judgement of the open, a `CreateNew`'s `ErrExist` included, with the link's `File` in the `OpenResult` (§5.3). NFS does not set it: `RegularOnly` refuses the link. |
 | `OpenRequest.OverwriteMarkers` | SMB, on every `CREATE` with an overwrite or supersede disposition that names no stream | A file the open overwrites takes the hidden, system, archive and read-only markers of `Create.Attrs`, and one that is hidden or system where they are not is refused `ErrAccess` (§5.3). NFS does not set it: an NFSv4 `OPEN` that truncates a file leaves its other attributes (RFC 8881 §18.16.3). |
-| `Commit` through an `OpenRef` of an open named by its `OpenID`, for a caller stating `WantOpenID` | SMB `FLUSH` | A flush across a loss fails once with `ErrLost`, except as §5.8 says for a device re-initialisation; an NFS `COMMIT` names no open and learns of a loss from the verifier. |
+| `Commit` through an `OpenRef` of an open named by its `OpenID`, for a caller stating `WantOpenID` | SMB `FLUSH` | The open must have been granted write data or append data, or the flush is `ErrAccess`. A flush across a loss fails once with `ErrLost`, except as §5.8 says for a device re-initialisation; an NFS `COMMIT` names no open and learns of a loss from the verifier. |
 | `ClientInfo.Recovery` | every adapter that registers a client | Status or refusal (NFSv4): the client renews a lease. Reconnect (SMB): it holds no lease, must have proved who it is to connect, lists the nodes holding its sessions and is released with its last one. Notice (NLM): it holds no lease and is sent a restart notice ([RFC 14 §4.4](rfc-14-open-state.md#4.4%20Grace%20is%20per%20shard)). |
 | `AttrChange.DeleteNow`, `AttrChange.IgnoreReadOnly`, beside `DeleteOnClose` true | SMB, for the POSIX semantics and ignore read-only flags of a disposition | The open's name is unlinked at once and no mark is set; a read-only file or directory is deleted when the open holds write attributes (§5.3). NFS sets neither. |
 
@@ -931,7 +933,9 @@ anywhere (V43); a reviewed golden pins each profile's `String()`.
 > adapter, and a protocol or dialect served later picks behaviours instead of
 > growing a branch in each. The cost: an adapter that leaves a capability unset
 > gets the zero value's behaviour without an error. For most that is the
-> narrower one, so a missing flag fails closed; two fail open. Without
+> narrower one, so a missing flag fails closed; three fail open. Without
+> `WantOpenID` a flush asks no right and reports no loss, which RFC 22 §18's
+> row for a loss that reaches `FLUSH` (§9.4) catches. Without
 > `OpenFilesKeepNames` an SMB call loses §9.5's open-children refusal and the
 > refusal of a rename over an open file, which RFC 22 §18's §13 row catches;
 > without `GrantBelongsToOpen` an SMB grant is the client's, and a second open
@@ -1685,7 +1689,7 @@ before its change is refused.
 | `Close` | `Opens.Close`; `Namespace.Unlink` for a delete on close | `Delete` for an orphan | primary ([§2.2](#2.2%20Who%20owns%20open%20state%20and%20locks)) |
 | `Read` | `Checks.CheckIO`; `Files.Authorize` for an anonymous or delegated open; where the `atime` policy moves `Access`, `Opens.Suspended`, and `Files.MoveAccess` later, for many reads at once (§5.2) | `Read` | primary |
 | `Write` | `Checks.CheckIO`; `Opens.Suspended` for the times its open suspends; `Files.Authorize`; `Files.SetAttrs` to clear setuid; `Capacity.Usage` for quota; `Opens.Entry` and `Watches.Changed` for the change (below) | `Draw`, `Allocation` for the reservation, `Write`, `Overlay`, `Commit` when stable | primary |
-| `Commit` | `Opens.Flushed` through an open, as SMB's `FLUSH` names one | `Commit` | primary |
+| `Commit` | `Opens.OpenGrant` and `Opens.Flushed` through an open, as SMB's `FLUSH` names one | `Commit` | primary |
 | `Deallocate`, `Seek` | `Checks.CheckIO`; for `Deallocate`, `Opens.Suspended` for the times its open suspends, `Opens.Entry` and `Watches.Changed` for the change (below) | `Deallocate`; `Allocation` | primary |
 | `Copy`, `Clone` | `Checks.CheckIO` on both; `Opens.Suspended` for the times the destination's open suspends | `Copy`, `Clone`, each with the admitted hook (`WithAdmitted`, §5.9 step 4) and the suspended times (`WithSuspended`); across shards `Read` and `Write` | the destination's primary, reading at the source's across shards through `Peers.ReadAt` |
 | `Lock`, `CancelLock`, `TestLock`, `Unlock` | `Locks.Lock`, `CancelLock`, `TestLock`, `Unlock`, each passing the call's `LockOwner`, or `Lock` and `Unlock` the mark that takes the lock state's (§3.1), and `Unlock` its `LockSequence`; `Files.Authorize` through `authz.LockState` for a `Lock` or `TestLock` under no open (§5.11) | — | primary ([§2.2](#2.2%20Who%20owns%20open%20state%20and%20locks)); an NFSv4.0 owner's sequence at its home primary through `Peers.Sequence` |
