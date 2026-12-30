@@ -844,7 +844,7 @@ where the default needs about 2 MiB. A chunk is at most
 when the process starts
 
 `peak memory of a half = pool size × per worker + detached buffers`, with at most
-`pool size` detached buffers, so at most twice `pool size × per worker`
+`pool size` detached buffers (beside the chunks callers that left keep, below), so at most twice `pool size × per worker`
 
 - **The encoded bound is sized once, at start.** An upload encodes under the
   chain its attempt pinned ([RFC 5 §3.1](rfc-5-transforms.md#3.1%20Interfaces), `Chain.Pin`), which may be older than the
@@ -874,7 +874,11 @@ when the process starts
   that would detach a caller while the half holds that many detached buffers
   takes no fresh buffer; it waits for the oldest detached buffer to be released,
   which its caller's next iteration or the end of its `ctx` does, and every `ctx`
-  ends at a deadline ([RFC 0 §10.3](rfc-0-data-lifecycle.md#10.3%20Every%20wait%20on%20a%20request%20ends%20at%20a%20deadline)). The term is zero for the uploader, which has
+  ends at a deadline ([RFC 0 §10.3](rfc-0-data-lifecycle.md#10.3%20Every%20wait%20on%20a%20request%20ends%20at%20a%20deadline)). One case is outside the count *(amended 2026-12-30)*: a caller
+  that leaves its loop holding a chunk while the fetch goes on keeps that chunk's
+  buffer as its own memory, since it never iterates again to release a slot and its
+  `ctx` may never end: one chunk it was already yielded, which the syncer no longer
+  holds and which is freed once the caller drops it. The term is zero for the uploader, which has
   no joined callers, and whose cancelled tries drop their buffers when their
   `ctx` ends ([§1.3](#1.3%20Interface)).
 
@@ -1687,7 +1691,7 @@ setting:
 | DRR quantum | the worker-time estimate of the largest encoded block on the slowest store with work waiting ([§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound), [§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows)); each store's round holds the quantum it first used, so every flow in a round is credited the same, and a head whose charge an estimate rising during the round lifts past that quantum waits one more round for each round in which the estimate outgrows the quantum it holds *(added 2026-12-15, after the user's acceptance)* | [§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows) needs it to be at least that, and nothing is gained above it |
 | per-store and per-flow cap | three quarters of the pool, rounded down, at least one worker; with a pool of more than one, at most the pool less one. The per-store cap applies only while another store has work waiting in the class being served, the per-flow cap only while another flow on the store has; a store held at its throttle limit, below its cap, does not count as waiting, nor does a flow parked in debt or whose head waits out a throttled try's backoff *(added 2026-12-17, after the user's acceptance)* ([§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows)) | leaves a quarter for every other busy flow and store, and lets a lone busy flow on a lone busy store use the whole pool the link needs |
 | throttle limit | per store and direction; starts at the cap, halves (not below one) on each throttling response, rises by one per transfer completed without one, up to the cap | a throttled store is sent fewer requests at once, not the same number later ([§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports)) |
-| detached-buffer cap | the fetch pool's size | bounds [§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound)'s detached term at one per worker |
+| detached-buffer cap | the fetch pool's size | bounds [§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound)'s detached term at one per worker, a leaver's chunk aside |
 | per-flow queue length | four times the pool, per class; also each flow's joined callers per class *(amended 2026-12-26)* | a waiting transfer holds a reference, not bytes ([§3.2](#3.2%20It%20holds%20a%20reference%2C%20not%20a%20copy)), and a joined caller holds none, so the length bounds bookkeeping, not memory |
 | waiter bound | eight times the pool per half, queued transfers, shared by every flow, each flow entitled to an equal share of it ([§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows)) | bounds bookkeeping whatever the number of flows; memory for detached callers has the detached-buffer cap |
 | class order | demand, then background, then speculation | [§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows) |
@@ -1700,6 +1704,7 @@ setting:
 | small-call bound | 30 s per `Small` attempt, for its one request or its one read-then-write pair | a small-object call, whose wire bytes no floor can see, holds a worker for at most this long per attempt ([§1.3](#1.3%20Interface)) |
 | small-body cap | 256 KiB per `Small` body, in either direction; progress batches and listing pages are sized to fit | at 32 KiB/s, a working link's share for one of 32 transfers on 1 MiB/s ([§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports)), a capped body takes 8 s, so with the first-byte bound one attempt fits the small-call bound ([§1.3](#1.3%20Interface)) |
 | detach bound | 5 s without taking the next chunk | a joined caller that falls behind is detached ([§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch)) |
+| preemption grace | two ticks of the one-second floor watchdog holding a chunk a demand waits behind, a second or two *(amended 2026-12-30)* | a speculative caller that holds a demand back is detached, one that merely runs second is not ([§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch)) |
 | retry bound | four attempts per transfer: the first and three retries; attempts ended by `ErrThrottled` count apart, up to eight per transfer, and take no token | [§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports) |
 | retry budget | a bucket per store and direction holding that half's pool size in tokens, a quarter of it a reserve only demand retries may spend (offload's puts, in the put direction); an error retry in that direction takes one, a transfer in it that succeeds without an error retry returns 0.1; throttled retries, slow-tail retries and verification re-gets take none | stays full below about 9% failed first attempts, keeps retries near a tenth of a store's traffic when it fails everything, one failing store or direction cannot spend another's, and background retries cannot spend a reader's ([§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports)) |
 | slow-tail retry | at most one per transfer, on a first byte later than the 90th percentile of the store's first-byte times in that direction over the last 60 s, and at most the larger of one and 5% of the store's transfers in that direction over the same window | a store slowing past its usual tail is sent at most 5% more requests, not one more per transfer ([§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports)) |
@@ -1984,10 +1989,14 @@ Joining requires each of the following:
   waits on it.
 - **One caller leaving does not cancel it.** A joined fetch runs while any caller
   still waits on it. The first reader's timeout **MUST NOT** fail the others.
-- **Closing a flow detaches its joiners; it does not fail them.** When the
+- **Closing a flow detaches its joiners; it does not fail them, short of the waiter bound.** When the
   flow that owns a fetch closes, callers from other flows that joined it are
   detached ([§1.3](#1.3%20Interface)), each at the chunk it has reached, and fetch again on their
-  own flows. A share being removed is not a failure of another share's read.
+  own flows, a demand or background caller admitted past its flow's queue length as a returned
+  background read is, a guess within it, since refusing a guess fails no reader. A share
+  being removed is not a failure of another share's read, save that a half at its waiter bound
+  ([§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows)) with nothing to displace or evict refuses such a refetch, as it refuses any
+  caller *(amended 2026-12-30)*.
 - **A failure reaches every caller and is not kept.** Each joined caller gets the
   error, unless it is a failure the caller's own get may not read: a
   verification failure or invalid range of another chunk, of the caller's own
@@ -2006,13 +2015,19 @@ Joining requires each of the following:
   no demand waiting on it, whoever else does, but past that queue's length and
   never refused, since a refusal would fail a reader that still wants it; its
   flow's next background call is refused as `queue_full` until the queue
-  drains. One whose flow has closed stays where it is.
+  drains. One whose flow has closed stays where it is. A caller a close detaches
+  and is not a guess fetches again past its own flow's queue length in the same way, though not
+  past the waiter bound *(amended 2026-12-30)*.
 - **No caller holds the others back for long.** A chunk is released once every
   attached caller has moved past it, and nothing is buffered for a caller that is
   behind ([§2.3](#2.3%20Backpressure%20propagates%3B%20it%20does%20not%20buffer)). A caller that has not taken the next chunk within the detach
   bound ([§2.10](#2.10%20Two%20settings%2C%20and%20everything%20else%20fixed)) is detached: its stream ends with an error saying so, and it
-  fetches again or reads what a fill left. A speculative caller is detached as
-  soon as it is the only one holding a demanded caller back. A stalled reader
+  fetches again or reads what a fill left; one already handed every chunk it
+  asked for ends with no error *(amended 2026-12-30)*. A speculative caller is
+  detached as soon as it is the only one holding a demanded caller back, which
+  it is once it has held its chunk past a grace of a second or two while the
+  demand waits, so a guess whose loop merely runs second goes on *(amended
+  2026-12-30)*. A stalled reader
   therefore costs a worker and a chunk buffer for seconds, not for as long as its
   client takes.
 - **A detached caller keeps its chunk; the fetch takes a fresh buffer.** A caller
@@ -2021,7 +2036,7 @@ Joining requires each of the following:
   its bytes stay valid until it iterates, and the fetch goes on in a new buffer.
   Reusing the buffer under a caller still reading it would hand it the next
   chunk's bytes under the old hash. The buffers so held are the detached term of
-  [§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound), bounded by the detached-buffer cap.
+  [§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound), bounded by the detached-buffer cap, a leaver's chunk aside.
 - **A late caller gets what is still to come.** It receives the chunks not yet
   delivered when it joined. If the chunk it needs has already gone past, it
   starts a new fetch rather than waiting for one that will never bring it.
@@ -2086,7 +2101,7 @@ keeps it from holding its share's flow at its cap while that share's reads wait.
 | # | Invariant |
 | --- | --- |
 | S1 | In-flight transfers per half never exceed that half's configured pool size. |
-| S2 | Peak memory per half is at most the pool size times the per-worker figure [§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound) states, plus at most pool-size detached buffers, a try cancelled by the slow-tail rule holding no chunk buffer once its `ctx` ends; both halves' encoded term is `MaxDecodeLen(Max)` over every registered transform, at the `Max` [§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound) sizes with when the process starts. |
+| S2 | Peak memory per half is at most the pool size times the per-worker figure [§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound) states, plus at most pool-size detached buffers, a leaver's chunk aside ([§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound)), a try cancelled by the slow-tail rule holding no chunk buffer once its `ctx` ends; both halves' encoded term is `MaxDecodeLen(Max)` over every registered transform, at the `Max` [§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound) sizes with when the process starts. |
 | S3 | Backpressure reaches the caller; no unbounded queue exists. |
 | S4 | Every transfer ends in a success or a reported failure, in bounded time. |
 | S5 | An unknown outcome is reported as not stored, and every retry within one `Upload` puts the same name with the same bytes. |

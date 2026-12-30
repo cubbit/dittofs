@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -217,11 +218,14 @@ func TestANestedFetchOfTheSameBlockDetachesTheOuterCaller(t *testing.T) {
 	})
 }
 
-// A Prefetch caller holding a chunk a demand caller has moved past is
-// detached at once, counted behind and preempted: the demand is yielded every
-// chunk with no time passing, and the guess's bytes stay chunk 0's (a guess
-// detached only at the detach bound holds the reader for it).
-func TestAGuessHoldingADemandBackIsDetachedAtOnce(t *testing.T) {
+// A Prefetch caller holding a chunk a demand caller waits behind is detached
+// once the watchdog finds it so at two ticks in a row, counted behind and
+// preempted: the demand still waits with no time passed, is yielded every
+// chunk two ticks on, well before the detach bound, and the guess's
+// bytes stay chunk 0's (a guess cut at once ends a prefetch whose loop body
+// merely runs second; one cut only at the detach bound holds the reader for
+// it).
+func TestAGuessHoldingADemandBackIsDetachedAtTheWatchdogStep(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
 		e := newFetchEnv(t, 1)
@@ -233,7 +237,14 @@ func TestAGuessHoldingADemandBackIsDetachedAtOnce(t *testing.T) {
 		synctest.Wait()
 		b := <-held
 		synctest.Wait()
-		if res := ready(t, demand, "the demand, with no time passed since chunk 0"); len(res.errs) != 0 || !sameChunks(res.cs, cs) {
+		select {
+		case <-demand:
+			t.Fatal("the demand returned with no time passed since chunk 0, want it waiting for the guess's preemption")
+		default:
+		}
+		time.Sleep(2 * pool.FloorSlot)
+		synctest.Wait()
+		if res := ready(t, demand, "the demand, two watchdog ticks on"); len(res.errs) != 0 || !sameChunks(res.cs, cs) {
 			t.Errorf("the demand yielded %x and %v, want every chunk and no error", hashes(res.cs), res.errs)
 		}
 		if ss := e.storeStats(t); ss.Detached.Behind != 1 || ss.SpeculationPreempted != 1 {
@@ -245,6 +256,34 @@ func TestAGuessHoldingADemandBackIsDetachedAtOnce(t *testing.T) {
 		goOn()
 		if res := <-guess; !detachedOnce(res, cs) {
 			t.Errorf("the guess yielded %x and %v, want chunk 0 and one error wrapping remote.ErrTransient", hashes(res.cs), res.errs)
+		}
+		noWaiters(t, e.s)
+	})
+}
+
+// A demand joining a prefetch for its later chunks, both draining at once,
+// cuts nothing: the guess is yielded every chunk and nothing is preempted (a
+// guess cut the moment a demand waits ends almost every such prefetch).
+func TestADemandJoiningAPrefetchThatKeepsUpCutsNothing(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e := newFetchEnv(t, 1)
+		name, cs, ranges := e.putBlock(t, 1)
+		e.faults(t).Link(linkCall, 0)
+		guess := fetchAsync(e.f.Prefetch(t.Context(), name, nil, nil))
+		synctest.Wait()
+		demand := fetchAsync(e.f.Fetch(t.Context(), name, ranges[1:], nil))
+		if res := <-guess; len(res.errs) != 0 || !sameChunks(res.cs, cs) {
+			t.Errorf("the guess yielded %x and %v, want every chunk and no error", hashes(res.cs), res.errs)
+		}
+		if res := <-demand; len(res.errs) != 0 || !sameChunks(res.cs, cs[1:]) {
+			t.Errorf("the demand yielded %x and %v, want chunks 1 on and no error", hashes(res.cs), res.errs)
+		}
+		if ss := e.storeStats(t); ss.SpeculationPreempted != 0 || ss.Detached.Behind != 0 {
+			t.Errorf("SpeculationPreempted = %d and Detached.Behind = %d, want 0 and 0", ss.SpeculationPreempted, ss.Detached.Behind)
+		}
+		if got := gets(e.mem); len(got) != 1 {
+			t.Errorf("%d gets reached the store, want 1, the demand joined to the prefetch", len(got))
 		}
 		noWaiters(t, e.s)
 	})
@@ -669,6 +708,435 @@ func TestAHolderMovingOnWhileTheCapIsFullIsNotCut(t *testing.T) {
 		<-first.reader
 		first.cancel()
 		next.cancel()
+		noWaiters(t, e.s)
+	})
+}
+
+// slowStep is how long the slow caller's loop body takes per chunk: under the
+// detach bound, though its chunks together take longer.
+const slowStep = 3 * time.Second
+
+// A caller whose loop body takes slowStep a chunk beside a fast reader is
+// never detached: the bound counts from each chunk, not from the fetch's
+// first (a bound counted from the first chunk cuts a slow but steady client).
+func TestASlowCallerThatKeepsMovingIsNeverDetached(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e := newFetchEnv(t, 1)
+		name, cs, _ := e.putBlock(t, 1)
+		e.faults(t).Link(linkCall, 0)
+		reader := fetchAsync(e.f.Fetch(t.Context(), name, nil, nil))
+		synctest.Wait()
+		var got []remote.Chunk
+		for c, err := range e.f.Fetch(t.Context(), name, nil, nil) {
+			if err != nil {
+				t.Fatalf("the slow caller yielded %v after %d chunks, want every chunk", err, len(got))
+			}
+			got = append(got, remote.Chunk{Hash: c.Hash, Bytes: bytes.Clone(c.Bytes)})
+			time.Sleep(slowStep)
+		}
+		if !sameChunks(got, cs) {
+			t.Errorf("the slow caller yielded %d chunks, want every chunk, %d", len(got), len(cs))
+		}
+		if res := <-reader; len(res.errs) != 0 || !sameChunks(res.cs, cs) {
+			t.Errorf("the reader yielded %x and %v, want every chunk", hashes(res.cs), res.errs)
+		}
+		if ss := e.storeStats(t); ss.Detached.Behind != 0 {
+			t.Errorf("Detached.Behind = %d, want 0", ss.Detached.Behind)
+		}
+		noWaiters(t, e.s)
+	})
+}
+
+// A ranged caller cut at the bound while it holds the last chunk it asked for
+// ends with no error: it was handed every chunk it asked for, though the cut
+// counts behind (a stream that reads the cut before the served caller yields
+// it the detach error).
+func TestACallerCutHoldingItsLastChunkEndsWithNoError(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e := newFetchEnv(t, 1)
+		name, cs, ranges := e.putBlock(t, 1)
+		last := len(cs) - 1
+		e.faults(t).Link(linkCall, 0)
+		reader := fetchAsync(e.f.Fetch(t.Context(), name, nil, nil))
+		synctest.Wait()
+		_, goOn, stalled := stalledFetch(t, e.f.Fetch(t.Context(), name, ranges[last:], nil))
+		synctest.Wait()
+		time.Sleep(heldPast)
+		synctest.Wait()
+		if res := ready(t, reader, "the reader, past the detach bound"); len(res.errs) != 0 || !sameChunks(res.cs, cs) {
+			t.Errorf("the reader yielded %x and %v, want every chunk and no error", hashes(res.cs), res.errs)
+		}
+		if ss := e.storeStats(t); ss.Detached.Behind != 1 {
+			t.Errorf("Detached.Behind = %d, want 1, the ranged caller", ss.Detached.Behind)
+		}
+		goOn()
+		if res := <-stalled; len(res.errs) != 0 || !sameChunks(res.cs, cs[last:]) {
+			t.Errorf("the ranged caller yielded %x and %v, want chunk %d and no error", hashes(res.cs), res.errs, last)
+		}
+		noWaiters(t, e.s)
+	})
+}
+
+// A holder of another flow that a close marked, then cut at the bound,
+// fetches its rest again with no error: the close's outcome stands, counted
+// under FlowClosed, not behind (a bound cut that overwrites the close's mark
+// ends it with the detach error).
+func TestAHolderAClosedFlowMarkedRefetchesWhenTheBoundCutsIt(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e := newFetchEnv(t, 1)
+		name, cs, _ := e.putBlock(t, 1)
+		a := openFlow(t, e.s, e.id)
+		e.faults(t).Link(linkCall, 0)
+		starter := fetchAsync(a.Fetch(t.Context(), name, nil, nil))
+		synctest.Wait()
+		held, goOn, joiner := stalledFetch(t, e.f.Fetch(t.Context(), name, nil, nil))
+		synctest.Wait()
+		<-held
+		if err := a.Close(); err != nil {
+			t.Fatalf("Close = %v, want nil", err)
+		}
+		time.Sleep(heldPast)
+		synctest.Wait()
+		if res := ready(t, starter, "the closed flow's own caller, past the detach bound"); len(res.errs) != 0 || !sameChunks(res.cs, cs) {
+			t.Errorf("the closed flow's own caller yielded %x and %v, want every chunk", hashes(res.cs), res.errs)
+		}
+		goOn()
+		if res := <-joiner; len(res.errs) != 0 || !sameChunks(res.cs, cs) {
+			t.Errorf("the marked holder yielded %x and %v, want every chunk once and no error", hashes(res.cs), res.errs)
+		}
+		if ss := e.storeStats(t); ss.Detached.FlowClosed != 1 || ss.Detached.Behind != 0 {
+			t.Errorf("Detached = %+v, want FlowClosed 1 and Behind 0", ss.Detached)
+		}
+		noWaiters(t, e.s)
+	})
+}
+
+// A caller that joins a fetch already marked behind, while the flight waits
+// at a full detached-buffer cap with nobody else waiting, wakes it: once a
+// slot is free the holder is cut and the joiner is yielded its chunks (a join
+// that does not wake the flight leaves it asleep, the mark already set, until
+// the holder moves on).
+func TestAJoinWakesAFlightAlreadyMarkedBehind(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e := newFetchEnv(t, 1)
+		x, _, _ := e.putBlock(t, 0)
+		y, ys, yr := e.putBlock(t, 1)
+		e.faults(t).Link(linkCall, 0)
+		first := startPair(t, e.f.Fetch, x)
+		time.Sleep(heldPast)
+		synctest.Wait()
+		if d := e.s.Stats().Fetch.DetachedBuffers; d != 1 {
+			t.Fatalf("DetachedBuffers = %d with the first holder detached, want 1, the cap", d)
+		}
+		wctx, leave := context.WithCancel(t.Context())
+		waiter := fetchAsync(e.f.Fetch(wctx, y, yr, nil))
+		synctest.Wait()
+		held, goOn, holder := stalledFetch(t, e.f.Fetch(t.Context(), y, yr, nil))
+		synctest.Wait()
+		<-held
+		time.Sleep(heldPast)
+		synctest.Wait() // marked behind, the flight waits for a slot
+		leave()
+		<-waiter
+		synctest.Wait() // nobody waits: the flight sleeps
+		joiner := fetchAsync(e.f.Fetch(t.Context(), y, yr[1:], nil))
+		synctest.Wait()
+		first.goOn()
+		<-first.stalled
+		synctest.Wait()
+		if res := ready(t, joiner, "the joiner, a slot free"); len(res.errs) != 0 || !sameChunks(res.cs, ys[1:]) {
+			t.Errorf("the joiner yielded %x and %v, want chunks 1 on and no error", hashes(res.cs), res.errs)
+		}
+		goOn()
+		if res := <-holder; !detachedOnce(res, ys) {
+			t.Errorf("the holder yielded %x and %v, want chunk 0 and one error wrapping remote.ErrTransient", hashes(res.cs), res.errs)
+		}
+		<-first.reader
+		first.cancel()
+		noWaiters(t, e.s)
+	})
+}
+
+// A detached caller whose loop body panics as it goes on gives its detached
+// buffer back as it leaves, its ctx still live (a buffer let go only at the
+// caller's next iteration or its ctx's end stays taken).
+func TestADetachedCallerThatPanicsGivesItsBufferBack(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e := newFetchEnv(t, 1)
+		name, _, _ := e.putBlock(t, 1)
+		e.faults(t).Link(linkCall, 0)
+		reader := fetchAsync(e.f.Fetch(t.Context(), name, nil, nil))
+		synctest.Wait()
+		held, goOn, panicked := make(chan struct{}), make(chan struct{}), make(chan any, 1)
+		go func() {
+			defer func() { panicked <- recover() }()
+			for _, err := range e.f.Fetch(t.Context(), name, nil, nil) {
+				if err != nil {
+					continue
+				}
+				close(held)
+				<-goOn
+				panic("the loop body panics")
+			}
+		}()
+		synctest.Wait()
+		<-held
+		time.Sleep(heldPast)
+		synctest.Wait()
+		if d := e.s.Stats().Fetch.DetachedBuffers; d != 1 {
+			t.Fatalf("DetachedBuffers = %d with the caller detached, want 1", d)
+		}
+		close(goOn)
+		if p := <-panicked; p == nil {
+			t.Fatal("the loop body's panic did not reach the caller")
+		}
+		if d := e.s.Stats().Fetch.DetachedBuffers; d != 0 {
+			t.Errorf("DetachedBuffers = %d once the detached caller panicked out of its loop, want 0", d)
+		}
+		<-reader
+		noWaiters(t, e.s)
+	})
+}
+
+// A lone holder is not cut when the last caller waiting behind it leaves
+// after the flight judged the cut and before it cut: the cut is judged again
+// under the locks (a cut on the judgement read before them cuts a caller
+// holding nobody back).
+func TestAHolderLeftAloneBeforeItsCutIsNotCut(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e := newFetchEnv(t, 1)
+		name, cs, _ := e.putBlock(t, 1)
+		wctx, leave := context.WithCancel(t.Context())
+		var waiter <-chan result
+		fired := make(chan struct{})
+		pool.SetCutHook(e.s, pool.FetchHalf, sync.OnceFunc(func() {
+			leave()
+			<-waiter
+			close(fired)
+		}))
+		e.faults(t).Link(linkCall, 0)
+		waiter = fetchAsync(e.f.Fetch(wctx, name, nil, nil))
+		synctest.Wait()
+		held, goOn, holder := stalledFetch(t, e.f.Fetch(t.Context(), name, nil, nil))
+		synctest.Wait()
+		<-held
+		time.Sleep(heldPast)
+		synctest.Wait()
+		select {
+		case <-fired:
+		default:
+			t.Fatal("the cut hook never ran: the flight judged no cut while the waiter waited")
+		}
+		if ss := e.storeStats(t); ss.Detached.Behind != 0 {
+			t.Errorf("Detached.Behind = %d once the waiter left before the cut, want 0", ss.Detached.Behind)
+		}
+		goOn()
+		if res := <-holder; len(res.errs) != 0 || !sameChunks(res.cs, cs) {
+			t.Errorf("the lone holder yielded %x and %v, want every chunk and no error", hashes(res.cs), res.errs)
+		}
+		noWaiters(t, e.s)
+	})
+}
+
+// A caller of flow B joined to flow A's running fetch, cut by A's close while
+// B's demand queue is full, fetches again past the queue's length: it is
+// yielded every chunk with no error (a refetch refused for the queue's length
+// fails another flow's read as queue_full).
+func TestCloseBesideAFullQueueFailsNoOtherFlowsRead(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		const workers = 1
+		e := newFetchEnv(t, workers)
+		name, cs, _ := e.putBlock(t, 0)
+		a := openFlow(t, e.s, e.id)
+		release, _ := e.faults(t).Hold(remote.DirGet, 0, 1)
+		starter := fetchAsync(a.Fetch(t.Context(), name, nil, nil))
+		synctest.Wait()
+		joiner := fetchAsync(e.f.Fetch(t.Context(), name, nil, nil))
+		synctest.Wait()
+		var queued []<-chan result
+		for i := range pool.QueueMultiple * workers {
+			other, _, _ := e.putBlock(t, i+1)
+			queued = append(queued, fetchAsync(e.f.Fetch(t.Context(), other, nil, nil)))
+			synctest.Wait()
+		}
+		if err := a.Close(); err != nil {
+			t.Fatalf("Close = %v, want nil", err)
+		}
+		synctest.Wait()
+		release()
+		if res := <-joiner; len(res.errs) != 0 || !sameChunks(res.cs, cs) {
+			t.Errorf("B's caller yielded %d chunks and %v once flow A closed, want every chunk and no error", len(res.cs), res.errs)
+		}
+		<-starter
+		for i, q := range queued {
+			if res := <-q; len(res.errs) != 0 {
+				t.Errorf("B's queued fetch %d yielded %v, want no error", i, res.errs)
+			}
+		}
+		noWaiters(t, e.s)
+	})
+}
+
+// lateGet is a fault: its first Get, once its ctx ends, returns only late
+// later on the clock, a store call that outlives its cancel; returned closes
+// as it returns.
+type lateGet struct {
+	syncer.Store
+	late     time.Duration
+	first    atomic.Bool
+	returned chan struct{}
+}
+
+func (s *lateGet) Get(ctx context.Context, name remote.Name, want []remote.ChunkRange, census remote.Census, m remote.Meter) iter.Seq2[remote.Chunk, error] {
+	inner := s.Store.Get(ctx, name, want, census, m)
+	if !s.first.CompareAndSwap(false, true) {
+		return inner
+	}
+	return func(yield func(remote.Chunk, error) bool) {
+		defer func() {
+			<-ctx.Done()
+			time.Sleep(s.late)
+			close(s.returned)
+		}()
+		for c, err := range inner {
+			if !yield(c, err) {
+				return
+			}
+		}
+	}
+}
+
+// lateBy is how long lateGet's first Get outlives its ctx.
+const lateBy = time.Second
+
+// The syncer's Close waits for a fetch every caller left, a close having cut
+// the last, until its get returns from the store (a fetch counted only by its
+// callers lets Close return with the get still in the store).
+func TestSyncerCloseWaitsForAFetchItsCallersLeft(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e := newFetchEnv(t, 1)
+		name, _, _ := e.putBlock(t, 1)
+		st := &lateGet{Store: e.codec, late: lateBy, returned: make(chan struct{})}
+		id := registerStore(t, e.s, "b", st)
+		a, b := openFlow(t, e.s, id), openFlow(t, e.s, id)
+		e.faults(t).Hold(remote.DirGet, 0, 1) // its wait ends with the get's ctx
+		actx, leave := context.WithCancel(t.Context())
+		starter := fetchAsync(a.Fetch(actx, name, nil, nil))
+		synctest.Wait()
+		joiner := fetchAsync(b.Fetch(t.Context(), name, nil, nil))
+		synctest.Wait()
+		leave()
+		<-starter
+		if err := a.Close(); err != nil {
+			t.Fatalf("Close = %v, want nil", err)
+		}
+		synctest.Wait() // the cut caller left the fetch, cancelling its get
+		closed := make(chan bool, 1)
+		go func() {
+			_ = e.s.Close()
+			select {
+			case <-st.returned:
+				closed <- true
+			default:
+				closed <- false
+			}
+		}()
+		if waited := <-closed; !waited {
+			t.Error("the syncer's Close returned with the first get still in the store, want it waiting for that get")
+		}
+		<-joiner
+	})
+}
+
+// demandStep and guessStep are the loop bodies' times per chunk in the
+// trailing-guess test: both over a watchdog step, the guess's longer by less
+// than one, so a tick finds the guess alone holding a chunk the demand has
+// moved past, and the next finds it moved on.
+const (
+	demandStep = pool.FloorSlot * 5 / 2
+	guessStep  = demandStep + pool.FloorSlot*7/10
+)
+
+// A guess whose loop body trails a slow demand's by less than a watchdog step
+// is never preempted, though a tick finds it alone holding a chunk the demand
+// waits behind: the grace runs from the first tick that finds it so, not from
+// the chunk's hand-out (a grace counted from the hand-out cuts it at the
+// first such tick).
+func TestAGuessTrailingASlowDemandByLessThanATickIsNotPreempted(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e := newFetchEnv(t, 1)
+		name, cs, _ := e.putBlock(t, 1)
+		e.faults(t).Link(linkCall, 0)
+		slowly := func(seq iter.Seq2[remote.Chunk, error], step time.Duration) <-chan result {
+			out := make(chan result, 1)
+			go func() {
+				var res result
+				for c, err := range seq {
+					if err != nil {
+						res.errs = append(res.errs, err)
+						continue
+					}
+					res.cs = append(res.cs, remote.Chunk{Hash: c.Hash, Bytes: slices.Clone(c.Bytes)})
+					time.Sleep(step)
+				}
+				out <- res
+			}()
+			return out
+		}
+		guess := slowly(e.f.Prefetch(t.Context(), name, nil, nil), guessStep)
+		synctest.Wait()
+		demand := slowly(e.f.Fetch(t.Context(), name, nil, nil), demandStep)
+		if res := <-guess; len(res.errs) != 0 || !sameChunks(res.cs, cs) {
+			t.Errorf("the trailing guess yielded %x and %v, want every chunk and no error", hashes(res.cs), res.errs)
+		}
+		if res := <-demand; len(res.errs) != 0 || !sameChunks(res.cs, cs) {
+			t.Errorf("the demand yielded %x and %v, want every chunk", hashes(res.cs), res.errs)
+		}
+		if ss := e.storeStats(t); ss.SpeculationPreempted != 0 {
+			t.Errorf("SpeculationPreempted = %d, want 0", ss.SpeculationPreempted)
+		}
+		noWaiters(t, e.s)
+	})
+}
+
+// A guess that has held a chunk past the detach bound alone, when a demand
+// then joins for a later chunk, is cut at the next tick and counted both
+// behind and preempted (a cut marked by the detach bound alone counts no
+// preemption).
+func TestAGuessHeldLongBeforeADemandJoinsCountsPreempted(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e := newFetchEnv(t, 1)
+		name, cs, ranges := e.putBlock(t, 1)
+		e.faults(t).Link(linkCall, 0)
+		held, goOn, guess := stalledFetch(t, e.f.Prefetch(t.Context(), name, ranges, nil))
+		synctest.Wait()
+		<-held
+		time.Sleep(heldPast)
+		synctest.Wait()
+		demand := fetchAsync(e.f.Fetch(t.Context(), name, ranges[1:], nil))
+		synctest.Wait()
+		time.Sleep(pool.FloorSlot)
+		synctest.Wait()
+		if res := ready(t, demand, "the demand, a tick after it joined"); len(res.errs) != 0 || !sameChunks(res.cs, cs[1:]) {
+			t.Errorf("the demand yielded %x and %v, want chunks 1 on and no error", hashes(res.cs), res.errs)
+		}
+		if ss := e.storeStats(t); ss.Detached.Behind != 1 || ss.SpeculationPreempted != 1 {
+			t.Errorf("Detached.Behind = %d and SpeculationPreempted = %d, want 1 and 1", ss.Detached.Behind, ss.SpeculationPreempted)
+		}
+		goOn()
+		if res := <-guess; !detachedOnce(res, cs) {
+			t.Errorf("the guess yielded %x and %v, want chunk 0 and one error wrapping remote.ErrTransient", hashes(res.cs), res.errs)
+		}
 		noWaiters(t, e.s)
 	})
 }

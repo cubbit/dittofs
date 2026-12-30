@@ -66,6 +66,11 @@ type half struct {
 	// leaves; only tests set it, before any call.
 	servedHook func()
 
+	// cutHook, when set, runs on a flight's goroutine holding no lock as it
+	// is about to cut the holders of a chunk, after it judged the cut; only
+	// tests set it, before any call.
+	cutHook func()
+
 	// doneHook, when set, is handed under the lock, at each transfer's end,
 	// the flow its worker-time is billed to and that worker-time, the
 	// throttled tries' owed hold included; only tests set it, before any call.
@@ -499,11 +504,9 @@ func (h *half) dispatch() {
 			// it ends, keep the count above zero, though dispatch may run
 			// on a goroutine that is not inside (a Flow.Close).
 			//
-			// decision: no test can see this count today, since the last
-			// caller waits for the flight it leaves, and the flight runs
-			// only its own leave after that. It keeps Close waiting for
-			// the flight itself, whoever waits on it; drop it only if every
-			// leaver is ever proved to wait.
+			// It keeps Close waiting for the flight itself, whoever waits
+			// on it: a caller cut by another flow's close can be its last,
+			// and leaves without waiting for the get it cancelled.
 			cl.fl = nil
 			cl.f.p.enterHeld()
 			go fl.run()

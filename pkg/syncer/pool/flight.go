@@ -53,8 +53,10 @@ type flight struct {
 	handed    int  // the chunks handed so far, to whichever callers were attached
 
 	// chunk is the hold of the chunk being handed: since when, whether the
-	// watchdog found it held past the detach bound, whether a caller moved
-	// past it, and whether one left still holding it.
+	// watchdog found it held past the detach bound, whether it found guesses
+	// alone holding it while a demand waits at one tick (suspect) and at the
+	// next (stale), whether a caller moved past it, and whether one left
+	// still holding it.
 	chunk chunkHold
 
 	// wake tells the flight's goroutine, as it waits for its callers to
@@ -79,8 +81,8 @@ type flight struct {
 
 // chunkHold is the hold of the chunk a flight is handing (see flight.chunk).
 type chunkHold struct {
-	at                   time.Duration
-	behind, passed, left bool
+	at                                   time.Duration
+	behind, suspect, stale, passed, left bool
 }
 
 // caller is one run of a Fetch or Prefetch call attached to a flight, its
@@ -116,8 +118,8 @@ type caller struct {
 	// again, set by stream, says the flight ended with an error that is not
 	// this caller's to yield (see foreign), or that the caller was cut to
 	// fetch again: its call fetches the rest of its run again, on its own
-	// when alone.
-	again, alone bool
+	// when alone, and past its queue's length when past (see fetch).
+	again, alone, past bool
 }
 
 // startFlight queues a fetch of name and want, read with census, in c's class
@@ -134,8 +136,11 @@ func (h *half) startFlight(ctx context.Context, c *caller, name remote.Name, wan
 	fl.l = &loop{name: name, dir: remote.DirGet}
 	fl.l.attempt, fl.l.more, fl.l.demand, fl.l.requeued = fl.get, fl.more, fl.demanded, func() { h.demote(fl) }
 	fl.cl = h.newCall(c.flow, c.class, c.flow.p.fetchSize(want))
+	fl.cl.e.Past = c.past
 	fl.cl.fl = fl
-	if err := h.admitLocked(fl.cl); err != nil {
+	err := h.admitLocked(fl.cl)
+	fl.cl.e.Past = false // its first admission alone; demote admits it afresh
+	if err != nil {
 		fl.cancel(nil)
 		return nil, c.flow.refusal(err)
 	}
@@ -409,7 +414,8 @@ func (fl *flight) stream(ctx context.Context, c *caller, yield func(remote.Chunk
 			}
 			if fl.err != nil {
 				if fl.foreign(c) {
-					c.again, c.alone = true, !errors.Is(fl.err, errFlowClosed)
+					closed := errors.Is(fl.err, errFlowClosed)
+					c.again, c.alone, c.past = true, !closed, closed && c.class != sched.Speculation
 					return true
 				}
 				err := fl.err

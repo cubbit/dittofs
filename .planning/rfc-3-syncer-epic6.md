@@ -191,11 +191,11 @@ cite them. Sections are RFC 3's unless named.
 | --- | --- | --- | --- | --- |
 | R21 | A chunk is released once every attached caller has moved past it, and nothing is buffered for a caller that is behind | invariant | §4.3; §2.3 | T6.2, T6.5 |
 | R22 | A joined caller that has not taken the next chunk within the detach bound, 5 s, is detached: its stream ends with an error saying so, and the transfer fails for no other caller | invariant | §2.4; §2.10, "detach bound"; §4.3; §7.2, "§4.3 joining" | T6.5, T6.6 |
-| R23 | A speculative caller is detached as soon as it is the only one holding a demanded caller back | invariant | §4.3 | T6.5, T6.6 |
-| R24 | Closing the flow that owns a fetch detaches the callers of other flows joined to it, each at the chunk it has reached, and fails none of them | invariant | §1.3; §4.3; §7.2, "§4.3 re-home and close" | T6.5, T6.6 |
+| R23 | A speculative caller is detached as soon as it is the only one holding a demanded caller back, which it is once it held its chunk past a grace of a second or two while the demand waits *(RFC 3 amended 2026-12-30)* | invariant | §4.3 | T6.5, T6.6 |
+| R24 | Closing the flow that owns a fetch detaches the callers of other flows joined to it, each at the chunk it has reached, and fails none of them short of the waiter bound: their refetch, unless a guess's, passes the queue length, not that bound *(RFC 3 amended 2026-12-30)* | invariant | §1.3; §4.3; §7.2, "§4.3 re-home and close" | T6.5, T6.6 |
 | R25 | A detached caller keeps its chunk: its bytes stay valid until its next iteration while the fetch goes on in a fresh buffer, and no buffer is reused under a caller still reading it | invariant | §4.3; §7.2, "§4.3 re-home and close" | T6.1, T6.5, T6.6 |
 | R26 | Detached buffers are at most one per detached caller, each at most the fetcher's per-worker figure, released at that caller's next iteration or when its `ctx` ends | invariant | §2.2 | T6.5 |
-| R27 | Detached buffers never exceed the fetch pool's size: a fetch that would detach a caller while the half holds that many takes no fresh buffer, and waits for the oldest to be released | MUST NOT | §2.2; §2.10, "detached-buffer cap"; §6, RFC 3 S2 (its detached term); §7.2, "§2.2 detached-buffer cap" | T6.5, T6.6 |
+| R27 | Detached buffers never exceed the fetch pool's size: a fetch that would detach a caller while the half holds that many takes no fresh buffer, and waits for the oldest to be released; a caller that leaves its loop holding a chunk keeps it outside the count *(RFC 3 amended 2026-12-30)* | MUST NOT | §2.2; §2.10, "detached-buffer cap"; §6, RFC 3 S2 (its detached term); §7.2, "§2.2 detached-buffer cap" | T6.5, T6.6 |
 
 **Speculation**
 
@@ -368,28 +368,32 @@ T4.7), which this epic runs on the flight unchanged.
   that flight has moved past the chunk and waits for the next, so no timer is made per chunk.
   Callers that are all slow hold nobody back: detaching every one would cancel the flight and have
   each fetch again; `ponytail:` a detach comes up to a second late, upgrade to a timer per flight if a stalled
-  reader's extra second shows in a read's latency. A speculative caller is detached at once, at the
-  join or release that leaves it the only one holding a waiting demand back (R23), counted under both
+  reader's extra second shows in a read's latency. A speculative caller is detached once it has held
+  its chunk while only guesses hold it and a demand waits at two of the watchdog's ticks in a row
+  (R23), between one and two seconds, the watchdog marking it as it marks the detach bound, so a guess whose loop body
+  merely runs second is not cut; counted under both
   `behind` and `syncer_speculation_preempted_total`. A flight whose callers are all detached has
   none left and is cancelled. A `decision:` marker names both rules. Prior art: Linux's
   `fq_codel`, which drops from the flow that holds the queue, not the one that arrived (from memory).
 - **D6, a caller detached for falling behind is ended with an error wrapping
   `remote.ErrTransient`; one a close detaches fetches again.** *(Corrected 2026-12-30 to match RFC 3
   §4.3.)* A caller detached at the detach bound, or a guess
-  preempted, that no close marked first is ended with an error naming the store and the reason. E1's D1 lets the syncer return
+  preempted, that no close marked first and that was not already handed every chunk it asked for is ended with an error naming the store and the reason. E1's D1 lets the syncer return
   only RFC 4's errors, and a detached caller is told to fetch again, which is what `ErrTransient`
   means to it. A caller of another flow that the close of the flow owning its fetch detaches is
   counted under `flow_closed` and fetches the rest of its want again inside its call, on its own
   flow, with no error, as RFC 3 §4.3 says ("fetch again on their own flows"); only a caller whose
   rest cannot be named, a whole-block caller handed chunks before the index was reported, is ended
-  with the `ErrTransient` error. A caller of a closing flow that is joined to another
+  with the `ErrTransient` error. The refetch is admitted past its flow's queue length, not past the
+  waiter bound, which can still refuse it as `waiters_full` when nothing can be displaced or
+  evicted. A caller of a closing flow that is joined to another
   flow's fetch is refused as closed, wrapping `remote.ErrInvalid`, like that flow's queued work
   (E3's D6). No outcome reaches E5's hook: a detach says nothing about the store. A `decision:`
   marker says each. Prior art: none found.
 - **D7, a detach keeps the chunk, under a semaphore of the fetch pool's size.** Before it detaches
   a caller that holds a chunk (a close's cut waits until the holder moves past, so keeps none), the
   flight takes a slot of a channel semaphore holding as many slots as the fetch pool
-  has workers, waiting on it, under its own `ctx` and holding no lock (E3's D12), when every slot is
+  has workers (a caller that leaves its loop at a chunk is given it outside the cap, R27), waiting on it, under its own `ctx` and holding no lock (E3's D12), when every slot is
   taken (R27); it then calls the
   chunk's `Keep` (D1), so the detached caller owns the bytes and the codec decodes the next chunk
   afresh. Callers detached at one chunk share its slot and its buffer, and the slot counts them:
@@ -725,7 +729,7 @@ pkg/syncer/
 - **Track:** A. **Depends on:** T6.4, T6.1, E4's T4.6.
 - **Covers:** R6, R21, R22, R23, R24, R25, R26, R27, R31.
 - **Deliverables:** `detach.go` (D5, D6, D7): the detach scan on E4's per-second watchdog; the
-  speculative caller detached at once; the semaphore of the fetch pool's size, taken before a
+  speculative caller detached at the watchdog's second tick; the semaphore of the fetch pool's size, taken before a
   detach and waited on at the cap, then the chunk's `Keep`; the slot shared by the callers
   detached at one chunk, returned at the last one's next iteration or by `context.AfterFunc` on
   its `ctx`; `Flow.Close` detaching other flows' callers from its flights and
@@ -740,7 +744,9 @@ pkg/syncer/
   `Flow.Close` cuts a holder as it moves past its chunk and any other caller at once, so it keeps
   no buffer and takes no slot (D6 says what each is yielded), and a closed flow's fetches are
   joined no more. The syncer's `Close` cuts
-  nobody: its running fetches finish for every caller.
+  nobody: its running fetches finish for every caller. A close's refetch is admitted past its
+  flow's queue length, as a returned background read is (`sched.Entry.Past`), though not past the
+  waiter bound.
 - **Acceptance criteria:**
   - Of two callers, one not returning for 5 s on the clock is detached: its bytes are unchanged
     until it iterates, its stream then ends with an error wrapping `remote.ErrTransient`, and the
@@ -750,8 +756,9 @@ pkg/syncer/
   - A loop body holding chunk 0 that fetches chunk 3 of the same block (RFC 3 §1.3): at the detach
     bound the outer caller is detached and its stream ends with an error wrapping
     `remote.ErrTransient`; the inner call is yielded chunk 3, and one get is made.
-  - A `Prefetch` caller holding a chunk a demand caller has moved past is detached at once, counted
-    `behind` and preempted.
+  - A `Prefetch` caller holding a chunk a demand caller waits behind is detached once the
+    watchdog finds it so at two ticks in a row (at the first, once held past the detach bound), counted `behind` and preempted; a prefetch that
+    keeps up with a demand joining it, or trails a slow one by less than a tick, is never cut.
   - With a fetch pool of 2 and two detached buffers held, a third detach waits until one is
     released, by an iteration or a `ctx` ending, and `DetachedBuffers` never passes 2.
   - Two callers detached at one chunk: once the first iterates, `DetachedBuffers` is still 1, and

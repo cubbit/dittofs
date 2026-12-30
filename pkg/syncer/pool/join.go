@@ -32,16 +32,27 @@ type flightKey struct {
 // again: on its own after a failure it may not read (another chunk's
 // corruption, its own chunk's at another range, or a corruption or invalid
 // range naming no chunk), and joining one another's after another flow's
-// close. Any other error or refusal is yielded once and ends the call.
+// close. After that close the rest of the call, unless a guess's, is admitted
+// past its queue's length, as a returned background read is (RFC 3 §4.3): it
+// was let in once, and a close detaches it without failing it; a refused
+// guess fails no reader. Any other error or refusal is
+// yielded once and ends the call.
+//
+// decision: past the queue's length, not past the waiter bound, which bounds
+// every caller waiting (RFC 3 §2.9): at a full bound with nothing to displace
+// or evict, such a refetch is refused as WaitersFull. Count a close's refetch
+// outside the bound, as a join is, if that refusal is ever seen. Once set, past
+// holds for the rest of the call, a later refetch's included: that call was
+// let in once already.
 //
 // ponytail: a call spanning several flights pays one latency per run, each
 // run looked up only once the run before it ended, so a flight may pass a
 // later run's chunks meanwhile and that run is fetched again. Attach every
 // run at call time if a profile of mixed reads shows it.
 func (h *half) fetch(ctx context.Context, f *flow, c sched.Class, name remote.Name, want []remote.ChunkRange, census remote.Census, yield func(remote.Chunk, error) bool) {
-	own := false
+	own, past := false, false
 	for {
-		cr := &caller{flow: f, class: c, ctx: ctx, ch: make(chan remote.Chunk), gone: make(chan struct{})}
+		cr := &caller{flow: f, class: c, ctx: ctx, ch: make(chan remote.Chunk), gone: make(chan struct{}), past: past}
 		fl, run, err := h.attach(ctx, cr, name, want, census, own)
 		if err != nil {
 			yield(remote.Chunk{}, err)
@@ -66,10 +77,10 @@ func (h *half) fetch(ctx context.Context, f *flow, c sched.Class, name remote.Na
 			// corrupt block's many readers are seen multiplying gets.
 			if len(want) == 0 && cr.got > 0 {
 				// A whole-block run goes on by the block's index (see
-				// foreign), read once the flight ended.
+				// foreign), reported before any chunk was handed.
 				want = fl.index
 			}
-			want, own = want[cr.got:], cr.alone
+			want, own, past = want[cr.got:], cr.alone, past || cr.past
 			if len(want) == 0 && cr.got > 0 {
 				return // all handed: an empty want would ask for the whole block
 			}
@@ -201,7 +212,13 @@ func (h *half) join(fl *flight, cr *caller, want []remote.ChunkRange) (int, erro
 	f, e := cr.flow, &fl.cl.e
 	err := h.gate(f)
 	if err == nil {
-		if err = h.s.Join(sched.FlowKey(f.id), cr.class, e); err != nil {
+		err = h.s.Join(sched.FlowKey(f.id), cr.class, e)
+		if err == sched.QueueFull && cr.past {
+			// It fetches on its own instead, past its queue's length.
+			fl.mu.Unlock()
+			return 0, nil
+		}
+		if err != nil {
 			err = h.refused(f, err)
 		}
 	}
@@ -244,8 +261,10 @@ func (h *half) join(fl *flight, cr *caller, want []remote.ChunkRange) (int, erro
 // to f (RFC 3 §4.3). The entry itself stays queued on f, or in its throttled
 // backoff, for the starter's own callers, since the scheduler closes only the
 // entries on the starter's flow and the backoff waits on its clock, its
-// wake-up and its ctx; its dispatch or its next try refuses them. Until then
-// it holds f's demand queue, so the cut callers' own fetches on f wait behind
+// wake-up and its ctx; its dispatch or its next try refuses them. A guess not
+// dispatched yet, its starter its one caller left once the cut ones leave, is
+// refused at the close itself, as demote admits it again on the closed flow.
+// Until then it holds f's demand queue, so the cut callers' own fetches on f wait behind
 // it, up to the backoff's end. Move the flow with the entry if starters
 // closing under re-homed fetches show in the get count, and refuse the entries
 // the starter queued on other flows at its close if callers are seen waiting

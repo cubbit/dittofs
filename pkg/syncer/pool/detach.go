@@ -36,8 +36,9 @@ func (b *detachedBuf) release() {
 // cutting those that hold the others back, and reports whether it called
 // keep, the chunk's Keep, for them (RFC 3 §4.3). A chunk held past the detach
 // bound, as the watchdog finds it, has its holders cut while another caller
-// waits; a guess is cut at once once only guesses hold the chunk and a demand
-// waits, counted both behind and preempted. Before it cuts, the flight takes a
+// waits; one only guesses hold while a demand waits is cut once the watchdog
+// finds it so at two ticks in a row, or at the first when the chunk was held
+// past the detach bound already, counted both behind and preempted. Before it cuts, the flight takes a
 // slot of the half's detached-buffer semaphore, holding no lock and waiting
 // while every slot is taken (RFC 3 §2.2); every caller cut at one chunk shares
 // that slot and the buffer Keep leaves them. A holder that moves past the
@@ -62,12 +63,12 @@ func (fl *flight) hold(keep func()) (kept bool) {
 	for {
 		fl.mu.Lock()
 		holding, waits, guesses, demand := fl.tally()
-		behind := fl.chunk.behind
+		behind, stale := fl.chunk.behind, fl.chunk.stale
 		fl.mu.Unlock()
 		if !holding {
 			break
 		}
-		preempt := guesses && demand
+		preempt := guesses && demand && stale
 		cut := preempt || waits && behind
 		if !cut {
 			if b != nil {
@@ -86,6 +87,9 @@ func (fl *flight) hold(keep func()) (kept bool) {
 			case <-fl.wake:
 			}
 			continue // judge the cut again: a wait at the cap can be long
+		}
+		if fl.h.cutHook != nil {
+			fl.h.cutHook()
 		}
 		if fl.h.cutHolders(fl, b, preempt) > 0 && !kept {
 			kept = true
@@ -113,12 +117,13 @@ func (fl *flight) hold(keep func()) (kept bool) {
 // waiter once the index says the last chunk was handed, if whole-block
 // readers are seen failed at their end.
 //
-// decision: a guess is preempted as soon as a demand beside it has moved past
-// the chunk the guess still holds, however briefly the guess's loop body
-// runs, since RFC 3 §4.3 detaches a speculative caller as soon as it is the
-// only one holding a demanded caller back; a guess that merely iterates second
-// is then ended with errDetached. Give a guess a grace below the detach bound
-// if prefetches are seen detached by demands they barely trail.
+// decision: a guess holds a demand back, for RFC 3 §4.3's "as soon as", once
+// the watchdog finds it alone holding a waiting demand's chunk at two ticks in
+// a row, between one and two seconds, not the moment the demand waits: a
+// demand that joins wanting a later chunk, or moves past the chunk first,
+// waits before the guess's loop body has had its turn, and cutting then ends
+// almost every prefetch a demand joins. Use a timer per flight if a demand's
+// wait behind a guess shows in a read's latency.
 func (fl *flight) tally() (holding, waits, guesses, demand bool) {
 	guesses = true
 	for _, cr := range fl.callers {
@@ -147,6 +152,11 @@ func (h *half) cutHolders(fl *flight, b *detachedBuf, preempt bool) int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	fl.mu.Lock()
+	// Judged again under both locks: the last waiter may have left since.
+	if _, waits, guesses, demand := fl.tally(); !waits || preempt && (!guesses || !demand) {
+		fl.mu.Unlock()
+		return 0
+	}
 	fl.cuts = fl.cuts[:0]
 	for _, cr := range fl.callers {
 		if !cr.held {
@@ -190,7 +200,7 @@ func (fl *flight) cutEnd(c *caller, yield func(remote.Chunk, error) bool) bool {
 		yield(remote.Chunk{}, err)
 		return false
 	}
-	c.again, c.alone = true, false
+	c.again, c.alone, c.past = true, false, c.class != sched.Speculation
 	return true
 }
 
@@ -206,8 +216,9 @@ func (f *flow) errDetached(why string) error {
 }
 
 // overdue marks each flight whose chunk has been held for the detach bound
-// while another caller waits as behind, waking it to cut the holders (see
-// hold). The watchdog calls it at each tick, so callers that all held the
+// while another caller waits as behind, or found held by guesses alone while
+// a demand waits at this tick and the one before as stale, waking it to cut
+// the holders (see hold). The watchdog calls it at each tick, so callers that all held the
 // chunk past the bound and move past it between two ticks hold nobody back;
 // the caller holds the lock.
 //
@@ -218,10 +229,18 @@ func (h *half) overdue(now time.Duration) {
 	for _, fls := range h.flights {
 		for _, fl := range fls {
 			fl.mu.Lock()
-			if holding, waits, _, _ := fl.tally(); holding && waits && !fl.chunk.behind && now-fl.chunk.at >= detachBound {
-				fl.chunk.behind = true
+			holding, waits, guesses, demand := fl.tally()
+			guessing := holding && guesses && demand
+			switch {
+			case !holding || !waits:
+			case !fl.chunk.behind && now-fl.chunk.at >= detachBound:
+				fl.chunk.behind, fl.chunk.stale = true, guessing
+				fl.signal()
+			case guessing && fl.chunk.suspect && !fl.chunk.stale:
+				fl.chunk.stale = true
 				fl.signal()
 			}
+			fl.chunk.suspect = guessing
 			fl.mu.Unlock()
 		}
 	}
@@ -235,13 +254,15 @@ func (h *half) overdue(now time.Duration) {
 // no buffer is kept for it unless the detach bound cuts it first; any other is
 // cut at once. A fetch f started that a demand re-homed to another flow's
 // queue stays there for f's callers, as RFC 3 §4.3 leaves a closed flow's
-// read, and its dispatch refuses it. The caller holds the lock.
+// read, and its dispatch refuses it, unless it is a guess not dispatched yet,
+// which demote refuses as the cut callers leave (see rehome). The caller holds
+// the lock.
 //
 // decision: a cut caller of another flow fetches again inside its call
 // rather than being yielded errDetached, as it does when the close's refusal
 // ends the fetch first, so a share's removal fails no read of another share
-// (RFC 3 §4.3); its fetch is not joined again, since joinable passes over a
-// closed flow's flights. Only a caller whose rest cannot be named, a
+// (RFC 3 §4.3), and past its flow's queue length (see fetch); its fetch is
+// not joined again, since joinable passes over a closed flow's flights. Only a caller whose rest cannot be named, a
 // whole-block caller handed chunks before the index was reported, is yielded
 // errDetached; yield it to every one if the engine is to decide where such a
 // read goes on.

@@ -79,6 +79,11 @@ type Entry struct {
 	// at Config.MaxBlock.
 	Size int64
 
+	// Past admits it past its queue's length, never refused as QueueFull: a
+	// close's refetch, a call the pool let in once already and must not fail
+	// for a length it passes by one. The waiter bound still holds.
+	Past bool
+
 	// Refused is set on an entry the scheduler refuses in another call's
 	// place, or at CloseFlow.
 	Refused Reason
@@ -537,7 +542,10 @@ func (s *Sched) CloseFlow(f FlowKey) []*Entry {
 // the waiter bound refuses it as QueueFull or WaitersFull. It panics on an
 // entry already queued or holding a worker, and on a class that does not
 // exist. An entry added again is fresh, its join marks cleared, so the pool
-// adds again none whose joined callers have not left.
+// adds again none whose joined callers have not left. An entry marked Past is
+// not refused for its queue's length, which it may pass, so the flow's next
+// call of that class is refused as QueueFull until its queue drains, as after
+// a Return.
 func (s *Sched) Add(e *Entry) (victims []*Entry, err error) {
 	if e.state != idle || e.Class >= classes {
 		panic(fmt.Sprintf("sched: Add of an entry in state %d, class %d", e.state, e.Class))
@@ -550,7 +558,7 @@ func (s *Sched) Add(e *Entry) (victims []*Entry, err error) {
 
 	fc := &fl.fc[e.Class]
 
-	v, err := s.admit(fl, e.Class, fc.len-fc.kept >= s.cfg.QueueLen)
+	v, err := s.admit(fl, e.Class, !e.Past && fc.len-fc.kept >= s.cfg.QueueLen)
 	if err != nil {
 		return nil, err
 	}

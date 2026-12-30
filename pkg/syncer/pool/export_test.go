@@ -324,6 +324,11 @@ func SetHandedHook(s syncer.Syncer, i int, hook func()) { s.(*pool).halves[i].ha
 // before any transfer.
 func SetServedHook(s syncer.Syncer, i int, hook func()) { s.(*pool).halves[i].servedHook = hook }
 
+// SetCutHook makes half i run hook on a flight's goroutine, holding no lock,
+// once it judged a chunk's holders to be cut and before it cuts them. Call it
+// before any transfer.
+func SetCutHook(s syncer.Syncer, i int, hook func()) { s.(*pool).halves[i].cutHook = hook }
+
 // SetDoneHook makes half i hand hook, at each transfer's end, the flow its
 // worker-time is billed to and that worker-time. Call it before any transfer.
 func SetDoneHook(s syncer.Syncer, i int, hook func(flow syncer.FlowID, held time.Duration)) {
