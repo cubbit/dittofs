@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"os"
+	"slices"
 	"strconv"
 
 	"github.com/cubbit/dittofs/pkg/adapter/settings"
@@ -25,7 +26,7 @@ const (
 
 // freePort is a port no socket held for TCP or UDP when asked. It lies below
 // the ephemeral range, which outgoing connections and binds to port 0 draw
-// from, so neither takes it before the KDC or the NFS adapter binds it.
+// from, so neither takes it before the KDC or an adapter binds it.
 //
 // ponytail: a process that names the same port can still take it first,
 // another fixture that drew it included, which fails this fixture's start.
@@ -52,21 +53,21 @@ func belowEphemeral(contents string) int {
 	return low
 }
 
-// smbPort is the SMB adapter's port in a fixture, which leaves its default as
-// it is. The node refuses it to the NFS adapter even while SMB is disabled.
-var smbPort = int(settings.DefaultSMB().Port)
+// defaultPorts are the ports the adapters have until a fixture enables them.
+// The node refuses each to the other adapter even while its own is disabled.
+var defaultPorts = []int{int(settings.DefaultNFS().Port), int(settings.DefaultSMB().Port)}
 
-// freePortIn is a port in [low, high) that no socket holds and that is not
-// smbPort, the first from one drawn at random, so fixtures that start together
-// rarely ask for the same.
+// freePortIn is a port in [low, high) that no socket holds and that is none of
+// defaultPorts, the first from one drawn at random, so fixtures that start
+// together rarely ask for the same.
 func freePortIn(low, high int) (int, error) {
 	n := high - low
 	first := rand.IntN(n)
 	var err error
 	for i := range n {
 		port := low + (first+i)%n
-		if port == smbPort {
-			err = fmt.Errorf("port %d is the SMB adapter's", port)
+		if slices.Contains(defaultPorts, port) {
+			err = fmt.Errorf("port %d is an adapter's default", port)
 			continue
 		}
 		if err = bindable(port); err == nil {

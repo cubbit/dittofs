@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -107,9 +109,15 @@ func jsonString(t *testing.T, raw json.RawMessage) string {
 // and dfs.log when it doesn't start.
 func start(t *testing.T, ctx context.Context, bin string) *Server {
 	t.Helper()
+	return startFixture(t, ctx, bin, registry.Fixture{Profile: "memory"})
+}
+
+// startFixture is start for the fixture f.
+func startFixture(t *testing.T, ctx context.Context, bin string, f registry.Fixture) *Server {
+	t.Helper()
 	out := t.TempDir()
 	var w strings.Builder
-	s, err := Start(ctx, registry.Fixture{Profile: "memory"}, bin, out, &w)
+	s, err := Start(ctx, f, bin, out, &w)
 	if err != nil {
 		log, _ := os.ReadFile(filepath.Join(out, "dfs.log"))
 		t.Fatalf("Start: %v\n%s\ndfs.log:\n%s", err, w.String(), log)
@@ -317,6 +325,9 @@ func TestServerServesNFS(t *testing.T) {
 		t.Errorf("the metadata store %s is %q from the data directory %s (%v), want it outside", s.store(), rel, s.data, err)
 	}
 	served(t, s, "after the start")
+	if port, ok := vals["smb-port"]; ok {
+		t.Errorf("a fixture serving NFS alone gives {smb-port} %s, want none", port)
+	}
 	want := map[string]string{"dt-uid-1": "read-write", everyone: "read"}
 	configured(t, s, "after the start", want)
 
@@ -374,6 +385,130 @@ func served(t *testing.T, s *Server, when string) {
 		return
 	}
 	_ = c.Close()
+}
+
+// A fixture serving SMB, alone or beside NFS, answers a client's NEGOTIATE on
+// {smb-port}, and gives {nfs-port} only where it serves NFS too. After Kill and
+// Restart each is the port bound before. Catches a port that moves under a
+// client, and one adapter's port given for the other's.
+func TestServerServesSMB(t *testing.T) {
+	bin := buildDfs(t)
+	for name, nfs := range map[string]registry.NFS{"alone": {}, "beside NFS": {Version: "export"}} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+			defer cancel()
+			s := startFixture(t, ctx, bin, registry.Fixture{Profile: "memory", SMB: registry.SMB{Enabled: true}, NFS: nfs})
+			serves := func(when string) {
+				t.Helper()
+				negotiated(t, s, when)
+				if nfs.Serves() {
+					served(t, s, when)
+				} else if port, ok := s.Placeholders()["nfs-port"]; ok {
+					t.Errorf("%s: a fixture serving SMB alone gives {nfs-port} %s, want none", when, port)
+				}
+			}
+			serves("after the start")
+			before := s.Placeholders()
+			if err := s.Kill(); err != nil {
+				t.Fatalf("Kill: %v", err)
+			}
+			if err := s.Restart(ctx); err != nil {
+				t.Fatalf("Restart: %v", err)
+			}
+			serves("after Kill and Restart")
+			if after := s.Placeholders(); !maps.Equal(after, before) {
+				t.Errorf("after Kill and Restart the ports are %s and %s, want %s and %s, the ones bound before", after["smb-port"], after["nfs-port"], before["smb-port"], before["nfs-port"])
+			}
+		})
+	}
+}
+
+// negotiated checks that {server}:{smb-port} answers the NEGOTIATE of a client
+// of the reference server's, taken from its golden files, with SMB 3.1.1.
+func negotiated(t *testing.T, s *Server, when string) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "internal", "adapter", "smb", "wire", "testdata", "golden", "samba-session-negotiate311-request.hex"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var digits strings.Builder
+	for line := range strings.Lines(string(data)) {
+		line, _, _ = strings.Cut(line, "#")
+		digits.WriteString(strings.Join(strings.Fields(line), ""))
+	}
+	msg, err := hex.DecodeString(digits.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	vals := s.Placeholders()
+	c, err := net.DialTimeout("tcp", net.JoinHostPort(vals["server"], vals["smb-port"]), 10*time.Second)
+	if err != nil {
+		t.Errorf("%s: dialling {server}:{smb-port}: %v, want a connection", when, err)
+		return
+	}
+	defer func() { _ = c.Close() }()
+	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+	const frame, header = 4, 64 // the length before a message, and its SMB2 header
+	reply := make([]byte, frame+header+6)
+	if _, err := c.Write(append(binary.BigEndian.AppendUint32(nil, uint32(len(msg))), msg...)); err != nil {
+		t.Errorf("%s: sending a NEGOTIATE: %v", when, err)
+	} else if _, err := io.ReadFull(c, reply); err != nil {
+		t.Errorf("%s: reading the answer to a NEGOTIATE: %v", when, err)
+	}
+	status, dialect := binary.LittleEndian.Uint32(reply[frame+8:]), binary.LittleEndian.Uint16(reply[frame+header+4:])
+	if string(reply[frame:frame+4]) != "\xfeSMB" || status != 0 || dialect != 0x0311 {
+		t.Errorf("%s: a NEGOTIATE was answered % x, want SMB 3.1.1 with status 0", when, reply)
+	}
+}
+
+// An adapter that never serves, here for another socket on its port, ends the
+// start with the last status the node reported of it.
+func TestEnableReportsAnAdapterThatNeverServes(t *testing.T) {
+	bin := buildDfs(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	s := start(t, ctx, bin)
+	l, err := net.Listen("tcp", net.JoinHostPort(s.server, "0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	short, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	_, err = s.enable(short, "smb", l.Addr().(*net.TCPAddr).Port)
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "the SMB adapter never served") || !strings.Contains(err.Error(), "State:"+string(apiv1.AdapterConfigured)) {
+		t.Errorf("enabling SMB on a held port: %v, want its context's end and the adapter's last status, configured", err)
+	}
+}
+
+// A dfs under sudo is ended by its own pid. Catches a signal to the group dt
+// started, sudo's: at a terminal dfs has another, and Kill would wait for it
+// without end.
+func TestEndSignalsTheDfsUnderSudo(t *testing.T) {
+	for _, kill := range []bool{false, true} {
+		above, dfs := exec.Command("sleep", "1000"), exec.Command("sleep", "1000")
+		for _, cmd := range []*exec.Cmd{above, dfs} {
+			ownGroup(cmd)
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = cmd.Process.Kill() }()
+		}
+		done := make(chan error, 1)
+		go func() { done <- dfs.Wait() }()
+		(&Server{cmd: above, pid: dfs.Process.Pid}).end(kill)
+		want := map[bool]string{false: "signal: terminated", true: "signal: killed"}[kill]
+		select {
+		case err := <-done:
+			if err == nil || err.Error() != want {
+				t.Errorf("end(%v): dfs ended with %v, want %s", kill, err, want)
+			}
+		case <-time.After(10 * time.Second): // the bounded wait is the assertion
+			t.Errorf("end(%v) left dfs running", kill)
+		}
+		_ = above.Process.Kill()
+		_ = above.Wait()
+	}
 }
 
 // A dfs that crashes under the fixture, here killed from outside it, is
