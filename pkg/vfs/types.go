@@ -404,10 +404,10 @@ type Page struct {
 // AttrChange is an attribute change. Guard, when set, refuses it unless the
 // file's ctime still equals it. Suspend and Resume are set only through an
 // open. ModeMask, when set, makes Attrs' mode apply only to the bits it
-// names, the stored mode keeping the rest, as a chmod of those bits: a zero
-// mask changes none, but for the setuid and setgid a truncate beside it clears;
-// Attrs' own FlagMask does the same for its flags. ACL,
-// when set, is an ACL set by its parts, applied with the attributes in one
+// names, the stored mode keeping the rest, as a chmod of those bits, but for
+// the setuid and setgid that RFC 7 §2.4 clears with them, and those a truncate
+// beside it clears; Attrs' own FlagMask does the same for its flags. ACL, when
+// set, is an ACL set by its parts, applied with the attributes in one
 // transaction: a set naming the access list is stored as sent, and only
 // setuid, setgid and sticky are then taken from the mode.
 //

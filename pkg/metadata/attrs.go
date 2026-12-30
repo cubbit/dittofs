@@ -179,10 +179,10 @@ func (f Files) setAttrs(ctx context.Context, id entity.Identity, h entity.Handle
 		}
 		// With a stored ACL a chmod merges into it, refused whole past the
 		// entry limit, and the mode stored, as after a chown, is the one the
-		// ACL implies for the file's owner, the special bits kept (RFC 19
-		// §4.3). A set naming the access list stores the list as sent
-		// instead, so a mode sent beside it merges nothing and gives only
-		// its special bits.
+		// ACL implies for the file's owner, the special bits kept but for
+		// those a new execute clears below (RFC 19 §4.3). A set naming the
+		// access list stores the list as sent instead, so a mode sent beside
+		// it merges nothing and gives only its special bits.
 		if acl != nil || a.Changes(entity.AttrMode) || next.Owner != file.Owner {
 			// A file with no stored ACL holds the list its mode implies,
 			// defaulted (RFC 19 §4.1), which a set leaving the access list
