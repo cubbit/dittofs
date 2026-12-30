@@ -1280,7 +1280,9 @@ once the service has taken the `Disconnect` that ends it, which may be after the
 session has gone (§5.1). From the last leg of its sign-in it is charged the bytes
 of who that says the client is too: the user's name, and the SIDs of the user and
 its groups. Where the pool cannot charge them, that leg is answered
-`STATUS_INSUFFICIENT_RESOURCES` and leaves no session.
+`STATUS_INSUFFICIENT_RESOURCES` and leaves no session. A re-authentication is
+charged what its user takes more than before, nothing being given back where that
+is less, and is answered the same with no room for it, the session staying as it was.
 Its credits cost nothing here, because what they let a client send is charged to
 the receive pool as it arrives. Each of its trees is charged a fixed **tree
 cost** to the same pool at its `TREE_CONNECT`, before it is made, and the charge
