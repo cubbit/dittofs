@@ -163,8 +163,8 @@ func (t ioctls) bound(r *core.Request, a *ioctlRequest, _ int) (int, bool) {
 // client takes, and to a session with no key, where the code is Small, no more
 // than the small reply buffer holds.
 //
-// decision: a transceive of a null or guest session is answered in parts, as a
-// parked READ is, however much its client takes. Overturned by a client that does
+// decision: a transceive or a peek of a null or guest session is answered in parts,
+// as its READ is, however much its client takes. Overturned by a client that does
 // not read the rest after STATUS_BUFFER_OVERFLOW.
 func (t ioctls) room(s *protocol.State, a *ioctlRequest) uint32 {
 	if !t[a.CtlCode].Small || s.Session.Kind == protocol.SessionAuthenticated {

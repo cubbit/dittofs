@@ -1238,9 +1238,10 @@ is served over RPC on TCP, not on `IPC$` ([§14](#14.%20Witness)).
 > server that is not a domain controller to refuse both, and its clients send
 > them over TCP. Serve them if this server ever answers as a domain controller.
 
-**A transceive of a null or guest session is answered in parts.** Its reply is at
-most a small-class buffer ([RFC 24 §3.1](rfc-24-resources.md#3.1%20Buffer%20classes)),
-as a parked `READ`'s is (§3.3), however much its client takes: it answers what fits
+**A pipe answers a null or guest session in parts.** The reply to its transceive,
+its `READ` or its peek is at most a small-class buffer
+([RFC 24 §3.1](rfc-24-resources.md#3.1%20Buffer%20classes)), as any parked `READ`'s
+is (§3.3), however much its client takes. A transceive or a peek answers what fits
 with `STATUS_BUFFER_OVERFLOW`, and the rest stays in the pipe for the next `READ`.
 
 **What a client holds on `IPC$` is bounded.** A connection holds at most 1,024

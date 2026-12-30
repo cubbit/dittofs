@@ -76,7 +76,7 @@ func Table(h *Handlers) map[uint32]Row {
 		0x00144064: {Names: File, Output: snapshotListLen, Run: h.snapshots},                        // FSCTL_SRV_ENUMERATE_SNAPSHOTS
 		0x00110018: {Names: Nothing, Run: h.pipeWait},                                               // FSCTL_PIPE_WAIT
 		0x0011C017: {Names: Pipe, Output: maxTransceive, Small: true, Run: transceive},              // FSCTL_PIPE_TRANSCEIVE
-		0x0011400C: {Names: Pipe, Output: maxTransceive, Run: peek},                                 // FSCTL_PIPE_PEEK
+		0x0011400C: {Names: Pipe, Output: maxTransceive, Small: true, Run: peek},                    // FSCTL_PIPE_PEEK
 	}
 	maps.Copy(t, refused)
 	return t
