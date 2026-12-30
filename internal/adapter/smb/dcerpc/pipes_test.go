@@ -1,11 +1,16 @@
 package dcerpc
 
 import (
+	"context"
 	"errors"
 	"net/netip"
+	"slices"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/resources"
+	"github.com/cubbit/dittofs/pkg/vfs"
+	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
+	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
 )
 
 // The figures of RFC 22 section 5.2, written apart from the package's.
@@ -186,5 +191,67 @@ func TestAPeekTakesNothing(t *testing.T) {
 	got := p.drain()
 	if len(got) != all || string(got[:len(b)]) != string(b) {
 		t.Errorf("after a peek a read answers %d bytes, want %d that begin as it did", len(got), all)
+	}
+}
+
+// A write whose pipe is closed, or whose context ends, while its first request
+// runs does not run its second. The bytes it holds stay charged, and the pipe
+// counted, until it returns, and a pipe that lost bytes takes no more.
+func TestAWriteThatIsEndedRunsNoMore(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		end        func(*Endpoint, context.CancelFunc)
+		want, then error // the write's error, and that of one after it
+		left       int   // the pipes counted once it returned
+	}{
+		{"its pipe closed", func(e *Endpoint, _ context.CancelFunc) { e.Close() }, ErrClosed, ErrClosed, 0},
+		{"its context ended", func(_ *Endpoint, cancel context.CancelFunc) { cancel() }, context.Canceled, ErrBroken, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			svc := vfstest.Faults(memory.New(t))
+			var pipes Pipes
+			pool := resources.NewBudget("connection", 1<<20)
+			e, err := pipes.Open(testInterface("test", svc), Client{Pool: pool, Addr: clientAddr})
+			if err != nil {
+				t.Fatal(err)
+			}
+			q := pipe{t, e}
+			q.bindTo(4280)
+			two := slices.Concat(call(whole, 5, 0, opCaller, nil), call(whole, 6, 0, opCaller, nil))
+			hold := svc.Hold(vfs.OpListShares)
+			t.Cleanup(hold.Release)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			wrote := make(chan error, 1)
+			go func() { wrote <- q.Write(ctx, as(0), two) }()
+			<-hold.Reached()
+			second := svc.Hold(vfs.OpListShares) // which tells of a second call, and holds none
+			second.Release()
+			c.end(e, cancel)
+			if ctx.Err() == nil { // the call still waits
+				if got := pool.Reserved(); got != int64(len(two)) || pipes.open != 1 {
+					t.Errorf("while the write runs %d bytes are charged and %d pipes counted, want its %d and 1", got, pipes.open, len(two))
+				}
+			}
+			hold.Release()
+			if err := <-wrote; !errors.Is(err, c.want) {
+				t.Errorf("the write: %v, want %v", err, c.want)
+			}
+			select {
+			case <-second.Reached():
+				t.Error("it ran its second request")
+			default:
+			}
+			if err := q.Write(t.Context(), as(0), call(whole, 7, 0, opEcho, echo(nil))); !errors.Is(err, c.then) {
+				t.Errorf("a write after it: %v, want %v", err, c.then)
+			}
+			if pipes.open != c.left {
+				t.Errorf("%d pipes are counted once it returned, want %d", pipes.open, c.left)
+			}
+			e.Close()
+			if got := pool.Reserved(); got != 0 || pipes.open != 0 {
+				t.Errorf("the closed pipe leaves %d bytes charged and %d pipes counted, want none", got, pipes.open)
+			}
+		})
 	}
 }

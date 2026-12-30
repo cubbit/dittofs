@@ -64,9 +64,10 @@ type account struct {
 	pipes  *Pipes
 	client Client
 
-	held   int
-	cost   resources.Reservation // held's
-	closed bool
+	held    int
+	cost    resources.Reservation // held's
+	closed  bool
+	writing bool // a Write runs, which has the pipe's bytes
 }
 
 // take charges n bytes, or refuses them all: ErrLimit, or ErrClosed once the
@@ -90,7 +91,7 @@ func (a *account) take(n int) error {
 	return nil
 }
 
-// give returns n bytes that take charged. Closing the pipe returned them all.
+// give returns n bytes that take charged. A closed pipe's go all together.
 func (a *account) give(n int) {
 	a.pipes.mu.Lock()
 	defer a.pipes.mu.Unlock()
@@ -124,9 +125,44 @@ func (a *account) countLocked(n int) {
 	}
 }
 
-// Close ends the pipe, giving its bytes back to the pool and its place to its
-// connection, and reports whether this call did. A Write from then on, one that
-// is running included, holds nothing more.
+// begin marks a Write as running, or is ErrClosed, and finish as returned, which
+// gives back what a pipe closed meanwhile was charged.
+func (a *account) begin() error {
+	a.pipes.mu.Lock()
+	defer a.pipes.mu.Unlock()
+	if a.closed {
+		return ErrClosed
+	}
+	a.writing = true
+	return nil
+}
+
+func (a *account) finish() {
+	a.pipes.mu.Lock()
+	defer a.pipes.mu.Unlock()
+	a.writing = false
+	if a.closed {
+		a.releaseLocked()
+	}
+}
+
+func (a *account) isClosed() bool {
+	a.pipes.mu.Lock()
+	defer a.pipes.mu.Unlock()
+	return a.closed
+}
+
+// releaseLocked gives a closed pipe's bytes back to the pool and its place to
+// its connection.
+func (a *account) releaseLocked() {
+	a.pipes.open--
+	a.countLocked(-a.held)
+	a.cost.Release()
+}
+
+// Close ends the pipe and reports whether this call did. Its bytes and its place
+// are given back at once, or, where a Write is running, which has them, when that
+// returns. A Write from then on holds nothing more.
 func (a *account) Close() bool {
 	p := a.pipes
 	p.mu.Lock()
@@ -135,8 +171,8 @@ func (a *account) Close() bool {
 		return false
 	}
 	a.closed = true
-	p.open--
-	a.countLocked(-a.held)
-	a.cost.Release()
+	if !a.writing {
+		a.releaseLocked()
+	}
 	return true
 }

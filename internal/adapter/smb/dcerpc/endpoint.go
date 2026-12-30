@@ -81,7 +81,7 @@ type Endpoint struct {
 	mu     sync.Mutex
 	out    []byte // replies, every byte charged; only the Write holding the turn adds
 	read   int    // how many of out's bytes were read, always under half
-	broken bool   // bytes came that were no RPC, and out has the last reply; only that Write sets it
+	broken bool   // bytes came that were no RPC, or were dropped, and out has the last reply; only that Write sets it
 }
 
 // binding is what a client's bind and alter_contexts settled.
@@ -126,7 +126,7 @@ func (e *Endpoint) Peek(p []byte) (n, left int) {
 	return n, len(e.out) - e.read - n
 }
 
-// Broken reports a pipe whose bytes were no RPC: it takes no more, and once the
+// Broken reports a pipe whose bytes were no RPC, or were dropped: it takes no more, and once the
 // replies it holds are read there is none to come.
 func (e *Endpoint) Broken() bool {
 	e.mu.Lock()
@@ -134,11 +134,28 @@ func (e *Endpoint) Broken() bool {
 	return e.broken
 }
 
+// breaks has the pipe take no more.
+func (e *Endpoint) breaks() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.broken = true
+}
+
+// stopped is why a Write under ctx is to run no more requests, or nil.
+func (e *Endpoint) stopped(ctx context.Context) error {
+	if e.isClosed() {
+		return ErrClosed
+	}
+	return ctx.Err()
+}
+
 // Write takes a client's bytes, cut anywhere, and answers each request they
 // complete, with c and ctx for its service calls, before it returns. Writes
 // take turns in the order they arrive; one whose ctx ends first is refused
 // with none of its bytes taken, and so, with ErrLimit, is one its connection
-// or the pool has no room for.
+// or the pool has no room for. One whose ctx ends later, or whose pipe is closed,
+// runs no request after the one that is running, and leaves the pipe broken, as
+// the rest of its bytes are gone.
 //
 // ponytail: the reply being encoded, up to a pipe's bound of it, is charged only
 // once it is held. Charge it as it is encoded when calls that run at once show in
@@ -160,6 +177,10 @@ func (e *Endpoint) Write(ctx context.Context, c vfs.Call, b []byte) error {
 	if len(b) == 0 {
 		return nil
 	}
+	if err := e.begin(); err != nil {
+		return err
+	}
+	defer e.finish()
 	if err := e.take(len(b)); err != nil {
 		return err
 	}
@@ -191,9 +212,7 @@ func (e *Endpoint) Write(ctx context.Context, c vfs.Call, b []byte) error {
 		if err != nil {
 			e.in, e.call = nil, nil
 			err = e.unreadable(h, err)
-			e.mu.Lock()
-			e.broken = true
-			e.mu.Unlock()
+			e.breaks()
 			return err
 		}
 		if len(e.in) < int(h.fragLen) {
@@ -201,6 +220,11 @@ func (e *Endpoint) Write(ctx context.Context, c vfs.Call, b []byte) error {
 		}
 		pdu := e.in
 		e.in = nil // the next one's bytes are its own, and an idle pipe holds none
+		if err := e.stopped(ctx); err != nil {
+			e.call = nil
+			e.breaks()
+			return err
+		}
 		if err := e.serve(ctx, c, h, pdu); err != nil {
 			refused = err
 		}
