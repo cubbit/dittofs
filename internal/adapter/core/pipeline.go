@@ -103,6 +103,9 @@ func newShared(d adapter.Deps, reply *resources.BufPool) *shared {
 	if sh.log == nil {
 		sh.log = slog.New(slog.DiscardHandler)
 	}
+	// decision: a server counts its own parks, though the reply pool is its node's. SMB's
+	// alone parks, so an address has the one quarter of RFC 24 §3.3. Keep the count beside
+	// Budgets.Reply once a second protocol's server parks.
 	if d.Budgets != nil && d.Budgets.Reply != nil {
 		sh.parks = resources.NewBudget("parked replies", reply.Ceiling())
 		sh.parks.LogTo(sh.log)
