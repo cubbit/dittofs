@@ -22,7 +22,7 @@ import (
 // carving larger blocks reads ahead fewer of them than readahead.max_blocks
 // says. Use the carver's block target once the share's chunking settings
 // reach the engine.
-const readaheadBlock = 4 << 20
+const readaheadBlock = blockTarget
 
 // hintConsumers is the most consumers one share runs at once, each issuing
 // one hint at a time.

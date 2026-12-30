@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 )
 
@@ -299,6 +300,42 @@ func TestTheWindowCapIsTheSmallerOfItsTwoCaps(t *testing.T) {
 	} {
 		if got := windowCap(c.blocks, c.bytes, block); got != c.want {
 			t.Errorf("%s: windowCap(%d, %d, %d) = %d; want %d", c.name, c.blocks, c.bytes, block, got, c.want)
+		}
+	}
+}
+
+// A write dropped while a batch still holds it does not age its file: the
+// oldest one is the next that was not dropped, or now when none is left. An
+// older truncate is no write.
+func TestTheOldestWriteIsNotADroppedOne(t *testing.T) {
+	first, second := testNow.Add(-2*time.Minute), testNow.Add(-time.Second)
+
+	fe := &fileEntry{}
+	fe.insert(pendingOp{
+		version: journal.Version{Counter: 1},
+		kind:    opTruncate,
+		at:      testNow.Add(-time.Hour),
+	})
+	fe.insert(pendingOp{
+		version: journal.Version{Counter: 2},
+		kind:    opWrite,
+		at:      first,
+		claimed: true,
+	})
+	fe.insert(pendingOp{
+		version: journal.Version{Counter: 3},
+		kind:    opWrite,
+		at:      second,
+		claimed: true,
+	})
+
+	for i, want := range []time.Time{first, second, testNow} {
+		if i > 0 {
+			fe.dropWrite(i) // the truncate is at 0
+		}
+
+		if got := fe.oldestWrite(testNow); !got.Equal(want) {
+			t.Errorf("%d dropped: the oldest write is at %v, want %v", i, got, want)
 		}
 	}
 }
