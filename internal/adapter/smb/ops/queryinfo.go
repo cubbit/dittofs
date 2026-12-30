@@ -82,6 +82,7 @@ const (
 var (
 	errInfoClass = errors.New("smb: no such information class")
 	errInfoRoom  = errors.New("smb: a buffer shorter than the information's fixed part")
+	errInfoNone  = errors.New("smb: the client's buffer takes no entry of the list") // a failure, unlike errInfoCut: its reply is an ERROR response
 )
 
 // information is what a class answers: one of wire's structures.

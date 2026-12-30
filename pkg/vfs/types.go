@@ -384,14 +384,16 @@ const (
 
 // DirEntry is one listed entry; Handle and File are filled as the listing's
 // EntryFields asks. Number is the file's Number, or for a mount its pseudo
-// directory's, filled for every entry the caller may list, also where a
-// caller who may not traverse it is given no Handle or File, as POSIX
-// readdir gives d_ino without search permission.
+// directory's, and Type the file's type: both are filled for every entry the
+// caller may list, also where a caller who may not traverse it is given no
+// Handle or File, as POSIX readdir gives d_ino and d_type without search
+// permission. File has no Target, which is for GetAttr of the link to answer.
 type DirEntry struct {
 	Name   []byte
 	Handle Handle
 	Cursor Cursor
 	Number uint64
+	Type   FileType
 	File   *File
 }
 

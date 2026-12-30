@@ -171,7 +171,7 @@ single node — as after a node loss (§3.1).
 1. The nightly wire run sends the same `QUERY_DIRECTORY` with an output
    buffer larger than the entry's fixed part but too small for the first name,
    to the reference SMB server and to DittoFS.
-2. The reference answers `STATUS_BUFFER_OVERFLOW` with one partial entry;
+2. The reference answers `STATUS_INFO_LENGTH_MISMATCH`;
    DittoFS answers `STATUS_INVALID_PARAMETER`.
 3. After normalisation (§8.3) the two replies differ in status, and no entry in
    the divergence list names a decision for it. The run is red, with both
@@ -1968,8 +1968,9 @@ returned open as the compound's current file, answers `QUERY_INFO` from
 `GetAttr` through it, then calls `Close`: three handlers, three service calls,
 each admitted. If `Open` fails, the related `QUERY_INFO` and `CLOSE` are answered
 with the same status, as MS-SMB2 3.3.5.2.7.2 recommends and Windows does, and
-reach no service call. A `QUERY_INFO` answered `STATUS_BUFFER_OVERFLOW` is no
-failure, so the related `CLOSE` after it runs and the open is not left behind.
+reach no service call. A `QUERY_INFO` answered `STATUS_BUFFER_OVERFLOW` with the
+information that fits is no failure, so the related `CLOSE` after it runs and the
+open is not left behind.
 
 ### 4.4 Identity
 

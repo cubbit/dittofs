@@ -207,11 +207,12 @@ func (fs *Filesystem) page(ctx context.Context, a *admitted, dir vfs.Handle, row
 			page.EOF = false
 			break
 		}
-		e := vfs.DirEntry{Name: l.Entry.Name, Cursor: vfs.Cursor(l.Cookie), Number: l.Entry.Number}
+		e := vfs.DirEntry{Name: l.Entry.Name, Cursor: vfs.Cursor(l.Cookie), Number: l.Entry.Number, Type: l.Entry.Type}
 		if want&vfs.EntryHandle != 0 {
 			e.Handle = entity.NewHandle(a.share.ID, l.Entry.Child)
 		}
 		if want&vfs.EntryFile != 0 {
+			l.File.Target = nil // which GetAttr of the link tells, not a listing
 			files = append(files, l.File)
 		}
 		page.Entries = append(page.Entries, e)

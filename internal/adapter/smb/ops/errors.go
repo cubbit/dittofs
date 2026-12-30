@@ -19,7 +19,6 @@ import (
 var (
 	errMoreProcessing = errors.New("smb: the sign-in takes another leg")
 	errInfoCut        = errors.New("smb: the information is cut to the client's buffer")
-	errInfoNone       = errors.New("smb: the client's buffer takes no entry of the list")
 	errNotifyEnumDir  = errors.New("smb: more changes than the client's buffer lists")
 )
 
@@ -182,7 +181,7 @@ func errorTable() *core.ErrorTable {
 		{Err: errLockRange, Status: wire.StatusInvalidLockRange},
 		{Err: errInfoClass, Status: wire.StatusInvalidInfoClass},
 		{Err: errInfoRoom, Status: wire.StatusInfoLengthMismatch},
-		{Err: errInfoNone, Status: wire.StatusBufferOverflow}, // a failure, unlike errInfoCut: its reply is an ERROR response
+		{Err: errInfoNone, Status: wire.StatusBufferOverflow},
 		{Err: errNoSuchFile, Status: wire.StatusNoSuchFile},
 		{Err: errNoMoreFiles, Status: wire.StatusNoMoreFiles},
 		{Err: errNoEAs, Status: wire.StatusNoEAsOnFile},

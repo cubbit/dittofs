@@ -598,7 +598,10 @@ call's goroutine and its place under the connection's flow control. It is
 pending by then, so a connection has at most its pending ceiling of such
 waits, for SMB 511, and the node at most what the receive pool holds, each
 keeping its record's receive charge (§6.1); the `decision:` below weighs
-it. Each wait ends:
+it. A third: an SMB directory query waits for its open's listing, which one
+query has at a time ([RFC 22 §12.2](rfc-22-smb.md#12.2%20Case)), while it holds
+its reply's reservation. The query that has the listing waits for no pool and
+ends by its call's deadline, so no cycle runs through that wait. Each wait ends:
 
 - flow control and receive when calls return or a held call's hold bound ends;
 - reply when the writer sends, the write deadline closes the connection or the

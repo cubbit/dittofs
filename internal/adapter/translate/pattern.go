@@ -48,7 +48,7 @@ func NewPattern(s string, fold vfs.FoldRule) (*Pattern, error) {
 	if !utf8.ValidString(s) || holdsReserved([]byte(literal)) || strings.ContainsAny(literal, "/\x00") || len(utf16.Encode([]rune(s))) > maxPattern {
 		return nil, &vfs.InvalidError{Cause: vfs.BadName}
 	}
-	p := &Pattern{fold: fold, text: []rune(string(fold.Fold([]byte(s)))), all: s == "*" || s == "*.*"}
+	p := &Pattern{fold: fold, text: []rune(string(fold.Fold([]byte(s)))), all: s == "*"}
 	p.at, p.next = make([]bool, len(p.text)+1), make([]bool, len(p.text)+1)
 	return p, nil
 }
@@ -64,6 +64,10 @@ func (p *Pattern) Wild() bool {
 // decision: a wildcard takes a code point, as Samba has it, where NTFS takes a
 // UTF-16 unit, so a ? matches a letter outside the first plane, which NTFS needs
 // two for. Overturned if a client is found that counts on the two.
+//
+// decision: a > stops at a period that ends the name too, as MS-FSA 2.1.4.4 words
+// it, where Samba has it take that one. Windows makes no such name. Overturned if
+// a client is found that asks for one so.
 func (p *Pattern) Match(name string) bool {
 	if p.all {
 		return true

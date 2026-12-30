@@ -362,7 +362,7 @@ func (fs *Filesystem) pseudoLookupEntry(ctx context.Context, c vfs.Call, dir vfs
 // a walk does not learn. Check the grants below a pseudo directory too if
 // share paths are found to be secret.
 func (fs *Filesystem) pseudoEntry(ctx context.Context, c vfs.Call, op vfs.Op, t *pseudofs.Tree, child *pseudofs.Node, want vfs.EntryFields) (vfs.DirEntry, bool, error) {
-	e := vfs.DirEntry{Name: []byte(child.Name), Cursor: vfs.Cursor(child.Cursor())}
+	e := vfs.DirEntry{Name: []byte(child.Name), Cursor: vfs.Cursor(child.Cursor()), Type: vfs.TypeDirectory}
 	admitted, err := fs.reaching(ctx, c, 0, child)
 	if err != nil || admitted == nil {
 		return vfs.DirEntry{}, false, err

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 	"unicode/utf16"
@@ -240,8 +241,8 @@ func TestAListingAnswersEachEntryOnce(t *testing.T) {
 }
 
 // . and .. are the directory and its parent, at the share's root the root again.
-// A caller who may list the directory and not traverse it is told neither of its
-// parent nor of a file's attributes, and still gets the names.
+// A caller who may list the directory and not traverse it is not told of its
+// parent, and still gets the names.
 func TestADirectorysOwnEntries(t *testing.T) {
 	f := newDirectory(t, memory.New, "a")
 	number := func(h vfs.Handle) uint64 {
@@ -270,10 +271,23 @@ func TestADirectorysOwnEntries(t *testing.T) {
 	if want := []told{{name: ".", id: dir}, {name: "a", id: file}}; status != 0 || !slices.Equal(es, want) {
 		t.Errorf("a caller who may not traverse the directory: status %#x and %+v, want %+v", uint32(status), es, want)
 	}
-	links, times, sizes, attributes := make([]byte, 8), make([]byte, 32), make([]byte, 16), uint32(0)
-	want := infoBody(le(links, times, sizes, attributes, uint32(2), "a"))
-	if status, body := f.sends(t, search{class: 1, flags: restartScans, pattern: "a*"}.of(f.id)); status != 0 || !bytes.Equal(body, want) {
-		t.Errorf("that caller's entry of a file: status %#x and\n% x, want nothing but its name:\n% x", uint32(status), body, want)
+}
+
+// A caller who may list a directory and not traverse it is told each entry's type
+// beside its name, and nothing else of the file: no size, no time and no marker.
+func TestAnEntryOfAFileNotToldOf(t *testing.T) {
+	f := newDirectory(t, memory.New, "f")
+	f.adds(t, "s", vfs.CreateArgs{Kind: vfs.CreateDir})
+	f.adds(t, "l", vfs.CreateArgs{Kind: vfs.CreateSymlink, Target: []byte("x")})
+	f.sets(t, f.dir, vfs.Attrs{}.WithMode(0o444))
+	links, times, sizes := make([]byte, 8), make([]byte, 32), make([]byte, 16)
+	for name, is := range map[string]struct{ attributes, tag uint32 }{"f": {}, "s": {attributes: 0x10}, "l": {0x400, 0xA000000C}} {
+		want := infoBody(le(links, times, sizes, is.attributes, uint32(2), is.tag, name))
+		for _, pattern := range []string{name, name + "*"} {
+			if status, body := f.sends(t, search{class: ofFull, flags: restartScans, pattern: pattern}.of(f.id)); status != 0 || !bytes.Equal(body, want) {
+				t.Errorf("%q: status %#x and\n% x, want\n% x", pattern, uint32(status), body, want)
+			}
+		}
 	}
 }
 
@@ -360,9 +374,11 @@ func TestAnEnumerationsPattern(t *testing.T) {
 	}
 }
 
-// A client that asks for one entry gets one, the next query the next.
+// A client that asks for one entry gets one, the next query the next, and none
+// reads a page as long as its buffer could take.
 func TestAnEntryAtATime(t *testing.T) {
 	f := newDirectory(t, memory.New, "abc")
+	m := f.meters("")
 	for _, want := range []string{".", "..", "abc"} {
 		if status, es := f.asks(t, search{flags: singleEntry}); status != 0 || !slices.Equal(namesOf(es), []string{want}) {
 			t.Errorf("status %#x and %q, want %q alone", uint32(status), namesOf(es), want)
@@ -370,6 +386,9 @@ func TestAnEntryAtATime(t *testing.T) {
 	}
 	if status, _ := f.asks(t, search{flags: singleEntry}); status != statusNoMoreFiles {
 		t.Errorf("status %#x past the last entry, want STATUS_NO_MORE_FILES", uint32(status))
+	}
+	if want := []int64{64 << 10}; !slices.Equal(m.held, want) {
+		t.Errorf("the pages read were charged %d bytes, want %d", m.held, want)
 	}
 }
 
@@ -574,6 +593,29 @@ func TestAFailedQueryMovesNothingOn(t *testing.T) {
 	}
 }
 
+// A page that fails once others were read ends the answer with what they held. The
+// next query starts at it, so the listing goes on as far as it can be read.
+func TestALaterPageThatFailsEndsTheAnswer(t *testing.T) {
+	const page = 64 // the entries of the smallest page, each charged a KiB
+	var names []string
+	for i := range 100 {
+		names = append(names, fmt.Sprintf("a%03d", i))
+	}
+	f := newDirectory(t, memory.New, names...)
+	budget := resources.NewWaitBudget("reply", page<<10) // for a page, and nothing kept beside it
+	f.table = Table(&Handlers{VFS: f.asked, Replies: budget})
+	q := search{class: ofIDBoth, room: 6000}
+	if status, es := f.asks(t, q); status != 0 || !slices.Equal(namesOf(es), []string{".", ".."}) {
+		t.Fatalf("a listing whose first page is refused: status %#x and %q, want . and ..", uint32(status), namesOf(es))
+	}
+	if got := f.lists(t, q); len(got) == 0 || !slices.Equal(slices.Sorted(slices.Values(got)), names) {
+		t.Errorf("the queries after it list %q, want each of the %d files once", got, len(names))
+	}
+	if n := budget.Reserved(); n != 0 {
+		t.Errorf("%d bytes are still charged", n)
+	}
+}
+
 // A query whose request ends while another has the listing is one to send again.
 func TestAQueryThatGetsNoTurnIsDelayed(t *testing.T) {
 	f := newDirectory(t, memory.New)
@@ -594,21 +636,29 @@ func TestAQueryThatGetsNoTurnIsDelayed(t *testing.T) {
 }
 
 // metered passes a listing's pages through, keeping what the budget had
-// charged as each was read and how many entries that start with "a" the pages
+// charged as each was read and how many entries that begin with begins the pages
 // before it had.
 type metered struct {
 	vfs.Service
+	begins string
 	budget *resources.WaitBudget
 	held   []int64
 	kept   []int
 	found  int
 }
 
+// meters has the directory's queries answered from a metered service.
+func (f *directory) meters(begins string) *metered {
+	m := &metered{Service: f.calls, begins: begins, budget: resources.NewWaitBudget("reply", 1<<20)}
+	f.table = Table(&Handlers{VFS: m, Replies: m.budget})
+	return m
+}
+
 func (m *metered) ReadDir(ctx context.Context, c vfs.Call, dir vfs.Handle, after vfs.Cursor, most int, want vfs.EntryFields) (vfs.Page, error) {
 	m.held, m.kept = append(m.held, m.budget.Reserved()), append(m.kept, m.found)
 	p, err := m.Service.ReadDir(ctx, c, dir, after, most, want)
 	for _, e := range p.Entries {
-		if e.Name[0] == 'a' {
+		if strings.HasPrefix(string(e.Name), m.begins) {
 			m.found++
 		}
 	}
@@ -616,10 +666,10 @@ func (m *metered) ReadDir(ctx context.Context, c vfs.Call, dir vfs.Handle, after
 }
 
 // Each page of a listing is charged to the reply budget before it is read, at a
-// KiB an entry with the entries the answer keeps already, and all of it is given
-// back once the query is answered. A budget with no room refuses the query, which
-// then reads nothing and moves nothing on. A probe for one name is not charged.
-// RFC 24 §3.3.
+// KiB an entry with what the entries the answer keeps already hold, and all of it
+// is given back once the query is answered. A budget with no room refuses the
+// query, which then reads nothing and moves nothing on. A probe for one name is
+// not charged. RFC 24 §3.3.
 func TestAPageIsChargedBeforeItIsRead(t *testing.T) {
 	const page, each = 64, 1 << 10 // the entries of the smallest page, and what one is charged
 	names := make([]string, 0, 200)
@@ -636,23 +686,42 @@ func TestAPageIsChargedBeforeItIsRead(t *testing.T) {
 		t.Errorf("a probe for one name: status %#x with %d bytes charged, want the entry and none", uint32(status), refusing.Reserved())
 	}
 
-	m := &metered{Service: f.calls, budget: resources.NewWaitBudget("reply", 1<<20)}
-	f.table = Table(&Handlers{VFS: m, Replies: m.budget})
-	f.reopens(t)
-	status, es := f.asks(t, search{class: ofIDBoth, room: 6000, pattern: "a*"})
-	if status != 0 || len(m.held) < 2 || m.budget.Reserved() != 0 {
-		t.Fatalf("status %#x after %d pages, %d bytes still charged; want an answer of two pages at least and none", uint32(status), len(m.held), m.budget.Reserved())
-	}
-	for i, held := range m.held {
-		if want := int64(m.kept[i]+page) * each; held != want {
-			t.Errorf("page %d was read with %d bytes charged, want %d for it and the %d entries kept", i, held, want, m.kept[i])
+	const place, file, name = 256, 512, 3 * len("a000") // what an entry kept is charged
+	for _, c := range []struct {
+		class  uint8
+		room   int // for a page of 64 entries, and more than one page
+		begins string
+		kept   int
+	}{{ofIDBoth, 6000, "a", place + file + name}, {ofNames, 64 * 12, "a00", place + name}} {
+		m := f.meters(c.begins)
+		f.reopens(t)
+		status, es := f.asks(t, search{class: c.class, room: c.room, pattern: c.begins + "*"})
+		if status != 0 || len(es) == 0 || len(m.held) < 2 || m.budget.Reserved() != 0 {
+			t.Fatalf("class %d: status %#x and %d entries after %d pages, %d bytes still charged; want an answer of two pages at least and none",
+				c.class, uint32(status), len(es), len(m.held), m.budget.Reserved())
+		}
+		for i, held := range m.held {
+			if want := int64(page*each + m.kept[i]*c.kept); held != want {
+				t.Errorf("class %d: page %d was read with %d bytes charged, want %d for it and the %d entries kept", c.class, i, held, want, m.kept[i])
+			}
 		}
 	}
-	if len(es) == 0 {
-		t.Error("the answer has no entry")
+
+	size := func(of ...reflect.Type) (n int) {
+		for _, x := range of {
+			n += int(x.Size())
+		}
+		return n
 	}
-	if n := int(reflect.TypeFor[vfs.DirEntry]().Size()+reflect.TypeFor[vfs.File]().Size()) + 104 + 3*64; n > each {
-		t.Errorf("an entry of a name of 64 letters holds %d bytes, over the %d it is charged", n, each)
+	entry, held, least, most := reflect.TypeFor[vfs.DirEntry](), reflect.TypeFor[listed](), reflect.TypeFor[wire.NamesEntry](), reflect.TypeFor[wire.IDExtdDirectoryEntry]()
+	for what, n := range map[string][2]int{
+		"an entry about to be read, of a name of 64 letters": {size(entry, reflect.TypeFor[vfs.File](), held) + 3*64, each},
+		"the places of an entry kept":                        {size(entry, held, least), place},
+		"the file of an entry kept":                          {size(reflect.TypeFor[vfs.File](), most) - size(least), file},
+	} {
+		if n[0] > n[1] {
+			t.Errorf("%s: %d bytes, over the %d charged", what, n[0], n[1])
+		}
 	}
 }
 
