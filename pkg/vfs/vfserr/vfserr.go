@@ -210,6 +210,20 @@ func (e *Delay) Is(target error) bool {
 	return target == ErrDelay
 }
 
+// Grace is an ErrGrace that says when the grace ends, which bounds how long an
+// adapter holds the request. Under errors.Is it matches ErrGrace and any *Grace:
+// Until is a bound, not a kind, so it is not compared.
+type Grace struct{ Until time.Time }
+
+func (e *Grace) Error() string { return ErrGrace.Error() }
+
+func (e *Grace) Is(target error) bool {
+	if t, ok := target.(*Grace); ok {
+		return t != nil
+	}
+	return target == ErrGrace
+}
+
 // StateError is an ErrState naming why: a client-held name of state cannot
 // be used as given. Admin tells, for StateRevoked, an administrator's revoke
 // from a recall missed. Sessioned tells, for StateNotYours, state created on

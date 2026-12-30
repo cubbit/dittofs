@@ -88,6 +88,7 @@ type (
 	QuotaError   = vfserr.QuotaError
 	QuotaScope   = vfserr.QuotaScope
 	Delay        = vfserr.Delay
+	Grace        = vfserr.Grace
 	DelayCause   = vfserr.DelayCause
 	StateError   = vfserr.StateError
 	StateKind    = vfserr.StateKind

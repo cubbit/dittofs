@@ -181,6 +181,7 @@ var openDelays = map[openstate.DelayCause]vfs.DelayCause{
 // of its own for it in the service's error set.
 func openErr(err error) error {
 	var delay *openstate.DelayError
+	var grace *openstate.GraceError
 	var revoked *openstate.RevokedError
 	var locked *openstate.LockedError
 	switch {
@@ -190,6 +191,8 @@ func openErr(err error) error {
 		return fmt.Errorf("%w: %w", vfs.ErrLocked, locked)
 	case errors.As(err, &delay):
 		return &vfs.Delay{Cause: openDelays[delay.Cause]}
+	case errors.As(err, &grace):
+		return &vfs.Grace{Until: grace.Until}
 	case errors.As(err, &revoked):
 		return &vfs.StateError{Kind: vfs.StateRevoked, Admin: revoked.Cause == openstate.RevokedByAdmin}
 	case errors.Is(err, openstate.ErrRevoked):

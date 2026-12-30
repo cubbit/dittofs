@@ -40,6 +40,8 @@ type shared struct {
 	wire         histFamily
 	connFlight   histFamily
 	flightLimit  setFamily
+	pending      histFamily
+	pendingLimit setFamily
 	holdPool     adder                     // no protocol label
 	tables       map[*OpTable]*tableSeries // filled at NewServer, then only read
 	panics       map[[2]string]*frameLines // by protocol and operation, filled with tables
@@ -107,7 +109,8 @@ func newShared(d adapter.Deps, reply *resources.BufPool) *shared {
 	}
 	sh.drained, sh.endDrain = context.WithCancel(context.Background())
 	sh.fam, sh.wire = newFamilies(d.Metrics)
-	sh.connFlight, sh.flightLimit = newFlightFamilies(d.Metrics)
+	sh.connFlight, sh.flightLimit = newLevelFamilies(d.Metrics, connFlightSpec, connFlightLimitSpec)
+	sh.pending, sh.pendingLimit = newLevelFamilies(d.Metrics, pendingSpec, pendingLimitSpec)
 	sh.holdPool = sh.fam[vHoldPoolBytes]()
 	sh.labels.Store(&map[string]*labelSeries{})
 	return sh
@@ -446,7 +449,8 @@ type pipeline struct {
 	runs int           // requests running, held or parked, and statuses waiting
 	idle chan struct{} // made by a wait while runs is above 0, closed when it falls to 0
 
-	pend pends
+	pend     pends
+	pendings observer // what pend counts as each request goes pending; nil where none may
 }
 
 // newPipeline builds a connection's pipeline over stages withDefaults filled.
@@ -463,6 +467,10 @@ func newPipeline(sh *shared, st Stages, l link) *pipeline {
 	_, defaultReplay := st.Replay.(noReplay)
 	p.times[stageUnwrap], p.times[stageAdmit], p.times[stageReplayCheck] = !defaultUnwrap, !defaultAdmit, !defaultReplay
 	p.label, p.name = sh.label(st.Protocol), "adapter."+st.Protocol
+	if !p.noHold {
+		p.pendings = sh.pending(st.Protocol)
+		sh.pendingLimit(st.Protocol).Set(float64(st.MaxPending))
+	}
 	// decision: a switched-off operation is matched by Op.Name, case aside,
 	// so the spelling the op label shows works too, read once per connection
 	// from the snapshot it loaded at accept, so a change reaches connections

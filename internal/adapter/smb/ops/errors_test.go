@@ -185,7 +185,7 @@ func TestEachCommandsRole(t *testing.T) {
 		rows = append(rows, core.Row(uint32(code), name, core.NeedsNothing, node().negotiate))
 	}
 	served := Table(&Handlers{}).Ops
-	for _, op := range slices.Concat(slices.Collect(maps.Values(table(rows...).Ops)), slices.Collect(maps.Values(served))) {
+	for _, op := range slices.Concat(slices.Collect(maps.Values(table(holds{}, rows...).Ops)), slices.Collect(maps.Values(served))) {
 		if op.Role != want[op.Name] {
 			t.Errorf("%s has role %d, want %d", op.Name, op.Role, want[op.Name])
 		}

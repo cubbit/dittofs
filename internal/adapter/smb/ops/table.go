@@ -25,7 +25,7 @@ func Table(h *Handlers) *core.OpTable {
 		core.Row(wire.CommandClose, "CLOSE", core.NeedsTree, h.close),
 		core.Row(wire.CommandFlush, "FLUSH", core.NeedsTree, h.flush),
 		core.Row(wire.CommandRead, "READ", core.NeedsTree, h.read, core.Hooks[readRequest]{Bound: readBound}),
-		core.Row(wire.CommandWrite, "WRITE", core.NeedsTree, h.write),
+		core.Row(wire.CommandWrite, "WRITE", core.NeedsTree, h.write, core.Hooks[writeRequest]{Role: writeRole}),
 		core.Row(wire.CommandLock, "LOCK", core.NeedsTree, h.lock, core.Hooks[wire.LockRequest]{Role: lockRole}),
 		core.Row(wire.CommandQueryInfo, "QUERY_INFO", core.NeedsTree, h.queryInfo, core.Hooks[queryInfoRequest]{Bound: queryInfoBound}),
 		core.Row(wire.CommandIoctl, "IOCTL", core.NeedsTree, codes.run, core.Hooks[ioctlRequest]{Bound: codes.bound}),
@@ -36,7 +36,7 @@ func Table(h *Handlers) *core.OpTable {
 	for _, r := range rows {
 		r.Versions = core.Range{First: wire.Dialect210, Last: wire.Dialect311}
 	}
-	t := table(append(rows,
+	t := table(holds{h.Settings}, append(rows,
 		core.Row(wire.CommandNegotiate, "NEGOTIATE", core.NeedsNothing, h.negotiate, core.Hooks[negotiateRequest]{Bound: negotiateBound}),
 		core.Row(protocol.OpMultiProtocol, "MULTI_PROTOCOL_NEGOTIATE", core.NeedsNothing, h.multiProtocol),
 	)...)
@@ -61,12 +61,12 @@ var roles = map[uint32]core.Role{
 }
 
 // table is SMB's table over rows, each at its command's role in place of any
-// its row set.
-func table(rows ...*core.Op) *core.OpTable {
+// its row set, whose errors are held as h says.
+func table(h holds, rows ...*core.Op) *core.OpTable {
 	for _, op := range rows {
 		op.Role = roles[op.Code]
 	}
-	t := core.NewOpTable(errorTable(), true, rows...)
+	t := core.NewOpTable(errorTable(h), true, rows...)
 	t.Protocol = "smb"
 	return t
 }

@@ -398,7 +398,7 @@ func handled(d adapter.Deps) (*ops.Handlers, *protocol.Registry) {
 	}
 	sessions := protocol.NewRegistry(new(atomic.Uint64), epoch, d.Budgets.Connection, clients.End)
 	clients.Callbacks = smb.NewCallbacks(sessions)
-	return &ops.Handlers{VFS: d.VFS, Clients: clients, Now: time.Now}, sessions
+	return &ops.Handlers{VFS: d.VFS, Clients: clients, Now: time.Now, Settings: loopback}, sessions
 }
 
 func failedEcho(context.Context, *core.Request, echoRequest) (echoResponse, error) {

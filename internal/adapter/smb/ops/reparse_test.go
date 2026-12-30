@@ -261,7 +261,7 @@ func FuzzGetReparsePoint(f *testing.F) {
 	binary.LittleEndian.PutUint32(small[maxOutput-inputOffset:], 21)
 	f.Add([]byte("../a/b"), small)
 	s := memory.NewTB(f)
-	codes, errs := ioctls(ioctl.Table(&ioctl.Handlers{VFS: s})), errorTable()
+	codes, errs := ioctls(ioctl.Table(&ioctl.Handlers{VFS: s})), errorTable(holds{})
 	f.Fuzz(func(t *testing.T, target, rest []byte) {
 		if len(target) == 0 {
 			return // no link has an empty target

@@ -2434,3 +2434,46 @@ func TestAParkWhoseStatusCarriesNoResultIsAnsweredItsHeaderAlone(t *testing.T) {
 		}
 	})
 }
+
+// Each request that goes pending, held or parked, observes how many its connection has
+// then, itself counted, beside the most it may have (§10.1). Catches a request counted
+// again at each re-drive, one that ended counted on, and a park nobody counts.
+func TestEachPendingRequestReadsItsConnectionsCount(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const p = "{protocol=" + testproto.Name + "}"
+		m, clk := metrics.New("v", "c"), newManualClock()
+		s := newHeld(t, 1<<20, adapter.Deps{Metrics: m}, clk)
+		reads := func(when string, n, sum float64) {
+			t.Helper()
+			got, _ := scrape(t, m)
+			if got["adapter_pending_requests"+p] != n || got["adapter_pending_requests_sum"+p] != sum || got["adapter_pending_requests_limit"+p] != 8 {
+				t.Errorf("%s: %v requests observed with the sum %v and the limit %v, want %v, %v and 8", when,
+					got["adapter_pending_requests"+p], got["adapter_pending_requests_sum"+p], got["adapter_pending_requests_limit"+p], n, sum)
+			}
+		}
+		reads("before any", 0, 0)
+		s.faults.Fail(vfs.OpCreate, vfs.ErrDelay)
+		s.faults.Fail(vfs.OpCreate, vfs.ErrDelay)
+		s.serve(s.heldChain(1, "f")...)
+		s.interimOf(2)
+		reads("one held", 1, 1)
+		wait := s.parkWait()
+		t.Cleanup(wait.Release)
+		s.serve(s.parkChain(11, "g")...)
+		s.interimOf(12)
+		reads("a second, parked", 2, 3)
+		clk.Advance(10 * time.Millisecond)
+		synctest.Wait()
+		reads("the first re-driven", 2, 3)
+		clk.Advance(20 * time.Millisecond)
+		s.finalOf(2)
+		wait.Release()
+		s.finalOf(12)
+		s.faults.Fail(vfs.OpCreate, vfs.ErrDelay)
+		s.serve(s.heldChain(21, "h")...)
+		s.interimOf(22)
+		reads("one more, once both were answered", 3, 4)
+		clk.Advance(10 * time.Millisecond)
+		s.finalOf(22)
+	})
+}

@@ -62,8 +62,13 @@ func on311(t *testing.T, a netip.AddrPort) *client {
 // credits enough for every test here.
 func negotiates(t *testing.T, a netip.AddrPort, msg []byte) *client {
 	t.Helper()
+	return negotiatesOn(t, dial(t, a), msg)
+}
+
+// negotiatesOn is negotiates on a connection that is made.
+func negotiatesOn(t *testing.T, c *smbclient.Client, msg []byte) *client {
+	t.Helper()
 	binary.LittleEndian.PutUint16(msg[14:], 128)
-	c := dial(t, a)
 	if r, err := c.Negotiate(within(t), msg); err != nil || r.Status != 0 {
 		t.Fatalf("a NEGOTIATE was answered %+v, %v, want a success", r, err)
 	}

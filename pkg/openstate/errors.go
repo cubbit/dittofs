@@ -3,6 +3,7 @@ package openstate
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/openstate/state"
@@ -25,7 +26,7 @@ var (
 	ErrNoRecall          = errors.New("openstate: acknowledgement of a grant with no recall in flight")
 	ErrInvalid           = errors.New("openstate: request out of bounds")
 	ErrDelay             = errors.New("openstate: retry later")
-	ErrGrace             = errors.New("openstate: in grace period")
+	ErrGrace             = errors.New("openstate: in grace period") // as *GraceError, with its end
 	// ErrNoReclaim refuses one reclaim from a client that still owes
 	// reclaims somewhere: in a shard its record does not list, a dropped
 	// one, or of state the shard does not hold; and a reconnect whose open
@@ -99,6 +100,13 @@ const (
 
 func (e *DelayError) Error() string        { return ErrDelay.Error() }
 func (e *DelayError) Is(target error) bool { return target == ErrDelay }
+
+// GraceError is a refusal for a shard in grace. errors.Is(err, ErrGrace) holds
+// for it, and Until is when that grace ends if no client ends it earlier.
+type GraceError struct{ Until time.Time }
+
+func (e *GraceError) Error() string        { return ErrGrace.Error() }
+func (e *GraceError) Is(target error) bool { return target == ErrGrace }
 
 // RevokedError names revoked state. errors.Is(err, ErrRevoked) holds for it,
 // and Cause is why it was revoked: RevokedByAdmin or RevokedGrant.

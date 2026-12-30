@@ -1505,6 +1505,8 @@ type Server struct {
 	// …
 }
 
+func (s *Server) Settings() settings.Settings { return *s.settings.Load() }
+
 func (s *Server) Reconfigure(ctx context.Context, next settings.Settings) error {
 	if !sameProtocol(*s.settings.Load(), next) {
 		return errOtherProtocol // settings.SMB handed to the NFS adapter, or the reverse
@@ -1547,7 +1549,9 @@ func (s *Server) Reconfigure(ctx context.Context, next settings.Settings) error 
   lock is on the request path. `core` reads the common part through
   `Common`; a protocol reads its own shape from the connection's
   snapshot, `Conn.Settings` (§4.7), when `NewConn` builds the connection's
-  stages.
+  stages. The one exception is the bound of a hold (§4.6): a row's `Hold` reads
+  `Server.Settings` each time it is asked, so a changed timeout reaches a
+  request that is held already.
 - New listeners open before the snapshot changes and removed ones close after,
   so a moved address is never unserved between the two.
 - A refusal leaves the running adapter as it was; the node reports it on its
@@ -5194,7 +5198,7 @@ measures only what happens before and after the service call.
 | How often does a handler fault? | `adapter_handler_panics_total{protocol, op}` | counter |
 | How often does an error have no row? | `adapter_unmapped_errors_total{protocol}` | counter |
 | What is held pending, and how often is a request refused past its floor with the hold pool full (§4.6)? | `adapter_held_requests{protocol}`, `adapter_held_bytes{protocol}`, `adapter_hold_pool_bytes`, `adapter_hold_refusals_total{protocol}` | gauge, gauge, gauge, counter |
-| How close does a connection come to `Stages.MaxPending` (§4.6)? Each request going pending, held or parked, observes its connection's pending count, itself counted; both are under the connection's `Stages.Protocol`, the limit that label's `MaxPending`. **For SMB:** exported with the first SMB command that is held or parks ([RFC 22 §3.3](rfc-22-smb.md#3.3%20Sizes%20and%20credits)); NFS pends none, so until then the pair would read an empty histogram and a limit of 0, and is not exported | `adapter_pending_requests{protocol}`, `adapter_pending_requests_limit{protocol}` | histogram, gauge |
+| How close does a connection come to `Stages.MaxPending` (§4.6)? Each request going pending, held or parked, observes its connection's pending count, itself counted; both are under the connection's `Stages.Protocol`, the limit that label's `MaxPending`. Exported for a protocol whose stages have a `Hold`, as SMB's do ([RFC 22 §3.3](rfc-22-smb.md#3.3%20Sizes%20and%20credits)); NFS pends none | `adapter_pending_requests{protocol}`, `adapter_pending_requests_limit{protocol}` | histogram, gauge |
 | Bytes in and out, `direction` `in` for bytes read from the client and `out` for bytes written to it | `adapter_bytes_total{protocol, direction}` | counter |
 | How often is a protocol input refused as unmappable? | `adapter_translation_refused_total{protocol, reason}` | counter |
 | Which neutral errors reach the wire? | `adapter_status_mapped_total{protocol, error}`, `error` from the service's closed error set | counter |

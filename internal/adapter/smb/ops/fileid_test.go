@@ -148,7 +148,7 @@ func TestAnOpenTheServiceNoLongerHasLeavesTheTable(t *testing.T) {
 			f.Faults.Fail(vfs.OpRead, c.err)
 			_, err = f.Rec.Read(t.Context(), f.call, open.Ref, 0, make([]byte, 1))
 			err = afterCall(s, open, err)
-			if got, _, _, _ := errorTable().Map(err, &core.Op{Code: wire.CommandRead}, 0x0311); got != c.status {
+			if got, _, _, _ := errorTable(holds{}).Map(err, &core.Op{Code: wire.CommandRead}, 0x0311); got != c.status {
 				t.Errorf("the call is answered %#x (%v), want %#x", uint32(got), err, uint32(c.status))
 			}
 			if _, err := openOf(s, id); (err == nil) != c.stays {

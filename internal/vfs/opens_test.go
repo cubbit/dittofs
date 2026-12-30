@@ -290,8 +290,14 @@ func TestPendingReleasesWaitOutGrace(t *testing.T) {
 	g.must(t, g.Start(t.Context()))
 	other := (&shares{fixture: g, cp: s.cp, share: s.share}).nfs41(t, "other", 1000, 2)
 	conflicting := vfs.LockReq{Owner: openstate.LockOwner{Client: other.Client, Name: []byte("lo")}, Ranges: span}
-	if _, err := g.Lock(ctx, other, vfs.Anonymous(lh), conflicting); !errors.Is(err, vfs.ErrGrace) {
-		t.Errorf("a lock conflicting with a reclaimable one in grace: %v, want ErrGrace", err)
+	var grace *vfs.Grace
+	if _, err := g.Lock(ctx, other, vfs.Anonymous(lh), conflicting); !errors.As(err, &grace) {
+		t.Fatalf("a lock conflicting with a reclaimable one in grace: %v, want a Grace", err)
+	}
+	lease, err := g.Lease(ctx)
+	f.must(t, err)
+	if left := grace.Until.Sub(g.clock.Now()); left <= 0 || left > lease {
+		t.Errorf("the grace is said to end in %v, want within one lease period, %v", left, lease)
 	}
 	for range 6 {
 		g.clock.Advance(11 * time.Second)

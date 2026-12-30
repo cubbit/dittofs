@@ -108,13 +108,21 @@ var (
 	connFlightLimitSpec = metrics.Spec{Name: "adapter_connection_requests_in_flight_limit", Help: "Requests a connection's flow control admits at once: its cap, slots or credits, 0 for none.", Labels: []string{"protocol"}}
 )
 
-// newFlightFamilies registers connFlightSpec and connFlightLimitSpec once on
-// r, or, with no registry, resolves every child to nop.
-func newFlightFamilies(r *metrics.Registry) (histFamily, setFamily) {
+// pendingSpec is a connection's pending requests, held and parked, counted as each
+// goes pending, itself among them; and pendingLimitSpec is its Stages.MaxPending
+// (§10.1). Only a connection whose protocol may pend one has them.
+var (
+	pendingSpec      = metrics.Spec{Name: "adapter_pending_requests", Help: "Requests pending on a connection, held or parked, read as each one goes pending, itself counted.", Labels: []string{"protocol"}, Buckets: metrics.Count}
+	pendingLimitSpec = metrics.Spec{Name: "adapter_pending_requests_limit", Help: "Requests a connection may have pending at once.", Labels: []string{"protocol"}}
+)
+
+// newLevelFamilies registers count and limit once on r, or, with no registry,
+// resolves every child to nop.
+func newLevelFamilies(r *metrics.Registry, count, limit metrics.Spec) (histFamily, setFamily) {
 	if r == nil {
 		return func(...string) observer { return nop{} }, func(...string) setter { return nop{} }
 	}
-	h, g := r.Histogram(connFlightSpec), r.Gauge(connFlightLimitSpec)
+	h, g := r.Histogram(count), r.Gauge(limit)
 	return func(lv ...string) observer { return h.WithLabelValues(lv...) }, func(lv ...string) setter { return g.WithLabelValues(lv...) }
 }
 

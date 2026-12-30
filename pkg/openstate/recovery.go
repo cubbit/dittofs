@@ -98,6 +98,11 @@ type reclaimer struct {
 // inGrace reports whether sh is in grace at now.
 func (sh *served) inGrace(now time.Duration) bool { return sh.ends != 0 && now < sh.ends }
 
+// graceError refuses a request for sh, which is in grace at now.
+func (t *Table) graceError(sh *served, now time.Duration) error {
+	return &GraceError{Until: t.d.Clock.Now().Add(sh.ends - now)}
+}
+
 // settle ends sh's grace early once no client it waits for is left, and
 // lifts the wait of anonymous I/O once none left can reclaim a deny mode: a
 // client that recovers by reconnecting is finished once each persistent open
@@ -422,11 +427,12 @@ func (t *Table) admit(who Caller, s ShardID, reclaim bool) (bool, error) {
 	if t.mustConnectLocked(who.Client) {
 		return false, ErrStaleClient
 	}
-	grace := sh.inGrace(t.d.Clock.Elapsed())
+	now := t.d.Clock.Elapsed()
+	grace := sh.inGrace(now)
 	_, may := sh.reclaim[who.Client]
 	switch {
 	case grace && !reclaim:
-		return true, ErrGrace
+		return true, t.graceError(sh, now)
 	case grace && !may:
 		return true, ErrNoReclaim
 	}
@@ -440,11 +446,12 @@ func (t *Table) admit(who Caller, s ShardID, reclaim bool) (bool, error) {
 func (t *Table) guarded(s ShardID) error {
 	t.cmu.Lock()
 	defer t.cmu.Unlock()
+	now := t.d.Clock.Elapsed()
 	switch sh := t.shards[s]; {
 	case sh == nil:
 		return &DelayError{DelayFrozen}
-	case sh.guarded && sh.inGrace(t.d.Clock.Elapsed()):
-		return ErrGrace
+	case sh.guarded && sh.inGrace(now):
+		return t.graceError(sh, now)
 	}
 	return nil
 }

@@ -78,6 +78,18 @@ type writeResponse struct {
 // data is stable. A server may ignore the other flag, an unbuffered write.
 const flagWriteThrough = 0x00000001
 
+// writeRole is what a WRITE does to state the service waits on. One through an open
+// whose lease or oplock is being broken is its client writing back what it cached,
+// which the break waits for, so it runs in a drain (RFC 22 §16.5).
+func writeRole(r *core.Request, a *writeRequest) core.Role {
+	s := r.State.(*protocol.State)
+	o, err := openOf(s, wire.FileID{Persistent: a.FileIDPersistent, Volatile: a.FileIDVolatile})
+	if err != nil || !s.Breaking(o) {
+		return core.RoleNone
+	}
+	return core.RoleFlush
+}
+
 // write answers WRITE: one Write of the client's own bytes, never copied, stable
 // before the reply where the request or its open asks it (MS-SMB2 3.3.5.13, RFC
 // 22 §9.4). The service adds what the share or a persistent open asks.

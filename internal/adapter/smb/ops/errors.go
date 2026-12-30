@@ -34,12 +34,9 @@ var (
 // open child or through a stream's open, and what a security descriptor is refused
 // for, a SID no principal holds included.
 //
-// ponytail: no row holds yet, so an error RFC 22 §16.5 holds pending is
-// answered at once the status its hold would end with. The rows that will are
-// ErrDelay's but DelayResources and a moved DelayFrozen, ErrGrace, and
-// ErrUnavailable of a remote, not of the metadata store; each takes its Hold
-// once the adapter is handed the settings that bound it.
-func errorTable() *core.ErrorTable {
+// A row with a Hold is of a cause that passes: its request waits, and is answered
+// the row's status only once the hold ends.
+func errorTable(h holds) *core.ErrorTable {
 	const fault = wire.StatusInternalError
 	return core.NewErrorTable(fault, []core.ErrorRow{
 		// Names and files.
@@ -101,18 +98,21 @@ func errorTable() *core.ErrorTable {
 		{Err: &vfs.StateError{Kind: vfs.StateReclaimConflict}, Status: wire.StatusObjectNameNotFound},
 
 		// Delays, by cause alone. A clone's is met by I/O to the range it holds.
-		{Err: &vfs.Delay{Cause: vfs.DelayRecall}, Status: wire.StatusFileNotAvailable},
-		{Err: &vfs.Delay{Cause: vfs.DelayClone}, Status: wire.StatusFileLockConflict},
-		{Err: &vfs.Delay{Cause: vfs.DelayConflict}, Status: wire.StatusFileNotAvailable},
-		{Err: &vfs.Delay{Cause: vfs.DelayFrozen}, Status: wire.StatusFileNotAvailable},
+		{Err: &vfs.Delay{Cause: vfs.DelayRecall}, Status: wire.StatusFileNotAvailable, Hold: h.recall},
+		{Err: &vfs.Delay{Cause: vfs.DelayClone}, Status: wire.StatusFileLockConflict, Hold: h.recall},
+		{Err: &vfs.Delay{Cause: vfs.DelayConflict}, Status: wire.StatusFileNotAvailable, Hold: h.pending},
+		{Err: &vfs.Delay{Cause: vfs.DelayFrozen}, Status: wire.StatusFileNotAvailable, Hold: h.frozen},
 		{Err: &vfs.Delay{Cause: vfs.DelayFrozen, Moved: true}, Status: wire.StatusNetworkNameDeleted},
-		{Err: &vfs.Delay{Cause: vfs.DelayCapacity}, Status: wire.StatusDiskFull},
-		{Err: &vfs.Delay{Cause: vfs.DelayCommit}, Status: wire.StatusIODeviceError},
-		{Err: &vfs.Delay{Cause: vfs.DelayJournal}, Status: wire.StatusIODeviceError},
+		{Err: &vfs.Delay{Cause: vfs.DelayCapacity}, Status: wire.StatusDiskFull, Hold: h.pending},
+		{Err: &vfs.Delay{Cause: vfs.DelayCommit}, Status: wire.StatusIODeviceError, Hold: h.pending},
+		{Err: &vfs.Delay{Cause: vfs.DelayJournal}, Status: wire.StatusIODeviceError, Hold: h.pending},
+		// Never held: a request that waits keeps the memory it was refused for.
 		{Err: &vfs.Delay{Cause: vfs.DelayResources}, Status: wire.StatusInsufficientResources},
-		{Err: vfs.ErrGrace, Status: wire.StatusFileNotAvailable},
+		{Err: vfs.ErrGrace, Status: wire.StatusFileNotAvailable, Hold: h.grace},
 
-		// Content. An IOCTL reads the source of a server-side copy.
+		// Content. An IOCTL reads the source of a server-side copy. A read, a query
+		// or a control waits out the remote's outage; a change is answered at once,
+		// since one the store may have taken must not run again.
 		//
 		// decision: ErrCorrupt on these is a damaged file, though the engine also
 		// answers it for a sound file its journal holds under another share, and
@@ -121,6 +121,7 @@ func errorTable() *core.ErrorTable {
 		// an error of its own.
 		{Err: vfs.ErrIO, Status: wire.StatusIODeviceError},
 		{Err: vfs.ErrUnavailable, Status: wire.StatusIODeviceError},
+		{Err: vfs.ErrUnavailable, Ops: []uint32{wire.CommandRead, wire.CommandQueryDirectory, wire.CommandQueryInfo, wire.CommandIoctl}, Status: wire.StatusIODeviceError, Hold: h.pending},
 		{Err: vfs.ErrIncomplete, Status: wire.StatusIODeviceError},
 		{Err: vfs.ErrInconsistent, Status: wire.StatusIODeviceError},
 		{Err: vfs.ErrCorrupt, Ops: []uint32{wire.CommandRead, wire.CommandIoctl}, Status: wire.StatusFileCorruptError},

@@ -12,6 +12,12 @@ import (
 	"github.com/cubbit/dittofs/pkg/adapter/settings"
 )
 
+// Settings is the snapshot New or the last Reconfigure gave the server, the
+// protocol's whole shape: what a connection accepted now would load. A bound a
+// protocol reads as each request is held reads it here, since the connection
+// keeps the snapshot it loaded (Conn.Settings).
+func (s *Server) Settings() settings.Settings { return *s.settings.Load() }
+
 // Reconfigure applies next, the server's own protocol's shape alone, to
 // connections set up after it returns. The other protocol's shape, or any
 // other type, is refused; so is what next.Validate refuses, and a changed

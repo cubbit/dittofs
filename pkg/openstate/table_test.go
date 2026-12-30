@@ -29,6 +29,12 @@ type waiter struct {
 	ch chan struct{}
 }
 
+// Now is the wall time of c, whose origin is years from zero, so neither reading
+// passes for the other.
+func (c *fakeClock) Now() time.Time {
+	return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).Add(c.Elapsed())
+}
+
 func (c *fakeClock) Elapsed() time.Duration {
 	c.mu.Lock()
 	defer c.mu.Unlock()

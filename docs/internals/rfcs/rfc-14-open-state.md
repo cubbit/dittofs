@@ -3811,7 +3811,7 @@ const (
 // true}, and so on), the rest under their own names. ErrLost is the
 // content error the engine and the service share, returned by Flushed.
 var (
-	ErrGrace           = errors.New("openstate: in grace period")
+	ErrGrace           = errors.New("openstate: in grace period") // as *GraceError, with when the grace ends
 	ErrShareViolation  = errors.New("openstate: deny mode conflict")
 	ErrLocked          = errors.New("openstate: range locked") // as *LockedError, naming the holder
 	ErrRangeNotLocked  = errors.New("openstate: unlock of a range the owner does not hold")

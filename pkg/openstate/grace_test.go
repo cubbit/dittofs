@@ -64,6 +64,13 @@ func (f *fixture) oweElsewhere(t *testing.T, cs ...Caller) {
 	serve()
 }
 
+// graceEndsIn says whether err refuses for a grace that ends d from now, by the
+// wall clock.
+func (f *fixture) graceEndsIn(err error, d time.Duration) bool {
+	var g *GraceError
+	return errors.As(err, &g) && errors.Is(err, ErrGrace) && g.Until.Equal(f.clock.Now().Add(d))
+}
+
 // After a restart only a reclaim is granted, by a client the shard's records
 // name, and none that conflicts with one reclaimed before it; a client they
 // name nowhere has nothing to reclaim, ErrNoGrace; every other
@@ -113,8 +120,9 @@ func TestGraceAdmitsOnlyReclaims(t *testing.T) {
 	}
 
 	g.pass(t, leasePeriod-time.Second, c.Client, d.Client)
-	if _, err := g.lock(d, in(5), LockReq{Owner: owner(d, "lo"), Ranges: []LockRange{x(0, 10)}}); !errors.Is(err, ErrGrace) {
-		t.Errorf("a lock just before grace ends: %v, want ErrGrace", err)
+	err = errOf(g.lock(d, in(5), LockReq{Owner: owner(d, "lo"), Ranges: []LockRange{x(0, 10)}}))
+	if !g.graceEndsIn(err, time.Second) {
+		t.Errorf("a lock a second before grace ends: %#v, want a GraceError of that end", err)
 	}
 	g.pass(t, time.Second, c.Client, d.Client)
 	g.mustLock(t, d, in(5), LockReq{Owner: owner(d, "lo"), Ranges: []LockRange{x(0, 10)}})
@@ -161,8 +169,8 @@ func TestAnonymousIOWaitsForGrace(t *testing.T) {
 		// The reference carries no shard: the file's key names it.
 		return g.Checks().CheckIO(ctx, Caller{}, file, OpenRef{Kind: RefAnonymous, Handle: handle(file.ID)}, br(0, 1), entity.WriteData)
 	}
-	if err := write(file); !errors.Is(err, ErrGrace) {
-		t.Errorf("an anonymous write where an NFSv4 client held a deny mode: %v, want ErrGrace", err)
+	if err := write(file); !g.graceEndsIn(err, leasePeriod) {
+		t.Errorf("an anonymous write where an NFSv4 client held a deny mode: %#v, want a GraceError of the grace's end", err)
 	}
 	if err := write(hfile); err != nil {
 		t.Errorf("an anonymous write where only an NLM host held a lock: %v", err)

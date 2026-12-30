@@ -42,8 +42,11 @@ func Dial(ctx context.Context, addr netip.AddrPort) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("smbclient: %w", err)
 	}
-	return &Client{conn: conn, sessions: map[uint64]*Session{}}, nil
+	return New(conn), nil
 }
+
+// New is a client on conn, already connected to a server.
+func New(conn net.Conn) *Client { return &Client{conn: conn, sessions: map[uint64]*Session{}} }
 
 // Close closes the connection.
 func (c *Client) Close() error { return c.conn.Close() }

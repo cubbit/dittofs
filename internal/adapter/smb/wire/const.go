@@ -56,11 +56,12 @@ const (
 	CommandLock           = 0x000A
 	CommandIoctl          = 0x000B
 	// CommandCancel is CANCEL, which is answered nothing (MS-SMB2 3.3.5.16).
-	CommandCancel       = 0x000C
-	CommandEcho         = 0x000D
-	CommandChangeNotify = 0x000F
-	CommandQueryInfo    = 0x0010
-	CommandOplockBreak  = 0x0012
+	CommandCancel         = 0x000C
+	CommandEcho           = 0x000D
+	CommandQueryDirectory = 0x000E
+	CommandChangeNotify   = 0x000F
+	CommandQueryInfo      = 0x0010
+	CommandOplockBreak    = 0x0012
 )
 
 // The dialects a NEGOTIATE names (MS-SMB2 2.2.3, 2.2.4).

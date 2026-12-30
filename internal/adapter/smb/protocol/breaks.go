@@ -101,6 +101,15 @@ func (s *State) OplockBreak(id wire.FileID) *Break {
 	return s.Conn.Sessions.r.breaks.find(breakKey{client: s.Session.Client, oplock: id})
 }
 
+// Breaking says whether a break is in flight of what o caches under: its lease's
+// key, or its own oplock.
+func (s *State) Breaking(o Open) bool {
+	if o.Lease != (vfs.LeaseKey{}) {
+		return s.LeaseBreak(o.Lease) != nil
+	}
+	return o.Oplock != (vfs.GrantID{}) && s.OplockBreak(o.ID) != nil
+}
+
 // CallFor is c, the request's call, as it acknowledges b: made as the session b was
 // sent to where the connection holds that one, since the users of one machine share
 // its connection and nothing says which of them answers (RFC 22 §4.4).

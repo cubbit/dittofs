@@ -34,7 +34,7 @@ func statusOf(err error) core.Status {
 	if err == nil {
 		return 0
 	}
-	s, _, _, _ := errorTable().Map(err, &core.Op{Code: commandCreate}, 0)
+	s, _, _, _ := errorTable(holds{}).Map(err, &core.Op{Code: commandCreate}, 0)
 	return s
 }
 

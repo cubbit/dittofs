@@ -76,8 +76,10 @@ type Entries interface {
 
 // Clock is the part of the node's clock open state reads. Every lease and
 // deadline is an Elapsed reading, never a wall time, so a wall clock's step
-// neither expires a client nor keeps one.
+// neither expires a client nor keeps one. Now only tells a caller when a grace
+// that refused it ends.
 type Clock interface {
+	Now() time.Time
 	Elapsed() time.Duration                // monotonic, from an origin the clock chose
 	After(d time.Duration) <-chan struct{} // fires after d on the monotonic clock
 }

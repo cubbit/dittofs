@@ -50,6 +50,8 @@ func (s *Server) Health() adapter.Health
 
 func (s *Server) Reconfigure(ctx context.Context, next settings.Settings) error
 
+func (s *Server) Settings() settings.Settings
+
 func (s *Server) Start(ctx context.Context) error
 
 func (s *Server) Stop(ctx context.Context) error

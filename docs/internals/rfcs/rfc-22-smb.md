@@ -1562,8 +1562,9 @@ The hold and the re-run are the pipeline mechanism of
 - **A request refused for a frozen share outlives the freeze.** A request
   answered `ErrDelay` because its share is frozen for a move is
   held pending until the freeze ends plus 35 s, and never longer than
-  `migration.freeze_timeout` plus 35 s
-  ([RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks),
+  `pending_timeout`, which is always more than `migration.freeze_timeout` plus
+  35 s ([RFC 13](rfc-13-configuration.md#Appendix%20B%20%E2%80%94%20the%20settings);
+  [RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks),
   [RFC 27 §2.2](rfc-27-namespace-migration.md#2.2%20The%20move%2C%20step%20by%20step)),
   then re-run. A freeze lasts up to `migration.freeze_timeout`, 5 minutes by
   default, so `recall_timeout` would answer a write held by a two-minute
@@ -3690,7 +3691,7 @@ Whether a request is held pending or answered at once is the adapter's choice,
 so the rows say it. "Held pending" means: an interim `STATUS_PENDING`, the request re-run on the
 backoff of §6.3, and the final answer by the request's deadline:
 `recall_timeout` (60 s) for `ErrDelay` on a break, recall or clone; the freeze's
-end plus 35 s, at most `migration.freeze_timeout` plus 35 s, for a share frozen
+end plus 35 s, at most `pending_timeout`, for a share frozen
 for a move; `pending_timeout` for a `DelayFrozen` with no bound (`Until` zero),
 an administrator's quiesce included;
 `pending_timeout` for a transient capacity refusal, a stalled
@@ -3739,7 +3740,7 @@ a freeze is held for the freeze's bound, not as capacity, and so never ends
 | `ErrCross` (`CrossShare`) | `STATUS_NOT_SAME_DEVICE`; it does not arise from a rename, whose target is resolved within the tree |
 | `ErrDelay` — a break or recall in progress, or a clone holding the range | held pending; re-run when it ends. A break that reaches its deadline is forced (§6.3) and the request proceeds with the re-run's own result; one still delayed by a further break or recall at `recall_timeout` is `STATUS_FILE_NOT_AVAILABLE`, the status a held freeze or grace ends with. I/O held by a running clone past its own deadline is `STATUS_FILE_LOCK_CONFLICT`, unless the `Delay` carries `DelayCommit` or `DelayCapacity`, or the call meets `ErrUnavailable` — the clone itself held up by a stalled store, by space it waits for (a clone resumed at start included) or by a remote outage — and the request is then held and answered as that cause's row says, so a clone slowed by a stalled store ends `STATUS_IO_DEVICE_ERROR` at `pending_timeout`, and one waiting for space `STATUS_DISK_FULL` there, never a lock conflict at `recall_timeout`. A `CREATE` of a clone's destination not yet served while its clone waits for space is answered the same way, as capacity ([RFC 17 §5.9](rfc-17-vfs.md#5.9%20Copy%20and%20clone)) |
 | `ErrDelay` — a store conflict still unresolved at the service's deadline (`DelayConflict`) | held pending and re-run up to `pending_timeout`; still conflicting there, `STATUS_FILE_NOT_AVAILABLE` |
-| `ErrDelay` — the share frozen for a move, `DelayFrozen` with `Until` set ([RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks)) | held pending until the freeze ends, then re-run; at `migration.freeze_timeout` plus 35 s, `STATUS_FILE_NOT_AVAILABLE`; if the namespace has moved, `STATUS_NETWORK_NAME_DELETED` and the moved shares' trees end (§6.3) |
+| `ErrDelay` — the share frozen for a move, `DelayFrozen` with `Until` set ([RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks)) | held pending until the freeze ends, then re-run; 35 s after its end, `STATUS_FILE_NOT_AVAILABLE`; if the namespace has moved, `STATUS_NETWORK_NAME_DELETED` and the moved shares' trees end (§6.3) |
 | `ErrDelay` — `DelayFrozen` with `Until` zero: a share an administrator quiesced, a share not attached here, an open-state shard not yet served here, or a file the metadata reconcile has not visited ([RFC 8 §2.5](rfc-8-engine.md#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)), none of which has a freeze's bound | held pending and re-run up to `pending_timeout`; still delayed there, `STATUS_FILE_NOT_AVAILABLE` |
 | `ErrDelay` — the journal's capacity or the share's journal limit refusing a write while offload or repack can drain it, a remote outage included ([RFC 8 §10.2](rfc-8-engine.md#10.2%20A%20capacity%20refusal%20comes%20back%20here)) | held pending and re-run for as long as the cause lasts, up to `pending_timeout` (10 min by default); `STATUS_DISK_FULL` only at that cap, or at once if the cause turns permanent |
 | `ErrDelay` with `DelayCommit` — the metadata store stalled: its own transaction, the existence commit a stable write or `FLUSH` waits on (§9.4; [RFC 8 §11.2](rfc-8-engine.md#11.2%20Every%20condition%20in%20RFC%200%20%C2%A710%20has%20its%20engine%20behaviour%20here)), a raise of the share's version limit, a write waiting on quota slack, or a stable write whose sync may have lost it ([RFC 17 §5.8](rfc-17-vfs.md#5.8%20The%20write%20verifier)) | held pending and re-run up to `pending_timeout`; only there `STATUS_IO_DEVICE_ERROR`, as a failed read is ([RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks)) |
