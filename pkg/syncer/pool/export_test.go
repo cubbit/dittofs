@@ -285,6 +285,7 @@ const (
 	FailureWindow        = failureWindow
 	ProbesToTurn         = probesToTurn
 	QueueMultiple        = queueMultiple
+	WaiterMultiple       = waiterMultiple
 	ReadmitCap           = readmitCap
 	DetachBound          = detachBound
 	FloorSlot            = floorSlot

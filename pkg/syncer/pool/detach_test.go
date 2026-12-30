@@ -984,6 +984,181 @@ func TestCloseBesideAFullQueueFailsNoOtherFlowsRead(t *testing.T) {
 	})
 }
 
+// A close of flow A beside a half at its waiter bound fails no read of flow
+// B: B's caller cut from A's fetch, its flow at its share of the bound, its
+// queue and another flow's full, fetches again past both and is yielded every
+// chunk (a refetch held to the bound is refused as waiters_full).
+func TestCloseAtAFullWaiterBoundFailsNoOtherFlowsRead(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		const workers = 1
+		e := newFetchEnv(t, workers)
+		name, cs, _ := e.putBlock(t, 0)
+		a := openFlow(t, e.s, e.id)
+		release, _ := e.faults(t).Hold(remote.DirGet, 0, 1)
+		starter := fetchAsync(a.Fetch(t.Context(), name, nil, nil))
+		synctest.Wait()
+		joiner := fetchAsync(e.f.Fetch(t.Context(), name, nil, nil))
+		synctest.Wait()
+		var queued []<-chan result
+		block := 1
+		for _, f := range []syncer.Flow{e.f, openFlow(t, e.s, e.id)} {
+			for range pool.QueueMultiple * workers {
+				other, _, _ := e.putBlock(t, block)
+				block++
+				queued = append(queued, fetchAsync(f.Fetch(t.Context(), other, nil, nil)))
+				synctest.Wait()
+			}
+		}
+		if q := e.storeStats(t).QueueDepth.Demand; q != pool.WaiterMultiple*workers {
+			t.Fatalf("QueueDepth.Demand = %d before the close, want the waiter bound, %d", q, pool.WaiterMultiple*workers)
+		}
+		if err := a.Close(); err != nil {
+			t.Fatalf("Close = %v, want nil", err)
+		}
+		synctest.Wait()
+		release()
+		if res := <-joiner; len(res.errs) != 0 || !sameChunks(res.cs, cs) {
+			t.Errorf("B's caller yielded %d chunks and %v once flow A closed at the waiter bound, want every chunk and no error", len(res.cs), res.errs)
+		}
+		<-starter
+		for i, q := range queued {
+			if res := <-q; len(res.errs) != 0 {
+				t.Errorf("queued fetch %d yielded %v, want no error", i, res.errs)
+			}
+		}
+		noWaiters(t, e.s)
+	})
+}
+
+// A close of flow A after the get direction turned unhealthy fails no read of
+// flow B: B's caller cut from A's running fetch fetches again through the
+// turned direction and is yielded the block (a refetch the health gate judges
+// is refused with Flow.Health's error).
+func TestCloseInATurnedDirectionFailsNoOtherFlowsRead(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		r := newProbeRig(t, 1)
+		b := r.join(t, "a", "a", syncer.ProbeKey{}, nil)
+		se := b.suite(t)
+		p := blockOf(se, 1, 1, 100)
+		if err := b.f.Upload(t.Context(), p.Name, 1, p.Attempt); err != nil {
+			t.Fatalf("Upload of the block = %v, want nil", err)
+		}
+		release, ok := se.Faults.Hold(remote.DirGet, 0, 1)
+		if !ok {
+			t.Fatal("Hold of a get refused")
+		}
+		a := openFlow(t, r.s, b.id)
+		starter := fetchAsync(a.Fetch(t.Context(), p.Name, nil, p.Census()))
+		synctest.Wait()
+		joiner := fetchAsync(b.f.Fetch(t.Context(), p.Name, nil, p.Census()))
+		synctest.Wait()
+		failHealth(b, remote.DirGet, remote.ErrTransient)
+		r.turnedAt(t, b, remote.DirGet, 2*interval)
+		if err := a.Close(); err != nil {
+			t.Fatalf("Close = %v, want nil", err)
+		}
+		synctest.Wait()
+		release()
+		if res := <-joiner; len(res.errs) != 0 || len(res.cs) != 1 {
+			t.Errorf("B's caller yielded %d chunks and %v once flow A closed in a turned direction, want its chunk and no error", len(res.cs), res.errs)
+		}
+		<-starter
+		noWaiters(t, r.s)
+	})
+}
+
+// A holder of flow B cut from a closed flow's fetch, B then at its cap of
+// joined callers on another flow's fetch of its rest, fetches that rest on
+// its own in one get (a fallback that splits the run at the capped flight's
+// chunks makes one get per chunk).
+func TestARefetchAtItsFlowsJoinCapMakesOneGet(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		const workers = 2
+		e := newFetchEnv(t, workers)
+		name, cs, ranges := e.putBlock(t, 1)
+		a := openFlow(t, e.s, e.id)
+		e.faults(t).Link(linkCall, 0)
+		starter := fetchAsync(a.Fetch(t.Context(), name, nil, nil))
+		synctest.Wait()
+		held, goOn, holder := stalledFetch(t, e.f.Fetch(t.Context(), name, ranges, nil))
+		synctest.Wait()
+		<-held
+		if err := a.Close(); err != nil {
+			t.Fatalf("Close = %v, want nil", err)
+		}
+		time.Sleep(heldPast) // the bound cuts the holder, which leaves its join
+		synctest.Wait()
+		<-starter
+		release, _ := e.faults(t).Hold(remote.DirGet, 0, 1)
+		rest := fetchAsync(openFlow(t, e.s, e.id).Fetch(t.Context(), name, ranges[1:], nil))
+		synctest.Wait()
+		var capped []<-chan result
+		for range pool.QueueMultiple * workers {
+			capped = append(capped, fetchAsync(e.f.Fetch(t.Context(), name, ranges[1:], nil)))
+		}
+		synctest.Wait()
+		before := len(gets(e.mem))
+		goOn()
+		if res := <-holder; len(res.errs) != 0 || !sameChunks(res.cs, cs) {
+			t.Errorf("the holder yielded %x and %v, want every chunk and no error", hashes(res.cs), res.errs)
+		}
+		if n := len(gets(e.mem)) - before; n != 1 {
+			t.Errorf("the holder's rest of %d chunks made %d gets at its flow's join cap, want 1", len(ranges)-1, n)
+		}
+		release()
+		<-rest
+		for i, c := range capped {
+			if res := <-c; len(res.errs) != 0 || !sameChunks(res.cs, cs[1:]) {
+				t.Errorf("joined caller %d yielded %x and %v, want chunks 1 on and no error", i, hashes(res.cs), res.errs)
+			}
+		}
+		noWaiters(t, e.s)
+	})
+}
+
+// A guess of flow B cut from a closed flow's fetch fetches again within its
+// queue's length: at a full speculation queue it is refused as queue_full,
+// which fails no reader (a guess let past its queue is yielded the block).
+func TestAGuessCutByACloseStaysWithinItsQueue(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		const workers = 1
+		e := newFetchEnv(t, workers)
+		name, _, _ := e.putBlock(t, 0)
+		a := openFlow(t, e.s, e.id)
+		release, _ := e.faults(t).Hold(remote.DirGet, 0, 1)
+		starter := fetchAsync(a.Fetch(t.Context(), name, nil, nil))
+		synctest.Wait()
+		guess := fetchAsync(e.f.Prefetch(t.Context(), name, nil, nil))
+		synctest.Wait()
+		var queued []<-chan result
+		for i := range pool.QueueMultiple * workers {
+			other, _, _ := e.putBlock(t, i+1)
+			queued = append(queued, fetchAsync(e.f.Prefetch(t.Context(), other, nil, nil)))
+			synctest.Wait()
+		}
+		if err := a.Close(); err != nil {
+			t.Fatalf("Close = %v, want nil", err)
+		}
+		synctest.Wait()
+		release()
+		res := <-guess
+		if len(res.cs) != 0 || len(res.errs) != 1 || !errors.Is(res.errs[0], remote.ErrThrottled) || !strings.Contains(res.errs[0].Error(), "queue_full") {
+			t.Errorf("the cut guess yielded %d chunks and %v at a full queue, want one error wrapping remote.ErrThrottled that says queue_full", len(res.cs), res.errs)
+		}
+		<-starter
+		for i, q := range queued {
+			if res := <-q; len(res.errs) != 0 {
+				t.Errorf("queued prefetch %d yielded %v, want no error", i, res.errs)
+			}
+		}
+		noWaiters(t, e.s)
+	})
+}
+
 // lateGet is a fault: its first Get, once its ctx ends, returns only late
 // later on the clock, a store call that outlives its cancel; returned closes
 // as it returns.

@@ -45,8 +45,8 @@ type flight struct {
 	starter *caller // the caller that started it
 
 	// mu guards callers, delivered, handed, the failed fields, the hold's
-	// fields and each caller's wi, held, cut, cutErr and letGo. It is taken after the
-	// half's lock, never before.
+	// fields and each caller's wi, held, cut, cutErr and letGo. It is taken
+	// after the half's lock, never before.
 	mu        sync.Mutex
 	callers   []*caller
 	delivered bool // the store's stream ended whole: nothing more is to come
@@ -167,10 +167,15 @@ func (fl *flight) run() {
 		return
 	}
 	// A direction that turned while the flight queued refuses it here, as
-	// queue refuses an upload.
-	if err := h.refuseUnhealthy(cl); err != nil {
-		fl.end(err)
-		return
+	// queue refuses an upload, unless a close's refetch rides it (see gate).
+	fl.mu.Lock()
+	past := slices.ContainsFunc(fl.callers, func(c *caller) bool { return c.past })
+	fl.mu.Unlock()
+	if !past {
+		if err := h.refuseUnhealthy(cl); err != nil {
+			fl.end(err)
+			return
+		}
 	}
 	fl.end(h.serve(fl.ctx, cl, fl.l))
 }

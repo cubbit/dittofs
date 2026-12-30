@@ -378,7 +378,7 @@ func (h *half) admit(cl *call) error {
 
 // admitLocked is admit with the lock held.
 func (h *half) admitLocked(cl *call) error {
-	if err := h.gate(cl.f); err != nil {
+	if err := h.gate(cl.f, cl.e.Past); err != nil {
 		return err
 	}
 	victims, err := h.s.Add(&cl.e)
@@ -402,11 +402,23 @@ func (h *half) admitLocked(cl *call) error {
 // gate refuses a call or a join of flow f before the scheduler sees it: on a
 // closed flow or syncer, or in an unhealthy direction with its Flow.Health
 // error, counting the refusal. The caller holds the lock.
-func (h *half) gate(f *flow) error {
+//
+// decision: a past call, a close's refetch, passes an unhealthy direction: it
+// replaces a get the store was already serving, which a turn of health does
+// not cancel (RFC 3 §2.8, §4.3), so the turn does not refuse it either, at
+// admission or at its dispatch, where a flight such a refetch joined goes on
+// for every caller attached, since refusing it would fail the refetch. So at
+// most the flights the cut callers ride run into the turned store, each its
+// tries as the cut get would have. Refuse them if refetches into a store
+// already down are seen spending its retry budget.
+func (h *half) gate(f *flow, past bool) error {
 	sh := &f.store.halves[h.i]
 	if f.closed.Load() {
 		sh.refused[sched.Closed].Add(1)
 		return sched.Closed
+	}
+	if past {
+		return nil
 	}
 	if err := f.store.healthErr(h.i); err != nil {
 		sh.refusedUnhealthy.Add(1)

@@ -261,7 +261,8 @@ func (h *half) overdue(now time.Duration) {
 // decision: a cut caller of another flow fetches again inside its call
 // rather than being yielded errDetached, as it does when the close's refusal
 // ends the fetch first, so a share's removal fails no read of another share
-// (RFC 3 §4.3), and past its flow's queue length (see fetch); its fetch is
+// (RFC 3 §4.3), and, a guess aside, past its queue length, the waiter bound
+// and an unhealthy direction (see fetch and gate); its fetch is
 // not joined again, since joinable passes over a closed flow's flights. Only a caller whose rest cannot be named, a
 // whole-block caller handed chunks before the index was reported, is yielded
 // errDetached; yield it to every one if the engine is to decide where such a
