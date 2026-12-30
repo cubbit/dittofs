@@ -137,9 +137,11 @@ type Clients interface {
 	// under a known name is a reboot: the old ID ends as the new one appears,
 	// and a known name whose lease has lapsed ends its old ID first, as does
 	// the confirm of a new owner's proposal over a record that refuses it and
-	// whose client holds no state. The waiters the ended ID's release frees
-	// are served under each file's admission lock, which the table takes
-	// itself: the service must not hold one when calling.
+	// whose client holds no state. A refusal client's confirm of a proposal
+	// made before its lease lapsed keeps the ID, its state released. The
+	// waiters a release here frees are served under each file's admission
+	// lock, which the table takes itself: the service must not hold one when
+	// calling.
 	// An SMB client's Connect also lists this node in its Reach.Sessions, as
 	// AddSession does, and returns the entry's Gen; any other's gen is zero.
 	//
@@ -580,10 +582,13 @@ func (t *Table) connect(
 		t.leaseIfUnleased(cur) // a record with no shard mark, which no serve lists, holds no lease here until now
 	}
 	var ended *entity.ClientRecord
-	// A refusal client's own confirm finds it, its state kept: the sweep left
-	// it for this proposal too.
-	awaited := found && known && cur.ID == id && cur.Recovery == entity.RecoverRefusal
-	if found && !awaited && t.lapsed(cur.ID) {
+	switch awaited := found && known && cur.ID == id && cur.Recovery == entity.RecoverRefusal; {
+	case !found || !t.lapsed(cur.ID):
+	case awaited:
+		// A refusal client's own confirm finds it, as the sweep leaves its
+		// record for this proposal; its state goes, as the sweep releases it.
+		err, cur.Shards = t.releaseLapsed(ctx, cur.ID, out), nil
+	default:
 		// A lapsed lease is expired here as the timer would, so a confirm
 		// before the sweep never revives it: the name then has no record.
 		gone, expired, xerr := t.expireLocked(ctx, cur.ID, out)
@@ -1094,7 +1099,8 @@ func (v clients) Expire(ctx context.Context, c entity.ClientID) error {
 // expireLapsed ends c if its lease has ended: the lease owner's expiry. Its
 // record is deleted, then its lease dropped and its state released, and
 // ClientEnded raised once the client step is released. A renewal or a
-// confirm that landed meanwhile keeps it, and so does a confirm it waits for.
+// confirm that landed meanwhile keeps it. One whose confirm is awaited has its
+// state released and keeps its record alone, for that confirm.
 //
 // It runs on the timer, so the waiters the release frees are not served
 // here: their files are returned, to be served under each file's admission
@@ -1102,9 +1108,11 @@ func (v clients) Expire(ctx context.Context, c entity.ClientID) error {
 func (t *Table) expireLapsed(ctx context.Context, sink Sink, c entity.ClientID) ([]entity.FileID, error) {
 	out := outbox{timer: true}
 	t.cstep.Lock()
-	if t.awaitsConfirm(c) {
+	if t.lapsed(c) && t.awaitsConfirm(c) {
+		err := t.releaseLapsed(ctx, c, &out)
 		t.cstep.Unlock()
-		return nil, nil
+		out.raise(t, sink)
+		return out.serve, err
 	}
 	rec, ended, err := t.expireLocked(ctx, c, &out)
 	t.cstep.Unlock()
@@ -1116,11 +1124,11 @@ func (t *Table) expireLapsed(ctx context.Context, sink Sink, c entity.ClientID) 
 }
 
 // awaitsConfirm reports whether refusal client c has a proposal of its own
-// held, one naming the ID it has. Its confirm keeps that ID and its state (RFC
-// 7530 §16.34.5), so c is not expired before the proposal is confirmed,
-// replaced or a lease period old. The lease is not renewed: every other call
-// finds it ended, and a proposal made after its end names a new ID, so an
-// unconfirmed one keeps c less than a lease period past it.
+// held, one naming the ID it has. Its confirm keeps that ID (RFC 7530
+// §16.34.5), so once its lease ends c's record stays until the proposal is
+// confirmed, replaced or a lease period old. The lease is not renewed: every
+// other call finds it ended, and a proposal made after its end names a new ID,
+// so an unconfirmed one keeps the record less than a lease period past it.
 //
 // decision: a status client is not kept. Its second EXCHANGE_ID returns the
 // confirmed ID with no confirm to follow, so nothing would come for the
@@ -1140,6 +1148,39 @@ func (t *Table) awaitsConfirm(c entity.ClientID) bool {
 		}
 	}
 	return false
+}
+
+// releaseLapsed releases everything c holds, under the client step, and keeps
+// its record and its ended lease: what expireLocked does for a client whose
+// confirm is awaited. The shard marks go first, so after a restart c reclaims
+// nothing another client was granted since. Each sweep until the confirm does
+// it again, which finds nothing left.
+//
+// ponytail: each writes the empty marks again and scans every reference, for
+// the seconds a confirm is late. Remember it was done if a node is seen with
+// many lapsed clients that never confirm.
+func (t *Table) releaseLapsed(ctx context.Context, c entity.ClientID, out *outbox) error {
+	// a record already gone, by a delete answered an error, reclaims nothing either
+	if err := t.dropShards(ctx, c); err != nil && !merrs.IsNotFoundError(err) {
+		return err
+	}
+	t.releaseAll(ctx, c, out)
+	return nil
+}
+
+// dropShards deletes c's shard marks, in its record and as the table reads
+// them.
+func (t *Table) dropShards(ctx context.Context, c entity.ClientID) error {
+	if err := t.d.Clients.DropShards(ctx, c); err != nil {
+		return err
+	}
+	t.cmu.Lock()
+	defer t.cmu.Unlock()
+	if k, ok := t.known[c]; ok {
+		k.shards = nil
+		t.known[c] = k
+	}
+	return nil
 }
 
 func (t *Table) expireLocked(ctx context.Context, c entity.ClientID, out *outbox) (entity.ClientRecord, bool, error) {
@@ -1181,6 +1222,11 @@ func (t *Table) forget(ctx context.Context, c entity.ClientID, out *outbox) {
 	delete(t.known, c)
 	delete(t.fenced, c)
 	t.cmu.Unlock()
+	t.releaseAll(ctx, c, out)
+}
+
+// releaseAll releases c's state, what it may still reclaim and its revoked set.
+func (t *Table) releaseAll(ctx context.Context, c entity.ClientID, out *outbox) {
 	t.unreclaim(c)
 	t.releaseClient(ctx, c, out)
 	t.dropRevoked(c)
@@ -1244,15 +1290,9 @@ func (t *Table) revoke(ctx context.Context, c entity.ClientID, out *outbox) erro
 		t.forget(ctx, c, out)
 		return nil
 	}
-	if err := t.d.Clients.DropShards(ctx, c); err != nil {
+	if err := t.dropShards(ctx, c); err != nil {
 		return err
 	}
-	t.cmu.Lock()
-	if k, ok := t.known[c]; ok {
-		k.shards = nil
-		t.known[c] = k
-	}
-	t.cmu.Unlock()
 	// Each entry is made under its file's step, where the owner that numbers
 	// the requests on its state is read (RFC 14 §5.3).
 	//

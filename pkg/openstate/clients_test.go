@@ -541,38 +541,100 @@ func TestConfirmAfterExpiryIsStale(t *testing.T) {
 }
 
 // A refusal client's lease that ends between its proposal and the confirm does
-// not end the client: the confirm keeps its ID and its state (RFC 7530
-// §16.34.5), and neither the sweep nor the confirm raises ClientEnded. Until
-// the confirm the lease stays ended, so nothing else renews it.
+// not end the client: the confirm keeps its ID (RFC 7530 §16.34.5), and neither
+// the sweep nor the confirm raises ClientEnded. Its state goes all the same, at
+// the sweep or, with none between, at the confirm: another client is granted
+// what it refused (§9.6.3.1), and it has no mark left to reclaim by. Until the
+// confirm the lease stays ended, so nothing else renews it, and after it the
+// client takes state again.
 func TestAConfirmKeepsAClientWhoseLeaseEndedSinceTheProposal(t *testing.T) {
-	f := newFixture(t)
+	for name, swept := range map[string]bool{"swept before the confirm": true, "confirmed before a sweep": false} {
+		t.Run(name, func(t *testing.T) { confirmsPastItsLease(t, swept) })
+	}
+}
+
+func confirmsPastItsLease(t *testing.T, swept bool) {
+	f0 := newFixture(t)
+	f := unstarted(t, f0.fs, f0.clock)
+	f.serveWith(f.sink) // no lease timer: this test's own sweep is the only one
+	if err := f.Recovery().ServeShard(ctx, f.fs.Share.ID, in(1).Shard, instances.Add(1)); err != nil {
+		t.Fatal(err)
+	}
 	c := nfs("host-a", 1, entity.NewUser())
 	c.Recovery = entity.RecoverRefusal
-	id := f.connect(t, c)
-	file := entity.NewFileID()
-	ref := mintIn(t, f.Table, file, id, 0)
+	who, file := f.caller(t, c), in(1)
+	id := who.Client
+	f.mustOpen(t, who, file, OpenRequest{Access: wr})
+	other := f.caller(t, nfs("host-b", 1, entity.NewUser()))
+	denies := func(when string) {
+		t.Helper()
+		if _, err := f.open(other, file, OpenRequest{Access: rd, Deny: wr}); err != nil {
+			t.Errorf("another client's deny-write open %s: %v, want granted", when, err)
+		}
+	}
 	f.clock.advance(leasePeriod - time.Second)
+	if _, err := f.Renew(ctx, other.Client); err != nil {
+		t.Fatal(err)
+	}
 	p, err := f.Propose(ctx, c, addr)
 	if err != nil || p.Client != id {
 		t.Fatalf("a proposal under the same Boot: %d, %v; want %d", p.Client, err, id)
 	}
 	f.clock.advance(2 * time.Second)
-	f.sweep(ctx)
+	if swept {
+		f.sweep(ctx)
+		denies("before the confirm")
+	}
 	if _, err := f.Renew(ctx, id); !errors.Is(err, ErrStaleClient) {
 		t.Errorf("renewing the ended lease before the confirm: %v, want ErrStaleClient", err)
 	}
 	if got, _, err := f.Connect(ctx, c, &p); err != nil || got != id {
 		t.Fatalf("the confirm after the lease ended: %d, %v; want %d", got, err, id)
 	}
+	if rec, err := f.Record(ctx, id); err != nil || len(rec.Shards) != 0 {
+		t.Errorf("the record after the confirm: marks %v, %v; want none, to reclaim nothing by", rec.Shards, err)
+	}
+	if !swept {
+		denies("after the confirm")
+	}
 	f.sweep(ctx)
 	if _, err := f.Renew(ctx, id); err != nil {
 		t.Errorf("renewing the lease after the confirm: %v", err)
 	}
-	if _, err := f.resolve(Caller{Client: id}, file, ref); err != nil {
-		t.Errorf("the client's state after the confirm: %v, want kept", err)
+	f.mustOpen(t, who, in(1), OpenRequest{Access: rd})
+	if rec, err := f.Record(ctx, id); err != nil || len(rec.Shards) != 1 {
+		t.Errorf("the record once it opened a file again: marks %v, %v; want its shard's", rec.Shards, err)
 	}
 	if n := len(f.sink.endedOf(id)); n != 0 {
 		t.Errorf("ClientEnded raised %d times, want none", n)
+	}
+}
+
+// A client whose record a delete took, though it answered an error, has its
+// state released at its lease's end all the same while its confirm is awaited.
+func TestALapsedClientsStateGoesThoughItsRecordHas(t *testing.T) {
+	f0 := newFixture(t)
+	f := unstarted(t, f0.fs, f0.clock)
+	f.serveWith(f.sink) // no lease timer: this test's own sweep is the only one
+	file := in(1)
+	if err := f.Recovery().ServeShard(ctx, f.fs.Share.ID, file.Shard, instances.Add(1)); err != nil {
+		t.Fatal(err)
+	}
+	c := nfs("host-a", 1, entity.NewUser())
+	c.Recovery = entity.RecoverRefusal
+	who := f.caller(t, c)
+	f.mustOpen(t, who, file, OpenRequest{Access: wr})
+	f.clock.advance(leasePeriod - time.Second)
+	if _, err := f.Propose(ctx, c, addr); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.fs.Store.Clients().Delete(ctx, who.Client); err != nil {
+		t.Fatal(err)
+	}
+	f.clock.advance(time.Second)
+	f.sweep(ctx)
+	if _, err := f.open(f.caller(t, nfs("host-b", 1, entity.NewUser())), file, OpenRequest{Access: rd, Deny: wr}); err != nil {
+		t.Errorf("another client's deny-write open after the sweep: %v, want granted", err)
 	}
 }
 
