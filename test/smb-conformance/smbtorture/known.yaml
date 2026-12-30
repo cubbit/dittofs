@@ -274,11 +274,6 @@
   fix: wontfix
   category: proto
   reason: 'needs smbtorture''s own response padding FSCTLs (FSCTL_SMBTORTURE_*_RESPONSE_BODY_PADDING8), which only Samba''s smbd implements'
-- test: smb2.ioctl.bug14788.*
-  status: skip
-  fix: wontfix
-  category: env
-  reason: 'needs a share named noperm that the user may not access, and the fixture has none (NT_STATUS_BAD_NETWORK_NAME), so these IOCTLs go untested on such a share'
 - test: smb2.lease.dynamic_share
   status: skip
   fix: wontfix

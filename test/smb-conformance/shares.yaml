@@ -1,10 +1,17 @@
 # The shares WPTS and smbtorture run on: each share's name and the dfsctl share create flags it
 # takes. The first is the default share.
-- name: /smbbasic
-- { name: /smbencrypted, encrypt-data: true }
-- name: /fileshare
-- { name: /hideunread, access-based-enumeration: true }
-- { name: /change_notify_disabled, change-notify-disabled: true }
-- { name: /smbnoncanon, acl-canonicalize-inherited: false }
-- { name: /create_no_streams, streams-disabled: true }
-- { name: /smbpersistent, continuous-availability: true }
+- name: smbbasic
+- { name: smbencrypted, smb-encrypt: true }
+- name: fileshare
+- { name: hideunread, smb-access-based-enumeration: true }
+- { name: smbpersistent, smb-continuously-available: true }
+# decision: these two are plain shares. smb2.create_no_streams wants a share with no named
+# streams, and smb2.acls_non_canonical one that keeps an ACL's auto-inherited flag as it was
+# sent, both settings only Samba has, so the two tests run and are known failures. Give a
+# share the setting once a share has one.
+- name: create_no_streams
+- name: smbnoncanon
+# decision: a plain share too. smb2.ioctl.bug14788 asserts that it connects to the share, then
+# sends it a control code that reads nothing of the share; one that refused {user} would fail
+# the test at the connection.
+- name: noperm

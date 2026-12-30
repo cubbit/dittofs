@@ -3,6 +3,7 @@ package fixture
 import (
 	"testing"
 
+	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/test/harness/registry"
 )
 
@@ -45,7 +46,8 @@ func TestMountedVersion(t *testing.T) {
 // A share's root is created world-writable for a suite that runs as the
 // ordinary user dt runs as, whether dt mounts the share or the suite does, and
 // for a Kerberos fixture that serves NFS without mounting it; any other
-// fixture's share keeps the default root.
+// fixture's share keeps the default mode. {user} owns the root of a shares
+// file's share, and the default share's keeps the default owner.
 func TestShareRoot(t *testing.T) {
 	self := []string{"self"}
 	for _, tc := range []struct {
@@ -61,9 +63,16 @@ func TestShareRoot(t *testing.T) {
 		{"a Kerberos fixture that serves no NFS", registry.Fixture{Kerberos: true}, false},
 		{"numbered users only", registry.Fixture{Users: []string{"1", "123"}, NFS: registry.NFS{Version: "export"}}, false},
 	} {
-		r := shareRoot(tc.f)
-		if got := r != nil && r.Mode == writableRoot; got != tc.want || r != nil && !got {
-			t.Errorf("%s: share root %+v, want writable %t", tc.name, r, tc.want)
+		want := apiv1.ShareRoot{}
+		if tc.want {
+			want.Mode = writableRoot
+		}
+		if got := *shareRoot(tc.f, "u1"); got != want {
+			t.Errorf("%s: share root %+v, want %+v", tc.name, got, want)
+		}
+		tc.f.Shares, want.Owner = "shares.yaml", "u1"
+		if got := *shareRoot(tc.f, "u1"); got != want {
+			t.Errorf("%s, on a shares file's share: share root %+v, want %+v", tc.name, got, want)
 		}
 	}
 }

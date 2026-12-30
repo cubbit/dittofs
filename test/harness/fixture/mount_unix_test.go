@@ -42,7 +42,7 @@ func fakeMounts(t *testing.T) func() []string {
 		"mount": `echo "mount $*" >> "$DT_FAKE_LOG"
 for dir; do :; done
 [ -z "$DT_FAKE_MOUNT_FAIL" ] || { echo "$DT_FAKE_MOUNT_FAIL" >&2; exit 32; }
-[ -z "$DT_FAKE_VERS" ] || echo "600 28 0:58 / $dir rw shared:1 - nfs4 10.0.0.9:/export rw,vers=$DT_FAKE_VERS" >> "$DT_FAKE_MOUNTINFO"`,
+[ -z "$DT_FAKE_VERS" ] || echo "600 28 0:58 / $dir rw shared:1 - nfs4 10.0.0.9:/one rw,vers=$DT_FAKE_VERS" >> "$DT_FAKE_MOUNTINFO"`,
 		"umount": `echo "umount $*" >> "$DT_FAKE_LOG"
 for dir; do :; done
 case "$1,$DT_FAKE_UMOUNT" in
@@ -80,7 +80,7 @@ echo "Z: $DT_FAKE_VERS"`,
 	}
 }
 
-// Each NFS version mounts {server}:/export through sudo -n, with the posix
+// Each NFS version mounts {server}:/{share} through sudo -n, with the posix
 // setup's options for that version before the suite's own, on a short
 // directory under /tmp that every user can reach; the kernel must then report
 // the mount at that version. A failed mount, no mount, or a mount at another
@@ -105,7 +105,7 @@ func TestMountShare(t *testing.T) {
 			t.Setenv("DT_FAKE_VERS", tc.kernel)
 			t.Setenv("DT_FAKE_MOUNT_FAIL", tc.fail)
 			var w bytes.Buffer
-			s := &Server{nfsPort: 40001, out: &w}
+			s := &Server{nfsPort: 40001, shares: []string{"one", "two"}, out: &w}
 			err := s.mountShare(context.Background(), "10.0.0.9", registry.NFS{Version: tc.version, Options: tc.options})
 			t.Cleanup(func() { _ = os.Remove(s.mount) })
 			if tc.wantErr != "" {
@@ -117,7 +117,7 @@ func TestMountShare(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			mount := "mount -t nfs -o " + tc.want + " 10.0.0.9:/export " + s.mount
+			mount := "mount -t nfs -o " + tc.want + " 10.0.0.9:/one " + s.mount
 			if got := calls(); len(got) != 2 || got[0] != "sudo -n "+mount || got[1] != mount {
 				t.Errorf("calls %q, want %q", got, mount)
 			}
@@ -250,7 +250,7 @@ func TestMountShareAsRoot(t *testing.T) {
 	calls := fakeMounts(t)
 	geteuid = func() int { return 0 }
 	t.Setenv("DT_FAKE_VERS", "4.1")
-	s := &Server{nfsPort: 40001, out: &bytes.Buffer{}}
+	s := &Server{nfsPort: 40001, shares: []string{"one", "two"}, out: &bytes.Buffer{}}
 	if err := s.mountShare(context.Background(), "10.0.0.9", registry.NFS{Version: "4.1"}); err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +283,7 @@ func TestUnmount(t *testing.T) {
 			t.Setenv("DT_FAKE_VERS", "4.1")
 			t.Setenv("DT_FAKE_UMOUNT", tc.umount)
 			var w bytes.Buffer
-			s := &Server{nfsPort: 40001, out: &w}
+			s := &Server{nfsPort: 40001, shares: []string{"one", "two"}, out: &w}
 			if err := s.mountShare(context.Background(), "10.0.0.9", registry.NFS{Version: "4.1"}); err != nil {
 				t.Fatal(err)
 			}
@@ -351,7 +351,7 @@ exec "$@"`
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	mountinfo = "/nonexistent" // only the client's table holds the mount
 	t.Setenv("DT_FAKE_VERS", "3")
-	s := &Server{nfsPort: 40001, out: &bytes.Buffer{}, clients: &clients{bridge: "dtnfs7", dir: "/c"}}
+	s := &Server{nfsPort: 40001, shares: []string{"one", "two"}, out: &bytes.Buffer{}, clients: &clients{bridge: "dtnfs7", dir: "/c"}}
 	if err := s.mountShare(context.Background(), "10.51.7.1", registry.NFS{Options: "vers=3,tcp,mountproto=tcp", FromOptions: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -360,7 +360,7 @@ exec "$@"`
 	enter := "nsenter --net=/run/netns/dtnfs7-1 --mount=/c/ns/1.mnt --uts=/c/ns/1.uts -- "
 	got := calls()
 	for _, call := range []string{
-		"sudo -n " + enter + "mount -t nfs -o vers=3,tcp,mountproto=tcp,port=40001,mountport=40001 10.51.7.1:/export " + s.mount,
+		"sudo -n " + enter + "mount -t nfs -o vers=3,tcp,mountproto=tcp,port=40001,mountport=40001 10.51.7.1:/one " + s.mount,
 		"sudo -n " + enter + "cat /proc/self/mountinfo",
 		"sudo -n " + enter + "umount " + s.mount,
 	} {

@@ -58,9 +58,9 @@ const installedText = "the installation is already initialised"
 // Start initialises an installation under out/dfs with dfs init from bin,
 // starts it there with dfs start, its output in out/dfs.log, and configures
 // it through the API as f asks: the users User and User2 and the fixture's
-// users, a remote store and the namespace on it, the share Share in that
-// namespace with the grants RFC 29 gives on it, applied on the
-// node, and the adapter of each protocol f serves; then it brings up
+// users, a remote store and the namespace on it, the fixture's shares in
+// that namespace, each with its flags and the grants RFC 29 gives on it,
+// applied on the node, and the adapter of each protocol f serves; then it brings up
 // the fixture's namespaced clients, which reach {server} through their
 // bridge, and mounts the share, for a fixture that mounts it over NFS, from
 // the first client when it has them. A fixture with Kerberos gets its
@@ -89,9 +89,12 @@ func Start(ctx context.Context, f registry.Fixture, bin, out string, w io.Writer
 			return nil, err
 		}
 	}
-	s := &Server{f: f, data: filepath.Join(out, "dfs"), server: server, shares: []string{strings.TrimPrefix(Share, "/")},
+	shares, smbFlags, err := loadShares(f.Shares)
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{f: f, data: filepath.Join(out, "dfs"), server: server, shares: shares, smbFlags: smbFlags,
 		out: w, cell: filepath.Base(out), bin: bin, password: secret(), userPassword: secret(), users: map[string]string{}, shareIDs: map[string]string{}}
-	var err error
 	if s.log, err = os.Create(filepath.Join(out, "dfs.log")); err != nil {
 		return nil, err
 	}
@@ -465,7 +468,7 @@ func (t *session) Refresh(ctx context.Context, _ string) (string, error) {
 // names; for the fixture user self, a group holding dt's own gid, and a
 // group holding each of the fixture's groups' gids; the
 // remote store and namespace the shares are in; each of the fixture's
-// shares with its grants; the fixture's lease and per-source proposal cap,
+// shares with its flags and grants; the fixture's lease and per-source proposal cap,
 // as the node's open_state.lease and open_state.proposals_per_source, which
 // the node reads only as it starts, so dfs is halted and started again once
 // and each setting waited on until applied; and enables the adapter of each
@@ -594,7 +597,7 @@ func (s *Server) enable(ctx context.Context, protocol string, port int) (int, er
 	if port, err = s.boundPort(ctx, protocol); err != nil {
 		return 0, err
 	}
-	_, _ = fmt.Fprintf(s.out, "[dt] fixture: %s serves %s at %s:%d\n", name, Share, s.server, port)
+	_, _ = fmt.Fprintf(s.out, "[dt] fixture: %s serves /%s at %s:%d\n", name, strings.Join(s.shares, ", /"), s.server, port)
 	return port, nil
 }
 
@@ -648,7 +651,9 @@ func fixtureUser(u string) string { return "dt-uid-" + u }
 // since the mount is {user}'s; otherwise {user} and {user2} hold none of
 // their own. Beside them, everyone holds read-write on a share that squashes
 // nobody and read on one with any other squash (root, all or unset), for the
-// reason addShare gives.
+// reason addShare gives; but on a shares file's shares only when the fixture
+// serves NFS, whose callers are that reason, since everyone's grant admits
+// {user2}, whom such a share refuses.
 func grants(f registry.Fixture) map[string]string {
 	g := map[string]string{}
 	for _, u := range f.Users {
@@ -660,9 +665,11 @@ func grants(f registry.Fixture) map[string]string {
 	case f.SMB.Mount:
 		g[User] = "read-write"
 	}
-	g[everyone] = "read"
-	if f.Squash == "none" {
-		g[everyone] = "read-write"
+	if f.Shares == "" || f.NFS.Serves() {
+		g[everyone] = "read"
+		if f.Squash == "none" {
+			g[everyone] = "read-write"
+		}
 	}
 	return g
 }
@@ -675,21 +682,27 @@ const writableRoot = "0777"
 // when a suite runs as the ordinary user dt runs as, whether dt or the suite
 // mounts the share, or reaches over Kerberos a share dt does not mount, since
 // a new share's root is otherwise owned by nobody at 0755 and those callers
-// could create nothing at it; the default root otherwise.
+// could create nothing at it; and owned by user, the ID of {user}, on a shares
+// file's shares, so {user} writes at its root. The default root otherwise.
 //
 // ponytail: makes it world-writable as knfsd's export directory is, since the
 // suites' callers are several users; give it an owner instead once a suite
 // needs a root that refuses some caller.
-func shareRoot(f registry.Fixture) *apiv1.ShareRoot {
-	if slices.Contains(f.Users, "self") || f.Kerberos && f.NFS.Serves() && !f.NFS.Mounts() {
-		return &apiv1.ShareRoot{Mode: writableRoot}
+func shareRoot(f registry.Fixture, user string) *apiv1.ShareRoot {
+	var root apiv1.ShareRoot
+	if f.Shares != "" {
+		root.Owner = user
 	}
-	return nil
+	if slices.Contains(f.Users, "self") || f.Kerberos && f.NFS.Serves() && !f.NFS.Mounts() {
+		root.Mode = writableRoot
+	}
+	return &root
 }
 
-// addShare creates the share name, admitting every client with the
-// fixture's squash and offering AUTH_SYS, and Kerberos too in a fixture with
-// Kerberos, puts its grants, and waits until the node applied it.
+// addShare creates the share name with its flags, admitting every client
+// with the fixture's squash and offering AUTH_SYS, and Kerberos too in a
+// fixture with Kerberos, puts its grants, and waits until the node applied
+// it.
 func (s *Server) addShare(ctx context.Context, name string) error {
 	flavors := []string{"sys"}
 	if s.f.Kerberos {
@@ -697,8 +710,8 @@ func (s *Server) addShare(ctx context.Context, name string) error {
 	}
 	sh, err := s.client.CreateShare(ctx, apiv1.NewShare{
 		Spec:         apiv1.ShareSpec{Name: name, Path: "/" + name, Namespace: s.namespace},
-		ExportPolicy: apiv1.ExportPolicySpec{Flavors: flavors, Squash: s.f.Squash, Clients: []apiv1.ClientRule{}},
-		Root:         shareRoot(s.f),
+		ExportPolicy: apiv1.ExportPolicySpec{Flavors: flavors, Squash: s.f.Squash, Clients: []apiv1.ClientRule{}, SMB: s.smbFlags[name]},
+		Root:         shareRoot(s.f, s.users[User]),
 	})
 	if err != nil {
 		return fmt.Errorf("creating the share %s: %w", name, err)
@@ -843,32 +856,15 @@ func (s *Server) SetSquash(ctx context.Context, mode string) error {
 	return s.WaitApplied(ctx, id)
 }
 
-// Reset deletes the share a test runs on, its {share}, and creates it again
-// with its grants.
-//
-// decision: Reset waits for the delete's answer, not for the deletion's
-// operation to end, since a share deletion's last step waits for the journal
-// to forget the share's tag, which it cannot yet, so the operation never
-// ends. The share leaves the list and frees its name once the delete is
-// answered, but the old share stays removing, with its grants, and the new
-// one is created on the same namespace, which races that deletion once the
-// share holds files. A fixture must therefore serve no files through a reset
-// share until a share's deletion ends; once one does, each reset gets a
-// namespace of its own on the fixture's store.
+// Reset deletes the share a test runs on, its {share}, waits until it is
+// gone, and creates it again with its flags and grants.
 func (s *Server) Reset(ctx context.Context, name string) error {
 	id, ok := s.shareIDs[name]
 	if !ok {
 		return fmt.Errorf("the fixture has no share %s", name)
 	}
-	// A share already removing, by an earlier Reset whose recreate failed or
-	// by the test itself, is not deleted again: the store refuses that as
-	// stale, which would fail every later reset of the cell.
 	if id != "" {
-		tagged, err := s.client.Shares().Get(ctx, id)
-		if err == nil && tagged.Status.State != "removing" {
-			_, err = s.client.Shares().Delete(ctx, id, tagged.ETag)
-		}
-		if err != nil {
+		if err := s.removeShare(ctx, id); err != nil {
 			return fmt.Errorf("deleting the share %s: %w", name, err)
 		}
 		s.shareIDs[name] = ""
@@ -878,6 +874,32 @@ func (s *Server) Reset(ctx context.Context, name string) error {
 	}
 	_, _ = fmt.Fprintf(s.out, "[dt] fixture: share %s recreated\n", name)
 	return nil
+}
+
+// removeShare deletes the share whose ID is id and polls it until it is gone,
+// or ctx ends. The answer to the delete alone isn't enough: the share's files
+// go after it, in the namespace the share Reset creates next is in. A share
+// already removing, by an earlier Reset that ended before it was gone or by
+// the test itself, is not deleted again: the store refuses that as stale,
+// which would fail every later reset of the cell.
+func (s *Server) removeShare(ctx context.Context, id string) error {
+	for {
+		sh, err := s.client.Shares().Get(ctx, id)
+		if p, ok := errors.AsType[*apiv1.Problem](err); ok && p.Status == http.StatusNotFound {
+			return nil
+		}
+		if err == nil && sh.Status.State != "removing" {
+			_, err = s.client.Shares().Delete(ctx, id, sh.ETag)
+		}
+		if err != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("it is still %s: %w", sh.Status.State, ctx.Err())
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
 }
 
 // Placeholders returns what the server gives a cell's commands, by name, as
