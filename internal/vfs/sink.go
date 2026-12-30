@@ -99,8 +99,8 @@ const grantRetry = 10 * time.Second
 // alone may have been lost. Raise it if hosts are seen answering grants later.
 const nlmGrantFor = 15 * time.Minute
 
-// ClientEnded tells the client its state ended, then drops its path and
-// its watches.
+// ClientEnded drops the client's path and its watches, and tells it, on the
+// path it had, that its state ended.
 //
 // ponytail: on one node the table has already released the client's state
 // everywhere, so the client is only told; with peers, end it at each primary

@@ -623,8 +623,10 @@ func (t *Table) connect(
 	switch awaited := found && known && cur.ID == id && cur.Recovery == entity.RecoverRefusal; {
 	case !found || !t.lapsed(cur.ID):
 	case awaited:
-		// A refusal client's own confirm keeps its record, left for it; its
-		// state went as its lease ended (lockSettled).
+		// A refusal client's own confirm keeps its record, left for it. Its
+		// state went as its lease ended (lockSettled), or stays where the
+		// lease ended only since that looked: the confirm came in time, and
+		// under the client step nothing has ended the client.
 	default:
 		// A lapsed lease is expired here as the timer would, so a confirm
 		// before the sweep never revives it: the name then has no record.
@@ -1210,7 +1212,7 @@ func (t *Table) releaseLapsed(ctx context.Context, c entity.ClientID, out *outbo
 	t.releaseAll(ctx, c, out)
 	t.cmu.Lock()
 	defer t.cmu.Unlock()
-	if k := t.known[c]; !k.released {
+	if k, ok := t.known[c]; ok && !k.released {
 		k.released = true
 		t.known[c] = k
 		telling := make(chan struct{})

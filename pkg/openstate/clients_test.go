@@ -612,6 +612,47 @@ func confirmsPastItsLease(t *testing.T, swept bool) {
 	}
 }
 
+// A confirm that came before the lease ended is in time, though the lease ends
+// while it runs: the client keeps its ID, its state and its marks, and no end is
+// raised.
+func TestAConfirmInTimeKeepsTheClientsState(t *testing.T) {
+	f0 := newFixture(t)
+	f := unstarted(t, f0.fs, f0.clock)
+	f.serveWith(f.sink) // no lease timer: this test's own sweep is the only one
+	if err := f.Recovery().ServeShard(ctx, f.fs.Share.ID, in(1).Shard, instances.Add(1)); err != nil {
+		t.Fatal(err)
+	}
+	c := nfs("host-a", 1, entity.NewUser())
+	c.Recovery = entity.RecoverRefusal
+	who, file := f.caller(t, c), in(1)
+	f.mustOpen(t, who, file, OpenRequest{Access: wr})
+	f.clock.advance(leasePeriod - time.Second)
+	p, err := f.Propose(ctx, c, addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.onNameRead(func() { f.clock.advance(2 * time.Second) })
+	got, _, err := f.Connect(ctx, c, &p)
+	f.onNameRead(nil)
+	if err != nil || got != who.Client {
+		t.Fatalf("the confirm: %d, %v; want %d", got, err, who.Client)
+	}
+	f.sweep(ctx)
+	if _, err := f.Renew(ctx, who.Client); err != nil {
+		t.Errorf("renewing the client after the confirm: %v", err)
+	}
+	other := f.caller(t, nfs("host-b", 1, entity.NewUser()))
+	if _, err := f.open(other, file, OpenRequest{Access: rd, Deny: wr}); err == nil {
+		t.Error("another client's deny-write open was granted, want the client's open to refuse it")
+	}
+	if rec, err := f.Record(ctx, who.Client); err != nil || len(rec.Shards) != 1 {
+		t.Errorf("the record after the confirm: marks %v, %v; want its shard's", rec.Shards, err)
+	}
+	if e := f.sink.endedOf(who.Client); len(e) != 0 {
+		t.Errorf("ClientEnded for the client confirmed in time: %+v, want none", e)
+	}
+}
+
 // The confirm of a client whose lease ended since its proposal changes nothing
 // until the client's callbacks were told of that end, whether a sweep raised it
 // or the confirm itself did: one whose context ends first, and one repeated
