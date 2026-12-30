@@ -36,5 +36,8 @@ var ErrDeadline = errDeadline
 // commit.
 const MetadataDeadline = metadataDeadline
 
+// ErrQueued is a put the pass's end cut in the syncer's queue.
+var ErrQueued = errQueued
+
 // Bounded is a state's bounded context and its release.
 var Bounded = bounded

@@ -81,8 +81,8 @@ func (f *Failures) failing() int64 {
 //
 // decision: a put the pass's end cut while it waited for a worker is not
 // counted: the wait is the store's and the other flows', no fault of the
-// file's, like a throttled put; nor is a later state of that pass that
-// failed on the ended context. A file whose put keeps waiting until the run's
+// file's, like a throttled put; and the put ends the pass with it (at take),
+// so no later state fails on the ended context. A file whose put keeps waiting until the run's
 // deadline is seen by the oldest-unoffloaded alert, not by the five. Any
 // other failure counts, a pass the run's deadline cut included, so a file
 // whose passes keep overrunning reaches five; so does one cut by a stop or a
@@ -122,15 +122,4 @@ func passResult(rs []workqueue.Result) string {
 		}
 	}
 	return result
-}
-
-// queued reports whether a put of the assembly was cut while it waited in the
-// syncer's queue.
-func (a *assembly) queued() bool {
-	for _, err := range a.failed {
-		if errors.Is(err, errQueued) {
-			return true
-		}
-	}
-	return false
 }

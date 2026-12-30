@@ -391,8 +391,13 @@ func TestAQueuedPutCountsNoLaterFile(t *testing.T) {
 		h.open()
 		t.Fatalf("the pass outlived its own context; released, it answered %v", <-done)
 	}
-	if len(rs) != 2 || rs[0].Outcome != workqueue.Retry || rs[1].Outcome != workqueue.Retry {
-		t.Fatalf("results %v, want both files Retry", rs)
+	for i, r := range rs {
+		if r.Outcome != workqueue.Retry || !errors.Is(r.Err, offload.ErrQueued) {
+			t.Fatalf("results %v: file %d %v, want each file Retry with the queued put's end", rs, i, r)
+		}
+	}
+	if len(rs) != 2 {
+		t.Fatalf("results %v, want one per file", rs)
 	}
 	for _, id := range []entity.FileID{first, later} {
 		if got := c.p.Failures.Count(id); got != 0 {

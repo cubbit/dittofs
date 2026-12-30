@@ -1115,7 +1115,7 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
   bounds each try once a worker runs it (RFC 3 §2.4's floor, stall, trickle and first-byte rules
   and its retry bound), and the run's deadline bounds the wait for a worker (a `decision:` at the
   `Upload` call). A put the pass's end cut before any worker ran it is `errQueued`, which counts
-  no failed pass toward O6, nor do the later states of that pass, which fail on the ended context;
+  no failed pass toward O6, and ends the pass with it, so no later state fails on the ended context;
   every other failure counts, a pass the run's deadline cut included.
   A hang inside the `OffloadMany` callback (a `report`, an offered read, the fold) and a call
   stalled inside the embedded store end at no deadline until they take a context, the work queue

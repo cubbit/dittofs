@@ -2593,8 +2593,8 @@ limit cut still returns `Retry` (amended 2026-12-28, from #9070's review).
   for a worker is bounded by the run's deadline, and a second bound would cut
   healthy puts on a throttling or shared store. A put the pass's end cuts
   before any worker ran it counts no failed pass toward O6; every other
-  failure counts, a pass the run's deadline cut included, except the later
-  states of a pass whose queued put it cut. Two waits end at no deadline,
+  failure counts, a pass the run's deadline cut included; the queued put ends
+  its pass, so no later state fails on the ended context. Two waits end at no deadline,
   the run's included, since they read no context, and the work queue counts
   such a run overdue at twice its deadline: a hang inside the `OffloadMany`
   callback — a `report`, an offered read, the fold — until those journal
