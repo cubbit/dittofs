@@ -2453,9 +2453,13 @@ the file is only opened
 takes the first in byte order; a full query shows every stored name. A name the
 file does not have is answered with an empty value. A query names at most 1,024,
 the count a file may hold and a `CREATE` may list; a longer list is
-`STATUS_INVALID_PARAMETER`. A list of a `SET_INFO` that does not decode, or holds
-more than those, is `STATUS_EA_LIST_INCONSISTENT` with no call (MS-SMB2
-3.3.5.21.1). A full query lists as many
+`STATUS_INVALID_PARAMETER`. A list of a `SET_INFO` that does not decode, holds
+more than those or is longer than 1 MiB is `STATUS_EA_LIST_INCONSISTENT` with
+no call (MS-SMB2 3.3.5.21.1). A name that is empty, is longer than 254 bytes or
+holds a byte below 0x20 or one of `\ / : * ? " < > | , + = [ ] ;`, and `Flags`
+other than 0 and `FILE_NEED_EA`, make their list `STATUS_INVALID_EA_NAME` with
+no call, in a `SET_INFO` as in a `CREATE` (MS-FSA 2.1.5.15.6, MS-FSCC 2.4.16).
+A full query lists as many
 whole entries as the buffer takes and the next one of the open goes on after
 them (MS-SMB2 3.3.5.20.1): `STATUS_BUFFER_OVERFLOW` where some are left,
 `STATUS_BUFFER_TOO_SMALL` where not one fits, `STATUS_NO_MORE_EAS` past the last
@@ -3844,8 +3848,8 @@ access and from `MaximalAccess`. A `CREATE` that asks such a right explicitly,
 `DELETE` for a delete on close and `WRITE_DAC` among them, or whose
 disposition creates, overwrites or supersedes (`FILE_CREATE`, `FILE_OPEN_IF`
 where the file is missing, `FILE_OVERWRITE`, `FILE_OVERWRITE_IF`,
-`FILE_SUPERSEDE`), and every write or set-information through the tree, is
-`ErrReadOnly`, as [RFC 19 §3.1](rfc-19-authorization.md#3.1%20One%20request%2C%20in%20order)'s
+`FILE_SUPERSEDE`), and every write through the tree and every set-information that
+makes a call to the service, is `ErrReadOnly`, as [RFC 19 §3.1](rfc-19-authorization.md#3.1%20One%20request%2C%20in%20order)'s
 step 2 refuses it. A write a user's own `read` grant refuses is `ErrAccess`,
 `STATUS_ACCESS_DENIED`.
 
@@ -4227,7 +4231,7 @@ name, a SID, a principal or a client address
 | §10 FSCTLs | smbtorture `smb2.ioctl` (copychunk, sparse, zero data, allocated ranges, duplicate extents). Duplicate extents and copychunk from a file onto an overlapping range of itself: assert `STATUS_INVALID_PARAMETER` and the file unchanged. Write into the source range of a running 512 MiB duplicate-extents: assert an interim `STATUS_PENDING`, the write answered success only after the clone, and the clone equal to the source before the write. Duplicate-extents one byte over `clone_max_len`: assert `STATUS_INVALID_PARAMETER`. Copy a 4 GiB file with copychunk while writing its source: assert no source write waits longer than one chunk. Copy in Explorer between two shares in different namespaces: assert copychunk is `STATUS_NOT_SUPPORTED` and the copy completes by reading and writing. | an overlapping or over-length clone run, a cross-namespace copy attempted, a copy freezing its whole source, or a clone reading a source that changed under it |
 | §11 SACL | As an administrator, set a SACL with an audit entry, access the file; assert an access event and that `GETATTR` of `sacl` over NFS, as an administrator, shows it. As the file's owner who is not one, ask for `ACCESS_SYSTEM_SECURITY` over SMB and for `sacl` over NFS; assert `STATUS_PRIVILEGE_NOT_HELD` and `NFS4ERR_ACCESS`. As the same owner, create a file with a SACL in its `SecD`; assert `STATUS_PRIVILEGE_NOT_HELD` and no file. Query and set the SACL through an open made without the right; assert `STATUS_ACCESS_DENIED`. | the SACL open to the file's owner in either protocol |
 | §12.3 names | On a `posix` share, create over NFS a non-UTF-8 name and `a:b`; list over SMB. Assert the first absent, the second shown with U+F022 and openable. On a `windows` share, assert the non-UTF-8 NFS create refused as an invalid name, and `a:b` created, listed over SMB as `a` U+F022 `b` and openable. Create `x?` over SMB: assert `STATUS_OBJECT_NAME_INVALID`. On a `posix` share, create `x` followed by U+F025 over SMB and see `x?` over NFS; on a `windows` share, the same create succeeds and NFS sees the U+F025 code point itself. Create `CON`, `con.txt`, `CON .txt`, `CONIN$`, `LPT1` and `a:s*t` over SMB: assert each `STATUS_OBJECT_NAME_INVALID`; create `a:s:$DATA`, `a:s:$data` and `a:CON`: assert each created. On a `posix` share, create U+F029 U+F029 over SMB, which converts back to `..`: assert it refused, as `..` is; on a `posix` share, create `CON` over NFS and open it over SMB. | an escape that collides, a forbidden character accepted from SMB, a device name created from SMB, or NFS's `a:b` refused on a `windows` share |
-| §9.5 EA names | Set `Foo`, then `foo` with another value, over SMB: one attribute named `Foo` with the new value. Make `bar` and `BAR` over NFS; set `Bar` empty over SMB: both gone. A list with one refused name changes nothing, and so does a list whose values pass the share's value bound only together, answered `STATUS_EA_TOO_LARGE`. Set an EA through an open of a symlink: `STATUS_EAS_NOT_SUPPORTED`. | a second record per spelling, half a list applied, a bound checked value by value, or an EA stored on a symlink |
+| §9.5 EA names | Set `Foo`, then `foo` with another value, over SMB: one attribute named `Foo` with the new value. Make `bar` and `BAR` over NFS; set `Bar` empty over SMB: both gone. A list with one name `a*b` changes nothing, answered `STATUS_INVALID_EA_NAME`, and so does a list whose values pass the share's value bound only together, answered `STATUS_EA_TOO_LARGE`. Set an EA through an open of a symlink: `STATUS_EAS_NOT_SUPPORTED`. | a second record per spelling, half a list applied, a bound checked value by value, or an EA stored on a symlink |
 | §12.2 name probe | Query a directory for `readme` where `README` is stored, and for a name access-based enumeration hides. Assert the stored spelling, and the hidden name answered `STATUS_NO_SUCH_FILE` as a missing one; assert both equal what a `*` listing shows. | the asked spelling echoed, or a hidden name disclosed |
 | §12.4 symlink targets | Over NFS, create links to `../a/b` and `/srv/x`; query each over SMB. Assert `..\a\b` with `SYMLINK_FLAG_RELATIVE` set and `\srv\x` with it clear. `CREATE` of a name below each link: `STATUS_STOPPED_ON_SYMLINK` with that link's target; below a file, and below a missing name: `STATUS_OBJECT_PATH_NOT_FOUND`. `SET_REPARSE_POINT` and `DELETE_REPARSE_POINT` on a file: each `STATUS_NOT_SUPPORTED`, and the file unchanged. | targets shown with `/`, or every target marked absolute, or a refused set that changes the file |
 | §13 rename | smbtorture `smb2.rename`, `smb2.sharemode`; rename a directory with a file below it open over NFS. | |

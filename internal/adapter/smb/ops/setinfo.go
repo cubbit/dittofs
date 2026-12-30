@@ -32,10 +32,11 @@ type setInfoResponse struct {
 	_ uint16 `smb2:"size=2"`
 }
 
-// The refusals of a SET_INFO of extended attributes (MS-SMB2 3.3.5.21.1, MS-FSA
-// 2.1.5.15.6).
+// The refusals of a SET_INFO of extended attributes, of which a CREATE's list
+// shares errEAName (MS-SMB2 3.3.5.21.1, MS-FSA 2.1.5.15.6).
 var (
-	errEAList    = errors.New("smb: a list of extended attributes that is too many or not well formed")
+	errEAList    = errors.New("smb: a list of extended attributes that is too long or not well formed")
+	errEAName    = errors.New("smb: an extended attribute of a name or flags that none may have")
 	errEAsOfLink = errors.New("smb: extended attributes set on a symbolic link")
 )
 
@@ -283,6 +284,10 @@ func (c setting) fullEa(ctx context.Context) error {
 	if err := decodeWhole(&list, c.info); err != nil {
 		return fmt.Errorf("%w: %v", errEAList, err)
 	}
-	_, err := c.vfs.ChangeXattrs(ctx, c.call, vfs.Target{H: c.open.Ref.Handle, Open: &c.open.Ref}, xattrs(list.EAs))
+	xs, err := xattrs(list.EAs)
+	if err != nil {
+		return err
+	}
+	_, err = c.vfs.ChangeXattrs(ctx, c.call, vfs.Target{H: c.open.Ref.Handle, Open: &c.open.Ref}, xs)
 	return err
 }

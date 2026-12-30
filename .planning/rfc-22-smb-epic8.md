@@ -154,7 +154,7 @@ Sources are RFC 22 sections unless they name another document.
 | R13 | Attributes follow §16.3: directory and reparse from the file type; read-only, hidden, system, archive and sparse from their stored markers; `NORMAL` only when none is set and the file is not a directory; the ignored bits are never reported. | MUST | §16.3 | T8.3b, T8.6b |
 | R14 | Creation, last access, last write and change times are Birth, Access, Modify and Change; the end of file is `Size` and the allocation size is `Charged` rounded up to 4096. | MUST | §9.3, §16.3 | T8.3b, T8.6b |
 | R15 | Short names are empty everywhere and `FileAlternateNameInformation` is `STATUS_OBJECT_NAME_NOT_FOUND`. | MUST | §16.3, App. E.3 | T8.3b, T8.6b |
-| R16 | `FileStandardInformation` and `FileAllInformation` report `DeletePending` as the service's `DeletePending` answers it, whichever open set the mark: a disposition set without POSIX semantics marks at once, delete on close when that open closes. A file with no link left reports 1 | MUST | §13, §16.3, RFC 14 §9.4 | T8.3a, T8.3b |
+| R16 | `FileStandardInformation` and `FileAllInformation` report `DeletePending` as the service's `DeletePending` answers it, whichever open set the mark: a disposition set without POSIX semantics marks at once, delete on close when that open closes. | MUST | §13, §16.3, RFC 14 §9.4 | T8.3a, T8.3b |
 | R17 | A buffer under a class's fixed part is `STATUS_INFO_LENGTH_MISMATCH`; variable data that does not fit is cut and answered `STATUS_BUFFER_OVERFLOW`, carried as a value of its own and never as a truncated success. A list of streams or extended attributes returns whole entries only. | MUST | §16.5, MS-SMB2 3.3.5.20.1, 3.3.5.20.2, MS-FSA 2.1.5.12 | T8.3b |
 | R18 | A class MS-FSCC does not document, and a query-only class on `SET_INFO`, is `STATUS_INVALID_INFO_CLASS`; a documented one that is not supported is `STATUS_NOT_SUPPORTED`. | SHOULD | MS-SMB2 3.3.5.20.1, 3.3.5.21.1 | T8.3b, T8.4b |
 | R19 | A query or set of a class that needs a right the open does not hold is `STATUS_ACCESS_DENIED`: read attributes for `Basic`, `All`, `NetworkOpen` and `AttributeTag` queries and write attributes for `Basic` sets; read and write EA for `FullEa`; `DELETE` for rename and disposition; write data for end of file and allocation. The open's right is the granted access its entry carries. | MUST | MS-SMB2 3.3.5.20.1, 3.3.5.21.1 | T8.3d, T8.3b, T8.4b, T8.5 |
@@ -542,7 +542,9 @@ internal/adapter/smb/
   - A stream open with `DELETE` sets disposition: `STATUS_NOT_SUPPORTED`, run when the service lists
     and creates streams (§9, O4). Catches the adapter deleting a stream.
   - `DispositionEx` with POSIX semantics on an open file: the name is gone before the close, and
-    `Standard` reports no link and `DeletePending` 1. Catches the flag dropped.
+    `Standard` reports no link and `DeletePending` 0. Catches the flag dropped.
+  - A `FullEa` list with a name or `Flags` MS-FSCC 2.4.16 does not allow, behind an entry that is well:
+    `STATUS_INVALID_EA_NAME`, no call. Catches a name stored that MS-FSA refuses.
   - A `FullEa` chain cut short: `STATUS_EA_LIST_INCONSISTENT` (MS-SMB2 3.3.5.21.1), no call. Catches the
     status of any other body that does not decode.
   - Fuzz the set inputs. Catches a panic on a short `FullEa` chain, and a refused set that changed the

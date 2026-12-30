@@ -202,6 +202,7 @@ const (
 	StatusNotifyEnumDir          = 0x0000010C
 	StatusBufferOverflow         = 0x80000005
 	StatusNoMoreEAs              = 0x80000012
+	StatusInvalidEaName          = 0x80000013
 	StatusEaListInconsistent     = 0x80000014
 	StatusStoppedOnSymlink       = 0x8000002D
 	StatusInvalidInfoClass       = 0xC0000003

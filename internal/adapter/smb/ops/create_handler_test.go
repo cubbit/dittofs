@@ -936,7 +936,7 @@ func TestCreateStoresExtendedAttributes(t *testing.T) {
 		eas  []createEA
 		want core.Status
 	}{
-		{"a name the store refuses", []createEA{ea("a\x00b", 1)}, statusObjectNameInvalid},
+		{"a name no attribute may have", []createEA{ea("a", 1), ea("a*b", 1)}, statusInvalidEaName},
 		{"values too large together", many, statusEaTooLarge},
 	} {
 		a := createRequest{createMessage: createMessage{Name: "f", DesiredAccess: readAttributes, CreateDisposition: makeNew}, Asked: createContexts{EAs: c.eas}}
