@@ -191,7 +191,7 @@ func (r serving) signInAgain(session uint64, kind SessionKind) {
 	was, _ := r.Find(session)
 	now := *was
 	now.Kind = kind
-	r.Renew(&now)
+	_ = r.Renew(&now)
 }
 
 func (r serving) end(session uint64) { _ = r.End(context.Background(), session, true) }
@@ -340,7 +340,7 @@ func TestASlowCleanupHoldsNoOtherSession(t *testing.T) {
 		if s, ok := r.Find(slow); !ok || s == nil {
 			t.Error("the session is not found before its cleanup is done")
 		}
-		if b.Bind(slow, nil) || r.Renew(&Session{ID: slow}) {
+		if b.Bind(slow, nil) || r.Renew(&Session{ID: slow}) == nil {
 			t.Error("a session that is ending is bound or signed in anew")
 		}
 		gone, cancel := context.WithCancel(t.Context())
@@ -389,7 +389,7 @@ func TestASessionInSetupEndsWithItsConnection(t *testing.T) {
 			if got, ok := r.Find(s.ID); !ok || got != nil {
 				t.Errorf("a session in setup is found as %v, %t; want nil, true", got, ok)
 			}
-			if b.Bind(s.ID, nil) || r.Renew(s) {
+			if b.Bind(s.ID, nil) || r.Renew(s) == nil {
 				t.Error("a session in setup is bound or signed in anew")
 			}
 			end(r, a, s.ID)
@@ -432,7 +432,7 @@ func TestARenewedSessionIsTheOneEnded(t *testing.T) {
 		t.Fatal("a session is set up with no bound on its lookups")
 	}
 	now := &Session{ID: id, Kind: SessionGuest}
-	if !r.Renew(now) {
+	if r.Renew(now) != nil {
 		t.Fatal("a session that is set up is not renewed")
 	}
 	if found, _ := r.Find(id); found != now || found.Ref() != ref || found.Addr != client || found.Trees != trees || found.Lookups != lookups {
@@ -531,6 +531,47 @@ func TestTheSessionsOfAnAddressStopAtAQuarterOfThePool(t *testing.T) {
 		t.Fatal(err)
 	}
 	started(t, b)
+}
+
+// A session signed in anew is charged for who its user is from then on, where that
+// takes more than before, and with no room for it stays the one it was. Catches a
+// charge that each sign-in adds to, one made for the address of nobody, and a session
+// renewed, or ended, where its new groups found no room.
+func TestASessionSignedInAnewIsChargedForWhoItIs(t *testing.T) {
+	room := resources.NewBudget("connection", 1<<16)
+	r := NewRegistry(new(atomic.Uint64), func() uint64 { return 0 }, room, func(context.Context, *Session, bool) {})
+	client := netip.MustParseAddr("192.0.2.1")
+	c := r.Connect(client)
+	first := started(t, c)
+	if !c.SetUp(Held{Session: first}) {
+		t.Fatal("the session is not set up")
+	}
+	alone, last := room.Reserved(), first
+	for _, tc := range []struct {
+		groups, charged int
+		err             error
+	}{{10, 10, nil}, {20, 20, nil}, {20, 20, nil}, {5, 20, nil}, {20, 20, nil}, {1000, 20, ErrTooManySessions}} {
+		s := &Session{ID: first.ID, Proof: groups(tc.groups)}
+		if err := r.Renew(s); !errors.Is(err, tc.err) {
+			t.Fatalf("signed in anew in %d groups: %v, want %v", tc.groups, err, tc.err)
+		} else if err == nil {
+			last = s
+		}
+		if got, want := room.Reserved()-alone, groups(tc.charged).IdentitySize(); got != want || room.Left(client) != 1<<14-alone-want {
+			t.Errorf("signed in anew in %d groups, it is charged %d bytes, with %d left to its address; want those of %d groups, %d", tc.groups, got, room.Left(client), tc.charged, want)
+		}
+		if got, _ := r.Find(first.ID); got != last {
+			t.Errorf("signed in anew in %d groups, the session is %+v, want %+v", tc.groups, got, last)
+		}
+	}
+	if err := r.End(t.Context(), first.ID, true); err != nil || room.Reserved() != 0 {
+		t.Errorf("once it ended, %v, %d bytes are charged; want none", err, room.Reserved())
+	}
+}
+
+// groups is what a sign-in established for a user in n groups.
+func groups(n int) *gss.Context {
+	return &gss.Context{Evidence: vfs.Evidence{SIDs: make([]vfs.SID, n)}}
 }
 
 // A connection that closed starts and binds nothing. Catches a request that
@@ -713,6 +754,14 @@ func TestThePreviousSessionIsTheSameUsers(t *testing.T) {
 			ended.are(t, tc.name)
 		}
 	}
+	var none endings
+	r := serving{endingWith(none.end)}
+	a := r.connect()
+	id := r.setUp(a, Held{})
+	s, _ := r.Find(id)
+	s.Proof.Evidence.Principal = user(1)
+	a.EndPrevious(t.Context(), id, s)
+	none.are(t, "a session that names itself")
 	synctest.Test(t, func(t *testing.T) {
 		var ended endings
 		answered := make(chan struct{})

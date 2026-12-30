@@ -123,6 +123,77 @@ func TestASessionInSetupWaitsAMinute(t *testing.T) {
 	})
 }
 
+// A sign-in anew that its client leaves off is given up 60 s after its last leg, and
+// its session serves on as it was. The leg that comes then has no sign-in to go on
+// with and fails. It takes no room from the 64 sessions in setup, and what it holds is
+// given back at once with its session, wherever that ends. Catches a session cut off
+// from a client that is slow to renew it, one the client cannot renew while others
+// sign in, and an exchange kept for a session that is gone.
+func TestASignInAnewThatIsLeftOff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		room := resources.NewBudget("connection", 1<<20)
+		var ended endings
+		r := NewRegistry(new(atomic.Uint64), func() uint64 { return 0 }, room, ended.end)
+		c := r.Connect(netip.Addr{})
+		s, tok := begun(t, c)
+		if _, _, _, err := c.SignIn(t.Context(), s.ID, nil, tok); err != nil {
+			t.Fatal(err)
+		}
+		s.Kind = SessionNull
+		if !c.SetUp(Held{Session: s}) {
+			t.Fatal("the session is not set up")
+		}
+		one := room.Reserved()
+		for range maxSetups {
+			begun(t, c)
+		}
+		// first is the client's token after a first leg on s.
+		first := func() []byte {
+			t.Helper()
+			init, newMech := anonymous()
+			tok, _, err := init.Step(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, done, err := c.SignInAnew(t.Context(), s.ID, newMech, tok)
+			if err != nil || done != nil {
+				t.Fatalf("a first leg = done %+v, %v; want another leg", done, err)
+			}
+			if tok, _, err = init.Step(t.Context(), out); err != nil {
+				t.Fatal(err)
+			}
+			return tok
+		}
+		_, newMech := anonymous()
+		late := first()
+		time.Sleep(time.Minute - time.Nanosecond)
+		if _, done, err := c.SignInAnew(t.Context(), s.ID, newMech, late); err != nil || done == nil {
+			t.Fatalf("a leg just before 60 s = done %+v, %v; want the sign-in over", done, err)
+		}
+		late = first()
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if h := c.Held(s.ID); h == nil || h.Session != s {
+			t.Fatalf("the session is held as %+v once its sign-in anew was left off, want as it was", h)
+		}
+		if got := room.Reserved(); got != one {
+			t.Errorf("%d bytes are charged after 60 s, want the session's %d", got, one)
+		}
+		if _, done, err := c.SignInAnew(t.Context(), s.ID, newMech, late); !errors.Is(err, vfs.ErrLogonFailure) {
+			t.Errorf("a leg after 60 s = done %+v, %v; want ErrLogonFailure", done, err)
+		}
+		first()
+		if err := r.End(t.Context(), s.ID, false); err != nil {
+			t.Error(err)
+		}
+		if got := room.Reserved(); got != 0 {
+			t.Errorf("%d bytes are charged once the session ended, want 0", got)
+		}
+		ended.are(t, "by then", ending{s.ID, false})
+		c.Close(t.Context())
+	})
+}
+
 // A sign-in that proves a user and agrees no key with the client fails, and leaves
 // no session: the null service answers every SignIn that way. Catches a session
 // whose keys derive from nothing, which anyone can sign for.
@@ -341,7 +412,7 @@ func TestIdentityGolden(t *testing.T) {
 		if c.sign || c.encrypt {
 			id = 1
 		}
-		if !e.ss.Renew(&Session{ID: id, Kind: c.kind, Proof: c.proof, Client: 6}) {
+		if e.ss.Renew(&Session{ID: id, Kind: c.kind, Proof: c.proof, Client: 6}) != nil {
 			t.Fatal("the session is not set up")
 		}
 		msg := asked(wire.CommandEcho, 0, 0, 0, id, nil)
@@ -380,7 +451,7 @@ func TestAnIdentityIsBuiltForEachRequest(t *testing.T) {
 	before := first
 	now := was
 	now.Proof = &gss.Context{Proof: vfs.ProofTicket, Evidence: vfs.Evidence{Name: "alice@CORP.EXAMPLE"}}
-	if !e.ss.Renew(&now) {
+	if e.ss.Renew(&now) != nil {
 		t.Fatal("the session is not set up")
 	}
 	second := call(1)
