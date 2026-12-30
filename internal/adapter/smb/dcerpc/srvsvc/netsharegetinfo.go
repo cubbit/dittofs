@@ -52,7 +52,7 @@ func (m *shareGetInfoReply) EncodeWire(_ core.Version, out *resources.Buf) error
 		writeStrings(w, m.level, *m.share)
 	}
 	w.Uint32(m.status)
-	return nil
+	return w.Err()
 }
 
 func (*shareGetInfoReply) MaxWire(core.Version) int { return 0 } // unused: the endpoint measures the encoded reply

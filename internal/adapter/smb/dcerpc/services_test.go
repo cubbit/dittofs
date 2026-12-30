@@ -1,9 +1,12 @@
 package dcerpc_test
 
 import (
+	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -12,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/oiweiwei/go-msrpc/msrpc/dtyp"
 	srvs "github.com/oiweiwei/go-msrpc/msrpc/srvs/srvsvc/v3"
@@ -113,8 +117,13 @@ func (p client) drain() []byte {
 // ask sends a request and leaves its answer on the pipe.
 func (p client) ask(opnum uint16, stub []byte) {
 	p.t.Helper()
+	p.write(requestOf(opnum, stub))
+}
+
+// requestOf is a request to call opnum with stub.
+func requestOf(opnum uint16, stub []byte) []byte {
 	b := append(le.AppendUint32(nil, uint32(len(stub))), 0, 0)
-	p.write(pduOf(typeRequest, append(le.AppendUint16(b, opnum), stub...)))
+	return pduOf(typeRequest, append(le.AppendUint16(b, opnum), stub...))
 }
 
 // answer is one call's: its response's stub, or its fault's status.
@@ -703,6 +712,144 @@ func TestEnumerationNeverOverrunsTheRoom(t *testing.T) {
 	}
 	if fits == 0 {
 		t.Fatalf("no share is listed in %d bytes", most)
+	}
+}
+
+// The enumerations of one write are answered from one list of the service's, a
+// refusal of it included, and the next write's from another. Nothing keeps the
+// list once the write returns.
+func TestAWritesEnumerationsShareOneList(t *testing.T) {
+	s, ids := serving(t, "first", "second")
+	faults := vfstest.Faults(s)
+	i := srvsvc.New(faults)
+	var kept any
+	state := i.State
+	i.State = func(c dcerpc.Client) any { kept = state(c); return kept }
+	p := dial(t, i, signedIn(s))
+	ask, err := ndr.Marshal(enumAt(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	three := bytes.Repeat(requestOf(opEnum, ask), 3)
+	write := func(what string, status uint32, names ...string) {
+		t.Helper()
+		p.write(three)
+		if !reflect.ValueOf(kept).Elem().IsZero() {
+			t.Errorf("%s: once the write returned its pipe keeps %+v, want nothing", what, kept)
+		}
+		all := answers(t, p.drain())
+		if len(all) != 3 {
+			t.Fatalf("%s: %d answers to three calls", what, len(all))
+		}
+		for i, a := range all {
+			var got srvs.ShareEnumResponse
+			decode(t, a.stub, &got)
+			if list := listed(t, &got); got.Return != status || !slices.Equal(list, names) {
+				t.Errorf("%s: call %d is answered %d and %q, want %d and %q", what, i+1, got.Return, list, status, names)
+			}
+		}
+	}
+	unavailable := func() { faults.Fail(vfs.OpListShares, vfs.ErrUnavailable) }
+
+	faults.Hold(vfs.OpListShares).Release() // the first call passes
+	unavailable()                           // and a second would fail
+	write("a write", success, "first", "second")
+	if got := faults.Disarm(); len(got) != 1 {
+		t.Error("the write's enumerations listed the shares more than once")
+	}
+	s.RemoveShare(t, ids[0])
+	write("a write after a share went", success, "second")
+	unavailable()
+	write("a write whose list is refused", internalError)
+	write("a write after it", success, "second")
+}
+
+// within is what c gives, or the test's end when it gives nothing for 10 seconds.
+func within[T any](t testing.TB, what string, c <-chan T) (v T) {
+	t.Helper()
+	select {
+	case v = <-c:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("waited 10 s for %s", what)
+	}
+	return v
+}
+
+// A write that its context ends keeps no list either.
+func TestAWriteThatEndsEarlyKeepsNoList(t *testing.T) {
+	s, _ := serving(t, "share")
+	faults := vfstest.Faults(s)
+	i := srvsvc.New(faults)
+	var kept any
+	state := i.State
+	i.State = func(c dcerpc.Client) any { kept = state(c); return kept }
+	p := dial(t, i, signedIn(s))
+	ask, err := ndr.Marshal(enumAt(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	two := bytes.Repeat(requestOf(opEnum, ask), 2)
+
+	held := faults.Hold(vfs.OpListShares)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	wrote := make(chan error, 1)
+	go func() { wrote <- p.Write(ctx, p.call, two) }()
+	within(t, "the write to list the shares", held.Reached())
+	cancel()
+	if err := within(t, "the write to end", wrote); !errors.Is(err, context.Canceled) {
+		t.Errorf("a write whose context ends returns %v, want context.Canceled", err)
+	}
+	if !reflect.ValueOf(kept).Elem().IsZero() {
+		t.Errorf("once the write returned its pipe keeps %+v, want nothing", kept)
+	}
+}
+
+// Two pipes of one interface each answer from a list of their own caller's,
+// though the write of one is still running when the other's enumerates.
+func TestPipesShareNoList(t *testing.T) {
+	s, _ := serving(t, "open")
+	s.AddShare(t, "closed", "/closed")
+	faults := vfstest.Faults(s)
+	i := srvsvc.New(faults)
+	first, second := dial(t, i, signedIn(s)), dial(t, i, keyless(s))
+	enum, err := ndr.Marshal(enumAt(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := ndr.Marshal(&srvs.GetInfoRequest{Level: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	held := faults.Hold(vfs.OpServerNames)
+	defer held.Release()
+	wrote := make(chan error, 1)
+	go func() {
+		wrote <- first.Write(t.Context(), first.call, slices.Concat(requestOf(opEnum, enum), requestOf(opServer, info), requestOf(opEnum, enum)))
+	}()
+	within(t, "the first pipe's write to ask for the server's name", held.Reached())
+
+	var got srvs.ShareEnumResponse
+	second.exchange(opEnum, enumAt(1), &got)
+	if list := listed(t, &got); !slices.Equal(list, []string{"open"}) {
+		t.Errorf("the second pipe is answered %q, want its own caller's list, open alone", list)
+	}
+	held.Release()
+	if err := within(t, "the first pipe's write to end", wrote); err != nil {
+		t.Fatal(err)
+	}
+	all := answers(t, first.drain())
+	if len(all) != 3 {
+		t.Fatalf("%d answers to three calls", len(all))
+	}
+	for _, n := range []int{0, 2} {
+		decode(t, all[n].stub, &got)
+		list := listed(t, &got)
+		slices.Sort(list)
+		if !slices.Equal(list, []string{"closed", "open"}) {
+			t.Errorf("call %d of the first pipe is answered %q, want closed and open", n+1, list)
+		}
 	}
 }
 

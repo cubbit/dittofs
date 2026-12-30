@@ -80,7 +80,7 @@ func newTrees(t *testing.T, newMem func(*testing.T) *memory.Service) *trees {
 	t.Helper()
 	rn := adaptertest.NewRunnerOver(t, newMem)
 	rn.Mem.OpenToEveryone(t)
-	f := &trees{Runner: rn, calls: &calls{Service: rn.Rec}, pool: resources.NewBudget("connection", 1<<20)}
+	f := &trees{Runner: rn, calls: &calls{Service: rn.Rec}, pool: resources.NewBudget("connection", 4<<20)}
 	f.table = Table(&Handlers{VFS: f.calls})
 	return f
 }

@@ -49,10 +49,16 @@ type Interface struct {
 	Pipe         string // as \pipe\<Pipe> names it
 	ID           UUID
 	Major, Minor uint16
-	Table        *core.OpTable // its calls by opnum, over ErrorTable
+	// Table is its calls by opnum, over ErrorTable. Each reply is encoded twice,
+	// to be measured and then held, to the same bytes, by a Writer whose Err the
+	// encoder returns.
+	Table *core.OpTable
 	// State makes what an open pipe keeps between its calls, each of which finds
 	// it in its core.Request's State; they run one at a time. nil: it keeps nothing.
 	State func(Client) any
+	// Wrote, where set, is given State's value as each Write returns, to drop what
+	// is kept for the calls of that Write alone.
+	Wrote func(state any)
 }
 
 // ErrorTable maps an interface's errors to the statuses of its faults: core's
@@ -161,10 +167,6 @@ func (e *Endpoint) stopped(ctx context.Context) error {
 // runs no request after the one that is running, and leaves the pipe broken, as
 // the rest of its bytes are gone.
 //
-// ponytail: the reply being encoded, up to a pipe's bound of it, is charged only
-// once it is held. Charge it as it is encoded when calls that run at once show in
-// a node's memory.
-//
 // ponytail: a call runs inside the Write that completes its request, so a slow
 // one holds that request and those after it on the pipe. Run it apart from the
 // Write when lookups show in a profile.
@@ -175,6 +177,9 @@ func (e *Endpoint) Write(ctx context.Context, c vfs.Call, b []byte) error {
 		return ctx.Err()
 	}
 	defer func() { e.turn <- struct{}{} }()
+	if e.iface.Wrote != nil {
+		defer e.iface.Wrote(e.state)
+	}
 	if err := ctx.Err(); err != nil {
 		return err // both were ready, and select took either
 	}
@@ -314,7 +319,7 @@ func (e *Endpoint) ack(h header, ptype uint8, address string, to binding, propos
 	for _, p := range proposed {
 		a.results = append(a.results, e.judge(&to, p, ptype == ptypeBindAck))
 	}
-	if err := e.reply(func(out *resources.Buf) { appendAck(out, ptype, h.callID, a) }); err != nil {
+	if err := e.answer(func(out *resources.Buf) error { return appendAck(out, ptype, h.callID, a) }); err != nil {
 		return err
 	}
 	e.binding = to
@@ -386,54 +391,58 @@ func (e *Endpoint) request(ctx context.Context, c vfs.Call, h header, r *Reader)
 
 // run runs a whole request as its row and holds its reply.
 func (e *Endpoint) run(ctx context.Context, c vfs.Call, h header, q request) error {
-	e.mu.Lock()
-	room := maxReply - (len(e.out) - e.read)
-	e.mu.Unlock()
-	room = min(room, e.left())
+	room := min(e.room(), e.left())
 	if room < faultLen {
 		return ErrLimit // whatever the call answered could not be held
 	}
-	var stub resources.Buf
-	ran, err := e.invoke(ctx, c, q, &stub, stubRoom(room, e.frag))
+	n, encode, ran, err := e.invoke(ctx, c, q, stubRoom(room, e.frag))
 	if err != nil {
 		status, _, _, _ := e.iface.Table.Errors.Map(err, e.iface.Table.Ops[uint32(q.opnum)], 0)
 		return e.fault(h, q.context, uint32(status), ran)
 	}
-	return e.reply(func(out *resources.Buf) { appendResponse(out, h.callID, q.context, stub.B, e.frag) })
+	return e.reply(responseSize(n, e.frag), func(b []byte) error {
+		stub := len(b) - n
+		if err := encode(&resources.Buf{B: b[stub:stub]}); err != nil {
+			return err
+		}
+		frameResponse(b, h.callID, q.context, n, e.frag)
+		return nil
+	})
 }
 
-// invoke runs q's row and encodes its reply into stub, which may take room
-// bytes. ran reports whether the handler was called.
+// invoke runs q's row, and answers its reply's length, which is at most room
+// bytes, and what encodes it. ran reports whether the handler was called.
 //
 // decision: arguments that leave bytes of the stub unread are accepted, as
 // Samba accepts them: a client may append a verification trailer (MS-RPCE
 // 2.2.2.13). Withdraw it if one is found to send calls whose tail matters.
-func (e *Endpoint) invoke(ctx context.Context, c vfs.Call, q request, stub *resources.Buf, room int) (ran bool, err error) {
+func (e *Endpoint) invoke(ctx context.Context, c vfs.Call, q request, room int) (n int, encode func(*resources.Buf) error, ran bool, err error) {
 	op := e.iface.Table.Ops[uint32(q.opnum)]
 	if op == nil {
-		return false, core.ErrNotSupported
+		return 0, nil, false, core.ErrNotSupported
 	}
 	inv, _, err := op.Decode(q.stub, 0)
 	if err != nil {
-		return false, fmt.Errorf("%w: %v", core.ErrDecode, err)
+		return 0, nil, false, fmt.Errorf("%w: %v", core.ErrDecode, err)
 	}
 	r := &core.Request{Call: c, Level: core.NeedsTree, State: e.state}
 	if _, err := inv.Bound(r, room); err != nil {
-		return false, err
+		return 0, nil, false, err
 	}
 	if err := inv.Resolve(r); err != nil {
-		return false, err
+		return 0, nil, false, err
 	}
 	if err := inv.Call(ctx, r); err != nil {
-		return true, err
+		return 0, nil, true, err
 	}
-	if err := inv.Encode(stub, 0); err != nil {
-		return true, err
+	encode = func(out *resources.Buf) error { return inv.Encode(out, 0) }
+	if n, err = measure(encode); err != nil {
+		return 0, nil, true, err
 	}
-	if len(stub.B) > room {
-		return true, core.ErrReplyTooBig
+	if n > room {
+		return 0, nil, true, core.ErrReplyTooBig
 	}
-	return true, nil
+	return n, encode, true, nil
 }
 
 // stubRoom is the longest stub whose response fits room bytes in fragments of
@@ -443,28 +452,57 @@ func stubRoom(room, frag int) int {
 }
 
 func (e *Endpoint) nak(h header, reason uint16) error {
-	return e.reply(func(out *resources.Buf) { appendBindNak(out, h.callID, reason) })
+	return e.answer(func(out *resources.Buf) error { return appendBindNak(out, h.callID, reason) })
 }
 
 func (e *Endpoint) fault(h header, context uint16, status uint32, ran bool) error {
-	return e.reply(func(out *resources.Buf) { appendFault(out, h.callID, context, status, ran) })
+	return e.answer(func(out *resources.Buf) error { return appendFault(out, h.callID, context, status, ran) })
 }
 
-// reply holds the PDUs write appends until they are read, or drops them when
-// the replies before them, or its connection's bytes, leave no room.
-func (e *Endpoint) reply(write func(*resources.Buf)) error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	out := resources.Buf{B: e.out}
-	write(&out)
-	err := ErrLimit
-	if len(out.B)-e.read <= maxReply {
-		err = e.take(len(out.B) - len(e.out))
-	}
+// answer replies with the PDU encode writes.
+func (e *Endpoint) answer(encode func(*resources.Buf) error) error {
+	n, err := measure(encode)
 	if err != nil {
-		e.out = out.B[:len(e.out)] // with the space it grew, so refusing the next copies nothing
 		return err
 	}
-	e.out = out.B
+	return e.reply(n, func(b []byte) error { return encode(&resources.Buf{B: b[:0]}) })
+}
+
+// reply holds the n bytes of PDUs write fills until they are read. They are
+// charged before their buffer is made, or refused, with ErrLimit, when the
+// replies before them, or its connection's bytes, leave no room.
+func (e *Endpoint) reply(n int, write func([]byte) error) error {
+	if n > e.room() {
+		return ErrLimit
+	}
+	if err := e.take(n); err != nil {
+		return err
+	}
+	held := false
+	defer func() {
+		if !held {
+			e.give(n)
+		}
+	}()
+	b := make([]byte, n)
+	if err := write(b); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(e.out) == 0 {
+		e.out = b
+	} else {
+		e.out = append(e.out, b...)
+	}
+	held = true
 	return nil
+}
+
+// room is what the replies not read leave of a pipe's bound. Only the Write
+// that holds the turn makes it less.
+func (e *Endpoint) room() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return maxReply - (len(e.out) - e.read)
 }

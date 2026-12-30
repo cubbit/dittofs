@@ -1237,9 +1237,19 @@ requests and replies together, of which the pipes of all its null and guest
 sessions hold at most 128 KiB. A pipe counts on the connection that opened it.
 Every byte a pipe holds is
 charged to the connection-state pool, and counts in its client address's quarter
-of it ([RFC 24 §4.5](rfc-24-resources.md#4.5%20Sessions%20and%20reply%20caches)). Past a
+of it ([RFC 24 §4.5](rfc-24-resources.md#4.5%20Sessions%20and%20reply%20caches)). A
+reply is measured and charged before it is encoded, so one with no room is never
+built. An open pipe is itself charged a fixed 1 KiB in the same way, from its
+`CREATE` until it closes, apart from the bounds on bytes above. Past a
 bound the answer is `STATUS_INSUFFICIENT_RESOURCES`, except that
 `NetShareEnumAll` returns the shares that fit with `ERROR_MORE_DATA`.
+
+**One write lists the shares once.** The `NetShareEnumAll` calls that one `WRITE`
+or transceive completes are answered from one `ListShares`, a refusal of it
+included. The next one asks again, so a share or a policy that changed shows
+then, and nothing keeps the list in between. The list is charged to no pool: it is
+as long as the installation's shares, and a pipe has one at most, while its write
+runs.
 
 > decision: the figures cover what clients send. smbtorture's ceiling test
 > opens 514 pipes, and 2 MiB holds one full request and reply with room over.
@@ -1247,7 +1257,8 @@ bound the answer is `STATUS_INSUFFICIENT_RESOURCES`, except that
 > credentials. New connections are charged to the same pool, 512 MiB on an 8 GiB
 > node, and one address holds at most 1,024 connections: at 2 MiB each their
 > pipes could fill it, and at 128 KiB they take a quarter of it. A signed-in
-> client's stop at its address's quarter too. Raise a figure when a supported client is refused by it.
+> client's stop at its address's quarter too, and so do the pipes themselves,
+> whoever opened them. Raise a figure when a supported client is refused by it.
 
 **What one session's lookups ask is bounded.** A lookup of a SID or a name that
 finds no principal counts against its session, whether `lsarpc` or a security

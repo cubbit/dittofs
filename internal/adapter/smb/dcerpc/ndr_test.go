@@ -48,10 +48,29 @@ func TestNDRReadsItsLayout(t *testing.T) {
 	}
 }
 
-// A Writer aligns from where its buffer ended, not from the buffer's start.
+// A Writer aligns from where its buffer ended, not from the buffer's start, and
+// its padding is zeros whatever the buffer held. With no room for the last byte it
+// writes no byte past the room there is, and says how long the whole is.
 func TestNDRWritesItsLayout(t *testing.T) {
-	out := resources.Buf{B: []byte{0xFF}}
-	w := NewWriter(&out)
+	stale := bytes.Repeat([]byte{0xFF}, 1+len(ndrVector))
+	out := resources.Buf{B: stale[:1]}
+	if err := writeVector(&out); err != nil {
+		t.Fatal(err)
+	}
+	want(t, "the structure", out.B[1:], ndrVector)
+
+	short := resources.Buf{B: make([]byte, 1, len(ndrVector))}
+	err := writeVector(&short)
+	if n, ok := errors.AsType[tooShort](err); !ok || int(n) != len(ndrVector) {
+		t.Errorf("a buffer a byte short is refused %v, want for the %d bytes there are", err, len(ndrVector))
+	}
+	if cap(short.B) != len(ndrVector) {
+		t.Errorf("a buffer of %d bytes has %d once it was too short, want it as it was", len(ndrVector), cap(short.B))
+	}
+}
+
+func writeVector(out *resources.Buf) error {
+	w := NewWriter(out)
 	w.Uint16(0x1234)
 	w.Pointer(true)
 	w.Pointer(false)
@@ -63,7 +82,7 @@ func TestNDRWritesItsLayout(t *testing.T) {
 	for i := range uint16(3) {
 		w.Uint16(i + 1)
 	}
-	want(t, "the structure", out.B[1:], ndrVector)
+	return w.Err()
 }
 
 // What NDR does not allow is refused, and every read after it is empty.

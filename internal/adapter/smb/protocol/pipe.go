@@ -56,7 +56,7 @@ type waiter struct {
 
 // OpenPipe opens a pipe to i for the session of a request that came on conn, nil
 // where a handler runs with no connection. dcerpc.ErrTooMany is a connection with
-// no place for it. The caller enters it in Files, or closes it.
+// no place for it, or a pool that cannot charge it. The caller enters it in Files, or closes it.
 func (s *State) OpenPipe(conn *core.Conn, i dcerpc.Interface) (*Pipe, error) {
 	var addr netip.Addr
 	if conn != nil {

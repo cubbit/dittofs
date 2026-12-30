@@ -3884,7 +3884,7 @@ adapter each entry point is one handler, making the calls its row lists:
 | NFSv4 `SECINFO`, `SECINFO_NO_NAME` | `nfs/ops/v4/secinfo.go` | `SecInfo` | nothing |
 | SMB `net use` | `TREE_CONNECT`: `smb/ops/tree_connect.go` | `Root(name)` → root handle, share info; then `StatFS` → the share's ID, file id digest, fold rule and name rule | tree ID → root handle, share ID, digest, fold rule and name rule, in the session (§4.7) |
 | SMB tree connect to `IPC$` | `TREE_CONNECT`: the same file | none: `IPC$` is the adapter's RPC endpoint, not a share, and reaches no file | tree ID marked as the pipe endpoint |
-| SMB share list | srvsvc `NetShareEnumAll` over `IPC$` (§3.1): `smb/dcerpc/srvsvc/netshareenum.go`; `NetShareGetInfo`: `netsharegetinfo.go` | `ListShares`; for `NetShareGetInfo`, filtered by name | nothing |
+| SMB share list | srvsvc `NetShareEnumAll` over `IPC$` (§3.1): `smb/dcerpc/srvsvc/netshareenum.go`; `NetShareGetInfo`: `netsharegetinfo.go` | `ListShares`, once for the `NetShareEnumAll` calls one write completes; for `NetShareGetInfo`, filtered by name | nothing past that write |
 
 **Finding it in the code.** Each entry is a file named after its wire
 operation, and the entry methods — `Root`, `SecInfo`, `ListShares` — are called
@@ -3926,7 +3926,9 @@ What follows from the service owning it:
   writes them.
 - **No share list in the adapter.** A share added, removed or re-pathed reaches
   every protocol through the service's next call, with nothing to refresh,
-  subscribe to or invalidate here.
+  subscribe to or invalidate here. srvsvc keeps one answer for the write that
+  asked for it, and drops it when that write returns
+  ([RFC 22 §5.2](rfc-22-smb.md#5.2%20IPC%24%20and%20the%20RPC%20services)).
 
 Tests: each entry handler is tested against the in-memory service (§7.2),
 which proves it answers from the service and maps each error, injected by the

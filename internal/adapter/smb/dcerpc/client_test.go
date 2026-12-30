@@ -209,7 +209,7 @@ func (m *blob) EncodeWire(_ core.Version, out *resources.Buf) error {
 	w := NewWriter(out)
 	w.Count(len(m.b))
 	w.Bytes(m.b...)
-	return nil
+	return w.Err()
 }
 func (*blob) MaxWire(core.Version) int { return 0 }
 func (m *blob) IsZero() bool           { return m.b == nil }
@@ -224,8 +224,9 @@ func (m *number) DecodeWire(b []byte, _ core.Version) (int, error) {
 }
 
 func (m *number) EncodeWire(_ core.Version, out *resources.Buf) error {
-	NewWriter(out).Uint32(m.n)
-	return nil
+	w := NewWriter(out)
+	w.Uint32(m.n)
+	return w.Err()
 }
 func (*number) MaxWire(core.Version) int { return 4 }
 func (m *number) IsZero() bool           { return m.n == 0 }
@@ -234,8 +235,9 @@ func (m *number) IsZero() bool           { return m.n == 0 }
 type raw struct{ b []byte }
 
 func (m *raw) EncodeWire(_ core.Version, out *resources.Buf) error {
-	NewWriter(out).Bytes(m.b...)
-	return nil
+	w := NewWriter(out)
+	w.Bytes(m.b...)
+	return w.Err()
 }
 func (*raw) MaxWire(core.Version) int { return 0 }
 func (m *raw) IsZero() bool           { return m.b == nil }
@@ -300,7 +302,8 @@ type pipe struct {
 }
 
 // newEndpoint is a pipe on a connection of its own, which has to be charged for
-// exactly the bytes it holds when the test ends, and for none once it is closed.
+// itself and exactly the bytes it holds when the test ends, and for nothing once
+// it is closed.
 func newEndpoint(t testing.TB, i Interface) *Endpoint {
 	pool := resources.NewBudget("connection", 64<<20)
 	e, err := new(Pipes).Open(i, Client{Pool: pool})
@@ -312,7 +315,7 @@ func newEndpoint(t testing.TB, i Interface) *Endpoint {
 		if e.call != nil {
 			holds += len(e.call.stub)
 		}
-		if got := pool.Reserved(); got != int64(holds) {
+		if got := pool.Reserved() - pipeCharge; got != int64(holds) {
 			t.Errorf("a pipe that holds %d bytes is charged %d", holds, got)
 		}
 		if first, again := e.Close(), e.Close(); !first || again || pool.Reserved() != 0 {

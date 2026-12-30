@@ -62,7 +62,7 @@ type lookupNames3Reply struct{ lookupReply }
 
 // EncodeWire writes an unknown name's SID as null (MS-LSAT 3.1.4.5).
 func (m *lookupNames3Reply) EncodeWire(_ core.Version, out *resources.Buf) error {
-	m.encode(out, func(w *dcerpc.Writer, e entry) {
+	return m.encode(out, func(w *dcerpc.Writer, e entry) {
 		w.Pointer(e.use != typeUnknown)
 		w.Uint32(uint32(e.domain)) //nolint:gosec // -1 is all ones on the wire
 		w.Uint32(0)                // the flags: found by its own name, in no forest trusted (MS-LSAT 2.2.25)
@@ -71,7 +71,6 @@ func (m *lookupNames3Reply) EncodeWire(_ core.Version, out *resources.Buf) error
 			writeSID(w, e.sid)
 		}
 	})
-	return nil
 }
 
 // lookupNames3 answers the SIDs of q's names. One no principal has fails no

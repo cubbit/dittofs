@@ -174,7 +174,7 @@ func (m *lookupReply) IsZero() bool {
 // encode writes the reply, whose entries fields and then referent write.
 //
 // A refused call answers no domains and no entries (MS-LSAT 3.1.4.9).
-func (m *lookupReply) encode(out *resources.Buf, fields, referent func(*dcerpc.Writer, entry)) {
+func (m *lookupReply) encode(out *resources.Buf, fields, referent func(*dcerpc.Writer, entry)) error {
 	w := dcerpc.NewWriter(out)
 	ran := m.status == statusSuccess || m.status == statusSomeNotMapped || m.status == statusNoneMapped
 	w.Pointer(ran)
@@ -209,6 +209,7 @@ func (m *lookupReply) encode(out *resources.Buf, fields, referent func(*dcerpc.W
 	}
 	w.Uint32(m.mapped)
 	w.Uint32(m.status)
+	return w.Err()
 }
 
 // add answers the next entry as the account name of the domain, or as unknown,

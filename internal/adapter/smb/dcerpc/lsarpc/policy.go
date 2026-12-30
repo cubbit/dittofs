@@ -170,9 +170,13 @@ type openReply struct {
 
 func (m *openReply) EncodeWire(_ core.Version, out *resources.Buf) error {
 	w := dcerpc.NewWriter(out)
+	m.write(w)
+	return w.Err()
+}
+
+func (m *openReply) write(w *dcerpc.Writer) {
 	w.Bytes(m.handle[:]...)
 	w.Uint32(m.status)
-	return nil
 }
 
 func (*openReply) MaxWire(core.Version) int { return 0 } // unused: the endpoint measures the encoded reply
@@ -223,13 +227,14 @@ type openPolicy3Reply struct{ openReply }
 
 // EncodeWire says the server has none of the features the revision information
 // names: each is of a call that is not served.
-func (m *openPolicy3Reply) EncodeWire(v core.Version, out *resources.Buf) error {
+func (m *openPolicy3Reply) EncodeWire(_ core.Version, out *resources.Buf) error {
 	w := dcerpc.NewWriter(out)
 	w.Uint32(revision) // the version
 	w.Uint32(revision) // the union's tag
 	w.Uint32(revision) // the revision
 	w.Uint32(0)        // the features
-	return m.openReply.EncodeWire(v, out)
+	m.write(w)
+	return w.Err()
 }
 
 func openPolicy3(_ context.Context, r *core.Request, q openPolicy3Request) (openPolicy3Reply, error) {
