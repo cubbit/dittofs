@@ -27,6 +27,7 @@ const (
 	ntlmUnicode             uint32 = 0x00000001
 	ntlmRequestTarget       uint32 = 0x00000004
 	ntlmSign                uint32 = 0x00000010
+	ntlmSeal                uint32 = 0x00000020
 	ntlmNTLM                uint32 = 0x00000200
 	ntlmDomainSupplied      uint32 = 0x00001000
 	ntlmWorkstationSupplied uint32 = 0x00002000
@@ -43,11 +44,12 @@ const (
 
 // ntlmSupported are the flags a CHALLENGE answers when the client asks for
 // them, and ntlmAlways those every CHALLENGE carries (MS-NLMP 3.2.5.1.1).
-// Sealing is not among them: SMB 3 encrypts with its own keys, and nothing
-// else signs in through this mechanism. Linux refuses a CHALLENGE without the
+// Nothing here seals, since SMB 3 encrypts with its own keys, but the flag is
+// answered as MS-NLMP 2.2.2.5 has it: Samba's client asks for it when it must
+// encrypt, and refuses a CHALLENGE without it. Linux refuses one without the
 // 128-bit flag it asked for.
 const (
-	ntlmSupported = ntlmSign | ntlmExtendedSecurity | ntlmVersion | ntlm128 | ntlmKeyExchange | ntlm56
+	ntlmSupported = ntlmSign | ntlmSeal | ntlmExtendedSecurity | ntlmVersion | ntlm128 | ntlmKeyExchange | ntlm56
 	ntlmAlways    = ntlmUnicode | ntlmRequestTarget | ntlmNTLM | ntlmAlwaysSign | ntlmTargetInfo
 )
 
