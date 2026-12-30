@@ -82,10 +82,10 @@ func (fs *Filesystem) Lookup(ctx context.Context, c vfs.Call, dir vfs.Handle, na
 // present throughout is listed once, before or after it. The caller needs
 // list on dir; an entry's handle and File are filled only for a caller who
 // may also traverse it, as Lookup would refuse them the same, and a caller
-// who may not gets names and numbers alone, each number the one its entry
-// row carries. Each File is joined with the engine's overlay, as GetAttr's.
-// An entry listing hides from the caller is left out and does not count
-// toward max.
+// who may not gets names, types and numbers alone, each type and number the
+// one its entry row carries. Each File is joined with the engine's overlay, as
+// GetAttr's. An entry listing hides from the caller is left out and does not
+// count toward max.
 //
 // ponytail: a page reads past every hidden entry until it is full or dir
 // ends, so one call may read a whole directory of them. End a page early,
