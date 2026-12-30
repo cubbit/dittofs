@@ -23,9 +23,9 @@ type Status uint32
 //
 // A zero Status is success in every protocol here, and a NotFailure row's
 // status is one its protocol counts as no failure for the operations it
-// names. Every other status is a failure, which ends a compound there and,
-// from an operation marked FailsRelated, fails the related members of a chain
-// after it (RFC 20 §4.3).
+// names. Every other status is a failure, which ends a compound there. It
+// fails the related members of a chain after it where the operation is marked
+// FailsRelated or the router refused the request (RFC 20 §4.3).
 type ErrorTable struct {
 	fault Status
 	rows  []ErrorRow // most specific first

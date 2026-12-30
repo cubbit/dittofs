@@ -67,8 +67,8 @@ func TestAChainOfEchoesIsAnswered(t *testing.T) {
 
 // A CANCEL alone or in a chain is answered nothing, and the ECHOs around it run:
 // a related one after it starts from no request, so it runs too, where one after
-// a TREE_CONNECT that failed is answered that failure (MS-SMB2 3.3.5.2.7.2,
-// 3.3.5.16, RFC 22 §16.5).
+// a TREE_CONNECT refused for having no session is refused for the same (MS-SMB2
+// 3.3.5.2.7.2, 3.3.5.16, RFC 22 §16.5).
 // Catches a CANCEL that ends its chain, or that a related member takes for a
 // failure.
 func TestAnEchoRunsAfterACancel(t *testing.T) {

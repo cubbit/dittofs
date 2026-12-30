@@ -154,6 +154,20 @@ func TestARelatedCloseIsAnsweredForItsChainsFile(t *testing.T) {
 	}
 }
 
+// A CLOSE that comes plain on the encrypting share its chain connected is refused, and
+// hands that on to a related ECHO, which needs no tree and would run (RFC 20 §4.3).
+// Catches a chain that runs on past a request the router refused.
+func TestARequestTheRouterRefusesFailsItsChain(t *testing.T) {
+	d, mem := withPassword(t)
+	mem.SMBFlags(t, mem.Store.Share.ID, vfs.SMBEncrypt)
+	c := signIn(t, mem, d.Budgets)
+
+	rs := c.chain(message{cmdTreeConnect, treeConnect(`\\nas\` + mem.Store.Share.Name)}, closing(chained), message{cmdEcho, empty})
+	if rs[0].Status != statusOK || rs[1].Status != statusAccessDenied || rs[2].Status != statusAccessDenied {
+		t.Errorf("TREE_CONNECT, a plain CLOSE and an ECHO are answered %+v, want a success and STATUS_ACCESS_DENIED twice", rs)
+	}
+}
+
 // A copy or a clone onto a range of the same file that overlaps its source is
 // refused, whichever tree each open is on, and changes nothing. One onto a range
 // that touches it is made. Catches one file not known as such across trees.
