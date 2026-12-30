@@ -201,7 +201,7 @@ before a share can be mounted, and that wait is S3.
   has landed.
 - The E2E green epic waits for adapters that serve through the node.
 - Epic 9, the provisioning file, added after epics 1 to 8 had landed, when the user moved
-  RFC 13 §2.4 into v1.0 (#4282): it builds on all of them, on track B.
+  RFC 13 §2.4 into v1.0-rc (#4282): it builds on all of them, on track B.
 
 RFC 23's suites paragraph puts every check in `unit`, `e2e` and `e2e/kerberos`. None of those keeps a
 `known.yaml`, so no test lands red: each lands green with the epic that makes it pass. A middle epic
@@ -419,7 +419,7 @@ registers no suite and no group, and changes no `lint-go` tag.
 | E5 🔀 | Accounts and sign-in | on RFC 18 §8.1's interface (X1, X2): resumable `dfs init`, `dfs`'s `reset-admin`, tokens, sessions, roles, throttling, first password, signing key and its retention, their wire types | 10 | 25.5 | C | E6 (partly), E7; X3 (partly); the RFC 13 plan's S4 (#4059, `dfs init`) |
 | E6 | The CLI | `login` and the rebuilt `dfsctl` on epic 4's client, generated reference | 6 | 11.5 | A | E7 |
 | E7 🔀 | Integration | RFC 23 §12's single-node rows through the API, the harness's server fixture, the guides and `CLAUDE.md` | 7 | 12 | team | E8 (partly), E9 |
-| E8 🔀 | E2E green | the e2e helpers rebuilt on the new client, the e2e rows over NFS, the #3714 filter's entries removed; its SMB parts deferred to v1.1 (§6.1) | 11 | 15.5 | team | — |
+| E8 🔀 | E2E green | the e2e helpers rebuilt on the new client, the e2e rows over NFS, the #3714 filter's entries removed; its SMB parts deferred to v1.0 (§6.1) | 11 | 15.5 | team | — |
 | E9 | The provisioning file | RFC 13 §2.4's file applied through the API at start, on `:reload-provisioning` and on a signal; managed records refused `409` `managed`; removal, prune and the retired marker; its series, condition and node report; RFC 13 §9's provisioning rows | 10 | 31.5 | B | — |
 | | **Total** | | **86** | **213.5** | | |
 
@@ -657,7 +657,7 @@ decision.
 - **Applied by** epic 1. Who turns each back on:
   - epic 8 rebuilds the setup that drives v1's `dfsctl` and configuration (`test/harness/env.sh`'s
     `stack_dev_user`, `test/posix/setup-posix.sh`, the SMB-conformance bootstrap, `test/scenarios`)
-    on the new CLI, and removes the entries of `pjdfstest` and `bench-smoke`, and in v1.1 `fio-verify`'s;
+    on the new CLI, and removes the entries of `pjdfstest` and `bench-smoke`, and in v1.0 `fio-verify`'s;
     `setup-posix.sh` is gone, as `pjdfstest` starts through epic 7's fixture, and the
     SMB-conformance bootstrap is RFC 22's; `clients`, whose Linux cell mounts over SMB, goes
     with SMB to RFC 22's plan's epic 15, a row of §6.1;
@@ -1620,8 +1620,8 @@ The epic's breakdown, [`rfc-23-control-plane-epic8.md`](rfc-23-control-plane-epi
 source for its subtasks. The helpers, the e2e paths and the scripts start before S3, and the
 second-user CLI row once epic 7's T7.4 is in; the fixture serving NFS, the mount rows and
 the data-path cells wait for S3. "§2.2 order"'s adapter clause is held in `unit` by RFC 20's plan's
-epic 7, so it is not this epic's. Its SMB parts wait for SMB, which ships in v1.1: two rows of §6.1.
-Its cells on the `badger-s3` profile wait for RFC 8's second part, which ships in v1.1 too: its
+epic 7, so it is not this epic's. Its SMB parts wait for SMB, which ships in v1.0: two rows of §6.1.
+Its cells on the `badger-s3` profile wait for RFC 8's second part, which ships in v1.0 too: its
 T8.10, while T8.5 and T8.9 run on `badger`.
 
 **Owns:** RFC 23 §12's e2e rows.
@@ -1652,7 +1652,7 @@ T8.10, while T8.5 and T8.9 run on `badger`.
 
 **Epic 9 estimate: 10 subtasks, 31.5 man-days.**
 
-The user moved the provisioning file into v1.0 (#4282) after epics 1 to 8 had landed, so this epic
+The user moved the provisioning file into v1.0-rc (#4282) after epics 1 to 8 had landed, so this epic
 builds on all of them and on X3. Its breakdown,
 [`rfc-23-control-plane-epic9.md`](rfc-23-control-plane-epic9.md), is the source for its subtasks.
 It is this plan's rather than the RFC 13 plan's because the file is applied through the API's
@@ -1782,7 +1782,7 @@ What this plan knowingly does not build. Each row indexes the section that defer
 | OpenID Connect sign-in (RFC 23 §5.5) and `dfsctl login`'s `--oidc` (header, O2, §7) | needs RFC 18 §8.2's `VerifyToken` | unowned; the RFC 18 plan (#4058) defers it too | a plan takes RFC 18 §8.2 |
 | `TokenVerifier.VerifyToken`, identity's check of an OpenID Connect ID token for sign-in (RFC 23 §5.5, RFC 18 §8.2) | identity's, and the API's OpenID Connect sign-in waits on it | the RFC 18 plan's OpenID Connect epic, which it has not yet added: its ledger holds `TokenVerifier` unowned | that epic |
 | A remote store's audit change and tag covering its other settings (RFC 23 §4.4, §6): the audit record of `PATCH /stores/{id}` holds only the endpoint and the credential, so one changing only other settings records no change, and a write through `PUT /stores/{id}/settings/{key}` moves no store ETag (`res_stores.go`'s `ponytail:`) | a write's transaction reads a setting by its key only, and a remote store has no record of its own; a PATCH writes the endpoint again, so its own tag moves | unowned | `ControlPlaneTx` can list a scope, or RFC 16 gives a remote store its own record |
-| `rehome` and the move resource; the "§4.4 background field" row; RFC 16's `Retired` marker, whole (its record, its write by a move's release, and the provisioning apply's report of a retired record and of an item referring to one, epic 9's R29), since no v1.0 path deletes a managed record by an allowed operation, RFC 13 §9's "§2.4 all or nothing" moved-namespace half and "§2.4 system fields"' re-home half (header, O2, §1.4; epic 9 §1.2) | RFC 27 has no implementation | RFC 27's plan | that plan adds the verbs as route-table rows and runner kinds |
+| `rehome` and the move resource; the "§4.4 background field" row; RFC 16's `Retired` marker, whole (its record, its write by a move's release, and the provisioning apply's report of a retired record and of an item referring to one, epic 9's R29), since no v1.0-rc path deletes a managed record by an allowed operation, RFC 13 §9's "§2.4 all or nothing" moved-namespace half and "§2.4 system fields"' re-home half (header, O2, §1.4; epic 9 §1.2) | RFC 27 has no implementation | RFC 27's plan | that plan adds the verbs as route-table rows and runner kinds |
 | A new namespace's first claim (RFC 23 §3.2, §4.6); every namespace answers held (O2, §4.3's `ponytail:`) | RFC 27's `Claim` does not exist | RFC 9's plan (D4, E10: first-claim operation, claim record/codec, `Claim` gate and `:accept-copy`; RFC 27's remaining move and re-home rules stay its plan's) | RFC 9's E10 lands |
 | `rebuild-index`, `rebuild-reverse-index` (header, O2) | RFC 9 has no implementation | RFC 9's plan | that plan adds the verbs |
 | The snapshot resource, and snapshot policies in the provisioning file (RFC 13 §2.4) (header, O2; epic 9 §1.2) | RFC 12 has no implementation | RFC 12's plan | that plan adds the resource |
@@ -1812,7 +1812,7 @@ What this plan knowingly does not build. Each row indexes the section that defer
 | Server-sent changes, a watch (RFC 23 §13 item 3, §7) | open in the RFC | unowned | the operator moves onto the new wire shapes |
 | Signalling parked long polls instead of a per-second re-read (§4.3's `ponytail:`) | one read per parked poll per second | unowned | parked polls near RFC 23 §4.3's bound show in a profile |
 | Per-kind sweep schedules (§4.3's `ponytail:`) | one pass per kind per interval | unowned | a profile shows the sweep |
-| A namespace's drain once its last share is removed, RFC 16 §2.3.2's step 7 (epic 2's D9) | it runs RFC 9 §7.6's gate, which GC owns, and the drain mark it writes has no reader until GC exists; after step 6 nothing names the namespace, so GC must find one removed before it lands by a one-time scan of the `NS‖` records against every share's `nsg`. RFC 9's plan takes this row and drops the scan: no namespace removed before GC exists is carried, since v1.0→v1.1 upgrades are unsupported there (§6.1) | RFC 9's plan | GC is built |
+| A namespace's drain once its last share is removed, RFC 16 §2.3.2's step 7 (epic 2's D9) | it runs RFC 9 §7.6's gate, which GC owns, and the drain mark it writes has no reader until GC exists; after step 6 nothing names the namespace, so GC must find one removed before it lands by a one-time scan of the `NS‖` records against every share's `nsg`. RFC 9's plan takes this row and drops the scan: no namespace removed before GC exists is carried, since v1.0-rc→v1.0 upgrades are unsupported there (§6.1) | RFC 9's plan | GC is built |
 | A deleted namespace's prefix stays taken until its drain finishes (the create's prefix overlap check, RFC 23 §3.3) | the prefix is freed at once, with the record, so a new namespace may take it while the old one's objects remain, and a drain of the old namespace could sweep the new one's objects | RFC 9's plan, with the drain | the drain mark lands |
 | An exported `node.Records` interface (RFC 23 §2.1) | the node holds kvstore's views directly, and epic 2's `Store.Nodes()` serves its reads and background calls; an interface with one implementation is a stub | unowned | a second implementation, such as a multi-node test's |
 | `node.Config.Transport` (RFC 23 §2.1, epic 1's D2) | it is nil on one node, and nothing reads it | RFC 15, with the cluster rows | a second node |
@@ -1823,8 +1823,8 @@ What this plan knowingly does not build. Each row indexes the section that defer
 | `§3.2 delete`'s 10⁵ files: epic 7's T7.2 seeds 50 (epic 7's R3, the `ponytail:` on `ContinueShardRemoval`) | the runner now runs a step again at once while it reports work left, but each batch of step 4 rescans from the share's first file key over the rows earlier batches deleted, so the drop grows with the square of the files: under `-race` 4000 files do not end inside the crash row's 60 s child bound | unowned | the shard's drop keeps its last key in the rm row, ending the quadratic rescan |
 | v1's deleted e2e tests of a protocol's own behaviour (sessions, delegations, locks, leases, Kerberos, squash, NLM, the port mapper, the cross-protocol tests), not brought back by epic 8 (its D1) | `e2e` keeps no known file, so a test lands only green, and green needs the protocol's handlers | RFC 21's plan's epic 16 (NFS); RFC 22's plan's epic 16 (SMB, cross-protocol); the RFC 18 plan's epic 9 (squash, Kerberos identity) | each epic, on epic 8's helpers |
 | The SMB-conformance shares file's per-share options (`encrypt-data`, `access-based-enumeration`, …) applied as share settings by the server fixture (epic 8's §1.2) | they bootstrap `smbtorture` and `wpts`, and their keys wait on X3 | RFC 22's plan's epic 15 | X3, and `smbtorture` out of the filter |
-| Epic 8's e2e rows over SMB: RFC 23 §12's "§3.2 create admits nobody", "§3.5 grants"' admission half and "§5.1 roles grant nothing" with NTLM (its T8.7, whole) and with Kerberos (T8.8's SMB half), the bootstrap administrator's own SMB mount among them, on a `MountSMB` helper and the admission table's SMB columns (T8.1's SMB part) (epic 8's §1.2) | SMB ships in release v1.1 (the user's decision, 2026-11-25) | RFC 22's plan's epic 16, its `e2e` rows (T16.4), on epic 8's helpers | `post-v1`, due in v1.1: RFC 22's plan's S7, the node serves SMB, and its epic 15's SMB fixture; S6b for the Kerberos half |
-| The server fixture serving SMB, `{smb-port}` read from the adapter's status (epic 8's T8.5), and the `clients` cell, whose Linux cell mounts over SMB, out of the `feat/storage-v2` filter (T8.9's; D9) (epic 8's §1.2) | SMB ships in release v1.1 (the user's decision, 2026-11-25) | RFC 22's plan's epic 15, which turns the SMB suites on | `post-v1`, due in v1.1: RFC 22's plan's S7, the node serves SMB |
+| Epic 8's e2e rows over SMB: RFC 23 §12's "§3.2 create admits nobody", "§3.5 grants"' admission half and "§5.1 roles grant nothing" with NTLM (its T8.7, whole) and with Kerberos (T8.8's SMB half), the bootstrap administrator's own SMB mount among them, on a `MountSMB` helper and the admission table's SMB columns (T8.1's SMB part) (epic 8's §1.2) | SMB ships in release v1.0 (the user's decision, 2026-11-25) | RFC 22's plan's epic 16, its `e2e` rows (T16.4), on epic 8's helpers | `post-v1`, due in v1.0: RFC 22's plan's S7, the node serves SMB, and its epic 15's SMB fixture; S6b for the Kerberos half |
+| The server fixture serving SMB, `{smb-port}` read from the adapter's status (epic 8's T8.5), and the `clients` cell, whose Linux cell mounts over SMB, out of the `feat/storage-v2` filter (T8.9's; D9) (epic 8's §1.2) | SMB ships in release v1.0 (the user's decision, 2026-11-25) | RFC 22's plan's epic 15, which turns the SMB suites on | `post-v1`, due in v1.0: RFC 22's plan's S7, the node serves SMB |
 | `test/scenarios`' calls of `store block gc`, `reclaim`, `audit-refcounts`, `trash` and `stats call`, which no v2 command serves (epic 8's T8.4); `system drain-uploads` waits with the syncer's row and `share snapshot` with the snapshot resource's | RFC 23 names no GC, trash or statistics action or resource | GC's: RFC 9, with the syncer's row; the rest unowned | GC's: GC is built; the rest: an RFC names a trash or statistics resource |
 
 ## 7. RFC coverage

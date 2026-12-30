@@ -56,7 +56,7 @@ D9); epic 22, which burns the rows down over the real journal once S6 lands.
 
 **Offload rows' known file (epic 12's D9):** epic 12's rows run in the `engine-offload` suite under
 the `engine_offload` build tag, and their entries live in `test/engine/offload-known.yaml`, not
-`test/engine/known.yaml`, which keeps v1.0's entries. Where this document rewrites or removes the
+`test/engine/known.yaml`, which keeps v1.0-rc's entries. Where this document rewrites or removes the
 `known.yaml` entry of an epic 12 row, read `offload-known.yaml`.
 
 ---
@@ -1038,8 +1038,8 @@ test/journal/known.yaml   T18.1  the real journal's Release and Unmark legs, red
     (the rule every other mention points to): this subtask proves them with offload composed by
     fixture option, in a test of its own in an `engine_offload` file, run in `engine-offload`, which
     drives each row's scenario with the carver, chain, syncer and refs options and passes. The four
-    v1.0 tests are not changed, and their entries stay in `test/engine/known.yaml` until the two
-    suites fold after v1.0, since `engine-conformance` never composes offload. #5757 closes in epic
+    v1.0-rc tests are not changed, and their entries stay in `test/engine/known.yaml` until the two
+    suites fold after v1.0-rc, since `engine-conformance` never composes offload. #5757 closes in epic
     21: T21.9's `engine-offload/v1rows` option names the four, runs them over the fixture its tag
     switch composes, and its pull request carries `Closes #5757`;
   - a table over `settled`: each cause; a denied store with unreclaimed bytes left; offloaded bytes

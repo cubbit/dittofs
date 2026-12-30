@@ -146,7 +146,7 @@ catalogue makes it pass. The behaviour each row checks is that epic's to build.
 | --- | --- | --- | --- | --- |
 | R5 | Each red row is one entry naming the test exactly, never a pattern, with `status` `fail`, `fix` `planned`, `category` `feature`, never `intermittent`, a `reason`, and `issue` quoted, naming the epic issue of the epic that turns it green | MUST | RFC 29 §4.7; `CLAUDE.md` "By kind"; `test/engine/known.yaml`'s header | T12.2 to T12.8 |
 | R6 | Each entry's `message` is the text of the check that fails, specific enough that no other failure contains it | MUST | RFC 29 §4.7; `CLAUDE.md` "By kind" | T12.1 to T12.8 |
-| R7 | A red half of a test that passes is a new top-level test in an `engine_offload` file, with its own entry, never a subtest of the green test: a parent failing through known subtests is graded known whatever its body did, and the green test's file belongs to v1.0's suite (D9) | MUST | RFC 29 §4.6 (a parent failing only through known subtests is known) | T12.5, T12.8 |
+| R7 | A red half of a test that passes is a new top-level test in an `engine_offload` file, with its own entry, never a subtest of the green test: a parent failing through known subtests is graded known whatever its body did, and the green test's file belongs to v1.0-rc's suite (D9) | MUST | RFC 29 §4.6 (a parent failing only through known subtests is known) | T12.5, T12.8 |
 | R8 | #5757's four entries and the two #5261 entries stay as they are, not re-pointed | MUST | plan §1.4 | T12.5 |
 
 **Group A rows, the offload path**
@@ -304,11 +304,11 @@ catalogue makes it pass. The behaviour each row checks is that epic's to build.
   the epic that builds it (D2). Prior art: none found.
 
 - **D9, the offload rows run in their own suite, `engine-offload`, never in `engine-conformance`.**
-  v1.0 is still in test, and v1.1's work must not change v1.0's tests: a row of this epic carries
+  v1.0-rc is still in test, and v1.0's work must not change v1.0-rc's tests: a row of this epic carries
   the build tag `engine_offload` and never `engine_conformance`, runs in the `engine-offload` suite
   of `test/suites.yaml` (`go test -race -tags=engine_offload ./pkg/engine/conformance/...`, format
   go-json, tier pr), and its entry lives in `test/engine/offload-known.yaml`, never in
-  `test/engine/known.yaml`, which keeps v1.0's entries as they are. A row whose legs are subtests
+  `test/engine/known.yaml`, which keeps v1.0-rc's entries as they are. A row whose legs are subtests
   has an entry per subtest and none of its own. A row file cannot see the `engine_conformance`
   helpers, so it keeps its own copies of the four it needs. Wherever this plan's epics say
   `known.yaml` of one of this epic's rows, they mean `offload-known.yaml`. Every row is a top-level
@@ -316,7 +316,7 @@ catalogue makes it pass. The behaviour each row checks is that epic's to build.
   halves D5 adds beside first-part tests included. The change that lands `TestV20OffloadHalf`
   (T12.8) adds `./internal/vfs/integration/...` to the `engine-offload` suite's `cmd`, since the
   suite runs only `./pkg/engine/conformance/...` until then. The two suites fold into
-  one, the tag and the known file with them, once v1.0 has shipped and its suite may change again.
+  one, the tag and the known file with them, once v1.0-rc has shipped and its suite may change again.
   Prior art: `engine-soak`, its own tag and known file beside `engine-conformance`.
 - **D2's amendment (user decision, 2026-12-11).** The remote store a row faults is RFC 4's in-memory
   store under its own fault wrapper, `memory.Wrapper`, reached through `Remote()`: no `sim.Fault`

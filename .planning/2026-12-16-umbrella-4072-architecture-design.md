@@ -1,10 +1,10 @@
-# Umbrella #4072 (roadmap v1.0: Architecture): design decisions
+# Umbrella #4072 (roadmap v1.0-rc: Architecture): design decisions
 
 Date: 2026-12-16. Scope: the 13 open sub-issues of #4072. The other 20 are closed.
 
 ## Intent
 
-Close every open v1.0 architecture question. Each decision goes into the RFC text that owns it,
+Close every open v1.0-rc architecture question. Each decision goes into the RFC text that owns it,
 and code follows where the code differs from the RFC. Cluster-only questions leave v1.0.
 
 ## How the decisions were reached
@@ -104,7 +104,7 @@ call* marks a choice the design's author made and the owner approved with the de
    (`internal/identity/settings.go`). Stored records need no migration: v2 serves new
    installations only (RFC 18 §11). My call.
 
-### Out of v1.0 (owner): cluster only
+### Out of v1.0-rc (owner): cluster only
 
 These do not touch a single node. They leave #4072 and move to milestone `vBacklog`. No roadmap
 epic for RFC 10 or 11 exists (my call). Each issue gets a comment with the proposed fix:

@@ -152,7 +152,7 @@ title and not copied.
 | rule 9, **code comment conventions** ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T8.1, T8.2, T8.3, T8.4, T8.6, T8.7 | `decision:` markers at `Namespaces` (D1), at the bucket ahead of its counter (D4), the object's bound (D3), the escrow refusal at rotation (D6), the put-less mark and the switch (D9), the notice's incarnation (D10) and one provider per configuration (D12); `ponytail:` at the walk of every namespace (D5) |
 | rule 10, **a test must be able to fail** ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | all | each test in §6 names the bug it catches; the keys MAC is checked against E2's vector, computed by an independent implementation; the object's layout against a checked-in fixture |
 | rule 11, **a symbol is exported only if RFC 5's interface or a consumer outside the package uses it** | T8.1, T8.2, T8.4, T8.5, T8.6, T8.7 | `ControlStore`, the new `Deps` and `Config` fields and `Status` fields for the content wiring and E9; `RotateDataKey`, `RotateMasterKey` and `Run` for E9 and the content wiring; `ClearAheadKeysObject` and `ErrKeysObjectNotAhead` for the RFC 23 verb; `DestroyedSince` for E1's interface; `Records.Namespaces` and the widened `Update` for the provider's tests and `kvstore`'s. The check itself stays unexported |
-| rule 12, **each subtask creates only what it declares** | all | the `keyseq` subtag lands with the view's sequence, which T8.4 consumes; the namespace listing with T8.6 and T8.7 as consumers; the notice lands with its feed from loads and is extended by the marking; nothing for backup locations, which have no writer in v1.1 |
+| rule 12, **each subtask creates only what it declares** | all | the `keyseq` subtag lands with the view's sequence, which T8.4 consumes; the namespace listing with T8.6 and T8.7 as consumers; the notice lands with its feed from loads and is extended by the marking; nothing for backup locations, which have no writer in v1.0 |
 
 ## 3. Requirements and invariants
 
@@ -319,7 +319,7 @@ Every obligation the sources place on this epic, numbered so that subtasks and t
      does not decode or its MAC does not verify, so a version this writer cannot authenticate is
      taken as lagging and step 2's repair puts over it, and no planted sequence is ever adopted.
   2. In `Update`, read the recorded sequence `r`. If `r < f <= r + 16`, a claim's commit was lost
-     after its put landed, the one way the bucket gets ahead in v1.1: take `f` as `r`. Further
+     after its put landed, the one way the bucket gets ahead in v1.0: take `f` as `r`. Further
      ahead, refuse, logged at `Error`, naming the namespace and putting nothing; a change that
      installs an export key of a higher generation puts its object at sequence 1, its generation's
      first (Appendix B.1), whatever the bucket holds under the old key, and records 1 in the lock
@@ -360,7 +360,7 @@ Every obligation the sources place on this epic, numbered so that subtasks and t
   above the bucket's sequence, which the next writer's step 2 repairs. An object at `r + 1` may
   then hold a record that never became current: a genuinely wrapped key no body names, which costs
   nothing. A `decision:` marker at step 2's `f > r` says that only this installation writes the
-  object in v1.1, and to refuse there instead once RFC 26's recovery import or RFC 27's moves can
+  object in v1.0, and to refuse there instead once RFC 26's recovery import or RFC 27's moves can
   put another installation's versions in the bucket. Prior art: two-phase commit's prepare and
   commit, with the bucket's object as the resource prepared (from memory); RFC 16 §4.2's row for
   the claim in "the transaction that decides the put" (checked).
@@ -496,7 +496,7 @@ Every obligation the sources place on this epic, numbered so that subtasks and t
 - **D12, one provider per store configuration on a node.** A rotation reaches another provider's
   cache only at a miss (E6's D10), so two providers of one configuration could serve two current
   data keys for a while. The content wiring builds one provider per store configuration per node,
-  for the life of the engine, and v1.1 runs one node. A `decision:` marker at `New` names the
+  for the life of the engine, and v1.0 runs one node. A `decision:` marker at `New` names the
   ceiling, to be withdrawn when a second node serves a configuration (RFC 11's ledger row). Prior
   art: none found.
 

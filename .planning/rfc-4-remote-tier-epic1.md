@@ -1,7 +1,7 @@
 # Epic 1: remote tier v2 interfaces
 
 **Sources:** [RFC 4](../docs/internals/rfcs/rfc-4-remote-tier.md) §1.2 (a contract, not a
-component), §2 (the dividing line), §4.1's types, interface and errors for v1.1's callers, the
+component), §2 (the dividing line), §4.1's types, interface and errors for v1.0's callers, the
 `codec.Store` block of §4.3 and the paragraph after it, §4.8's error set and causes, §4.12's
 `codec_` rows for the recorder that carries them, and §4.13's closed set of roles.
 [RFC 0](../docs/internals/rfcs/rfc-0-data-lifecycle.md) §1.2 (component autonomy: a contract and
@@ -32,7 +32,7 @@ the `keys` object.
 ## 1. Goal
 
 Epic 1 gives every consumer of the remote tier the one surface it imports, and the walk that keeps
-it a contract. `pkg/remote` is RFC 4 §4.1's contract for the calls v1.1 has a caller for, and
+it a contract. `pkg/remote` is RFC 4 §4.1's contract for the calls v1.0 has a caller for, and
 nothing else; `pkg/remote/codec` declares `codec.Store` and its put as RFC 4 §4.3 gives them, with
 stub bodies behind final signatures. Behaviour is the later epics': nothing here encodes, stores
 or maps an error.
@@ -40,7 +40,7 @@ or maps an error.
 **At the end of the epic:**
 
 - `pkg/remote` declares, and imports only the standard library for, every type, constant and
-  error RFC 3 §1.3 lists as used from it, the `Store` interface with its nine v1.1 methods, and
+  error RFC 3 §1.3 lists as used from it, the `Store` interface with its nine v1.0 methods, and
   `Cause` with `DeniedError`; it holds no package-level state but its error values and no
   function but methods over its own types;
 - `pkg/remote/codec` declares `Store`, its constructor, `Get`, `Health`, `NewPut`, `Put`,
@@ -55,7 +55,7 @@ or maps an error.
 
 ### 1.1 In scope
 
-`pkg/remote`'s v1.1 contract (D1 to D4), the codec's exported surface (D5, D6, D9, D10 and D11), the import walk (D7), the contract's purity check and both export
+`pkg/remote`'s v1.0 contract (D1 to D4), the codec's exported surface (D5, D6, D9, D10 and D11), the import walk (D7), the contract's purity check and both export
 pins (D8), and the review that freezes them at S1. Epic 1's subtask ids are its own, cited
 nowhere else yet.
 
@@ -115,7 +115,7 @@ cited by number and title and not copied.
 | rule 8, real dependencies for properties of those dependencies ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T1.2 | the walk runs the real `go list` over the real tree and over a planted tree in `testdata`; nothing else here has a dependency |
 | rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T1.1, T1.3 | each `Store` method's doc and each codec method's names the RFC 4 section that states its obligations; RFC 4 §1.2's `decision:` (one document for codec and store) needs no code site. This epic's marker: D2's at the role constants |
 | rule 10, a test must be able to fail ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | all | each test names the break it catches; the walk and the pins each run over a planted violation and fail on it |
-| rule 11, a symbol is exported only if the RFC's interface uses it | T1.1, T1.3 | exported: §4.1's v1.1 symbols and §4.3's codec surface with its constructor's `Config`, `Deps`, `Recorder` and `CPU`, and `MaxHeaderLen` (D11); the encoder and decoder stay unexported (D6); each package's pin holds its set (D8). RFC 3 epic 3's T3.5 later extended the codec surface with `WriteHeaderLen`, the write cap beside D11's read cap |
+| rule 11, a symbol is exported only if the RFC's interface uses it | T1.1, T1.3 | exported: §4.1's v1.0 symbols and §4.3's codec surface with its constructor's `Config`, `Deps`, `Recorder` and `CPU`, and `MaxHeaderLen` (D11); the encoder and decoder stay unexported (D6); each package's pin holds its set (D8). RFC 3 epic 3's T3.5 later extended the codec surface with `WriteHeaderLen`, the write cap beside D11's read cap |
 | rule 12, each subtask creates only what it declares | all | `pkg/remote` lands with its contract, `pkg/remote/codec` with its surface; no directory for E2 to E5's packages is created. The walk's allowlist names them as data (D7), which no package needs to exist for |
 
 ## 3. Requirements and invariants
@@ -130,7 +130,7 @@ cite them. Where an owned section's obligation is another epic's to carry out, t
 | R1 | Package `remote` holds the types, constants, interface and errors of §4.1 and nothing else: no state, and no behaviour beyond methods over its own values | MUST | §1.2, RFC 0 §1.2 | T1.1 |
 | R2 | Package `remote` imports the standard library only | MUST | §1.2, RFC 0 §1.2 | T1.1, T1.2 |
 | R3 | `remote` declares each type the syncer uses as it is, once: `Name`, `Range`, `Chunk`, `ChunkRange`, `Direction` (`DirPut`, `DirGet`), `Version`, `Checksum`, `StoredSum`, `Meter`, and the error set with its `Cause`; no consumer declares them again | MUST | §1.2, RFC 3 §1.3 | T1.1 |
-| R4 | `Store` declares the calls v1.1 has a caller for with §4.1's signatures: `Checksum`, `Put`, `Get`, `Delete`, `List`, `Health`, `PutControl`, `GetControl` and `Close`. The backup location's calls and `Settings`, `RecheckSetting`, `VersionsPage` and `DeleteVersions` are not declared; each lands with its first caller, its signature as §4.1 writes it | MUST | §4.1 | T1.1 |
+| R4 | `Store` declares the calls v1.0 has a caller for with §4.1's signatures: `Checksum`, `Put`, `Get`, `Delete`, `List`, `Health`, `PutControl`, `GetControl` and `Close`. The backup location's calls and `Settings`, `RecheckSetting`, `VersionsPage` and `DeleteVersions` are not declared; each lands with its first caller, its signature as §4.1 writes it | MUST | §4.1 | T1.1 |
 | R5 | Withdrawn before the document merged: the zero `Range` meaning the whole block binds the stores and their callers, not this epic's declaration, so E2's suite and E4 hold it | — | §4.1 | — |
 | R6 | The zero `StoredSum` has kind None, the kind a get reports when the service reported no checksum; reporting it so is E4's | invariant | §4.1, §4.4 | T1.1 |
 | R7 | `Meter` is two funcs, `Moved` and `Sent`, and carries no behaviour of its own; skipping a nil func, so the zero `Meter` meters nothing, is E6's | invariant | §4.1 | T1.1 |
@@ -152,7 +152,7 @@ cite them. Where an owned section's obligation is another epic's to carry out, t
 | --- | --- | --- | --- | --- |
 | R14 | `codec.Store` lives in the codec's package, holds a `remote.Store` through the contract, and is the syncer's `Store` as it is: `Get` and `Health` with RFC 3 §1.3's signatures, with nothing adapting it | MUST | §4.3, RFC 3 §1.3 | T1.3 |
 | R15 | `NewPut` builds a `*Put` whose `Attempt` method value has the type of `Flow`'s `Upload`'s `attempt`, and whose `Stored` returns each chunk's range and the census once a put of the block has stored it, as it has once an `Attempt` returned nil | MUST | §4.3, RFC 3 §1.3 | T1.3 |
-| R16 | `codec.Store`'s `GetVersion` is not declared in v1.1; it lands with `remote.Store`'s `GetVersion` and its first caller | MUST | §4.3, §4.1 | T1.3 |
+| R16 | `codec.Store`'s `GetVersion` is not declared in v1.0; it lands with `remote.Store`'s `GetVersion` and its first caller | MUST | §4.3, §4.1 | T1.3 |
 | R17 | The codec is handed the chain and the name derivation by the content wiring; it imports the contract and the root `transform` package, never a transform's package, the carver or the engine | MUST | §1.2, §4.3, RFC 2 §4.2 | T1.2, T1.3 |
 | R18 | The codec records its series (`codec_chunks_verified_total`, `codec_measuring_passes_total`, `codec_verify_failures_total` by `kind`, `codec_seconds` by direction) through a recorder interface it declares, and imports no settings, metrics or health package | MUST | §1.2, §4.12 | T1.2, T1.3 |
 | R19 | The codec takes RFC 24 §6.2's background CPU token as an input: one per chunk encoded or hashed, returned before its next network wait. Taking and returning it is E6's | MUST | RFC 24 §6.2 | T1.3 |
@@ -171,7 +171,7 @@ cite them. Where an owned section's obligation is another epic's to carry out, t
 ## 4. Decisions this epic takes
 
 - **D1. `Checksum` has three values, and None is its zero.** RFC 4 §4.1 declares the type with no
-  constants. `ChecksumNone` (0), `ChecksumCRC32C` and `ChecksumMD5` are the kinds v1.1's profile
+  constants. `ChecksumNone` (0), `ChecksumCRC32C` and `ChecksumMD5` are the kinds v1.0's profile
   chooses or reports: Appendix C.4 step 1 chooses `x-amz-checksum-crc32c`, then `Content-MD5`, else
   None with the ETag compared as an MD5, and E4's D9 reports a whole-block get's stored sum as
   CRC32C, the ETag's MD5 or None. None as the zero makes the zero `StoredSum` the "reported none"
@@ -259,7 +259,7 @@ cite them. Where an owned section's obligation is another epic's to carry out, t
   over. `Stored`'s census entries carry a nil `Body`: the census records what was applied, not
   the bytes. The CPU token is taken on the encode path only:
   RFC 24 §6.2 exempts demand reads and read-aheads, and the background decode (GC's
-  verification) has no caller in v1.1 (§9). Changing this after RFC 8 offload plan epic 21
+  verification) has no caller in v1.0 (§9). Changing this after RFC 8 offload plan epic 21
   calls `New` means editing that call. Prior art: the RFC 5 plan's `NewChain`, which takes a
   logger and a recorder the chain declares (its D2); E4's `NewClient(ClientConfig, Deps)`.
 - **D6. The encoder and the decoder are unexported.** The plan's outline lists them in this
@@ -359,7 +359,7 @@ cite them. Where an owned section's obligation is another epic's to carry out, t
 pkg/remote/
   remote.go           T1.1  Name, Range, Direction, Mode, Version, Checksum, StoredSum, Role,
                             Chunk, ChunkRange, Meter, Info (D1, D2, D4)
-  store.go            T1.1  Store: the nine v1.1 calls, each doc naming its section (D4)
+  store.go            T1.1  Store: the nine v1.0 calls, each doc naming its section (D4)
   errors.go           T1.1  the seven errors, Cause, DeniedError (D3)
   errors_test.go      T1.1  the chains, the causes' words, the zero StoredSum
   arch_test.go        T1.1  the export pin and the purity check (D8)
@@ -377,7 +377,7 @@ pkg/remote/codec/
 
 ## 6. Subtasks
 
-### T1.1 `pkg/remote`, the contract for v1.1, pinned
+### T1.1 `pkg/remote`, the contract for v1.0, pinned
 
 **Subtask T1.1 estimate: 1.25 man-days.**
 
@@ -529,7 +529,7 @@ A suggestion only: one pull request per subtask works as well.
    which would make the syncer carry `transform.Encoded` (RFC 3 §1.3).
 3. **The background decode's CPU token.** RFC 24 §6.2 puts GC's verification and relocation under
    the token, and `codec.Store.Get` carries no per-call input to say a read is background. No
-   caller of v1.1 makes one; how a background read asks for the token is settled when RFC 9's plan
+   caller of v1.0 makes one; how a background read asks for the token is settled when RFC 9's plan
    builds it.
 4. **The plan's outline differs in four places.** It lists the encoder and decoder in this epic's
    surface (D6 keeps them unexported); it gives the decoder an optional CPU token in this epic

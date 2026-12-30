@@ -16,7 +16,7 @@ doubles). Every citation is `develop`'s text. The code lands on `develop`, and t
 below are paths there.
 **Track:** the team.
 **Epic 2 estimate: 5 subtasks, 8.75 man-days.**
-**Depends on:** **S1**, E1's `pkg/remote` frozen: `Store` with the calls v1.1 has (`Checksum`,
+**Depends on:** **S1**, E1's `pkg/remote` frozen: `Store` with the calls v1.0 has (`Checksum`,
 `Put`, `Get`, `Delete`, `List`, `Health`, `PutControl`, `GetControl`, `Close`), `Name`, `Range`,
 `Info`, `Cursor`, `Role`, `Checksum` with its kinds, `StoredSum`, `Version`, `Direction`, the sentinels,
 `Cause` and `DeniedError`. `pkg/sim`'s `TestClock` and `internal/prof`'s `Watch`, both already on
@@ -92,7 +92,7 @@ store that the suite holds to the real one.
 
 ### 1.3 Names used here
 
-- **E1**, epic 1, interfaces: `pkg/remote`'s contract for v1.1's callers, and the import walk over
+- **E1**, epic 1, interfaces: `pkg/remote`'s contract for v1.0's callers, and the import walk over
   every package under `pkg/remote`.
 - **E2**, epic 2, this epic.
 - **E3**, epic 3, fault transport and LocalStack: `s3fault` and the `integration` cell.

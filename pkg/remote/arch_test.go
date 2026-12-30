@@ -22,7 +22,7 @@ const storeExport = "type Store interface{" +
 	"Put(ctx context.Context, name Name, body io.Reader, size int64, sum []byte) error; " +
 	"PutControl(ctx context.Context, role Role, body []byte) error}"
 
-// frozenExports is pkg/remote's surface for v1.1 (RFC 4 §4.1): the calls v1.1
+// frozenExports is pkg/remote's surface for v1.0 (RFC 4 §4.1): the calls v1.0
 // has a caller for, the types and constants they carry, and the error set. A
 // change here is a change to the contract every store and consumer shares.
 var frozenExports = []string{

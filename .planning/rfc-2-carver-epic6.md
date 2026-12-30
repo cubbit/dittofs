@@ -23,7 +23,7 @@ corpus, `pkg/carver/corpus`: its layout `$DITTOFS_CORPUS_DIR/<kind>/<name>`, whi
 after hashing each file it reads against the package's pins, and its fetch, to whose pinned entries this epic adds one. **E3**'s `pkg/carver/section`, whose `Default()` this epic sets to the frozen
 value.
 **Blocks:** the release: no release writes content before this epic lands (RFC 2 §3.6, held as a
-v1.1 release gate in the programme, #5488). E7 closes once the default is frozen, and nothing else
+v1.0 release gate in the programme, #5488). E7 closes once the default is frozen, and nothing else
 in it waits. Outside RFC 2, the RFC 8 offload plan's epic 21 registers the section with the default
 this epic freezes; a default other than 256 KiB moves RFC 2 §5.2's derived upper block target, which
 E1's `carver.MaxBlockTarget` holds and the RFC 4 plan's epic 7 validates against (§9 point 2).

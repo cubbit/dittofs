@@ -251,7 +251,7 @@ nothing.
 - **D5, `Pin` reads `Current` once per kind across the chain**, so two transforms declaring one
   kind see one material, and computes the chain ID then, from a few hundred bytes at most. Prior
   art: a database transaction pinning its schema version (from memory).
-- **D6, `Attempt.Release` does nothing yet.** In v1.1 the pin counts nothing: the count of open
+- **D6, `Attempt.Release` does nothing yet.** In v1.0 the pin counts nothing: the count of open
   pins is `Remove`'s fence, which lands with `Remove`. A `decision:` marker at `Release` names
   that caller, so the count is added where it plugs in. Prior art: none found.
 - **D7, the registry's own refusals.** Beyond R1 and R2, `Register` panics on a duplicate name, and

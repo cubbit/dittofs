@@ -5,7 +5,7 @@ with this pull request's amendments: the transform model, the chain and its enve
 ID, the pin of a chain for one block, material and its provider, the shipped compression and
 encryption transforms, namespace keys and their rotation in the bucket, and RFC 5 §6's series.
 The user asked for the whole RFC (status `draft`, not `deferred`), and decided that a piece with
-no caller in v1.1 is deferred and lands with its first caller: §6.1's ledger holds those pieces,
+no caller in v1.0 is deferred and lands with its first caller: §6.1's ledger holds those pieces,
 and RFC 5 now says so where each is specified. Related RFCs, with how far each is in scope:
 
 - **Constraints only**, as the user decided:
@@ -37,7 +37,7 @@ and RFC 5 now says so where each is specified. Related RFCs, with how far each i
 **Tracks.** A, B and C, with no owner (§3.4).
 
 **Programme.** [#5488](https://github.com/cubbit/dittofs/issues/5488), "offload: RFC 2–5 and the
-engine's offload part", release v1.1; this RFC's roadmap epic is
+engine's offload part", release v1.0; this RFC's roadmap epic is
 [#5486](https://github.com/cubbit/dittofs/issues/5486). It builds on the journal-only engine, stage 3
 of #3119 (`.planning/rfc-8-journal-only-engine-plan.md`). The five offload plans follow one
 contract, agreed after a joint review: package paths, the synchronisation points the RFC 8
@@ -387,7 +387,7 @@ registered (§1.2).
     the epic that builds them and frozen when epic 9 first calls them.
 12. **Each subtask creates only what it declares.** No empty package and no stub without a
     caller; a package, an option or a test helper lands with its first consumer. A piece with no
-    caller in v1.1 is not built (§6.1).
+    caller in v1.0 is not built (§6.1).
 
 ## 2. Epics at a glance
 
@@ -642,7 +642,7 @@ provider holds unwrapped namespace keys in process memory, per namespace. Prior 
 declares.** Its bytes: a format version, the namespace ID, the sequence, the export key ID, the
 key records in RFC 16 §4.3's codec, as the key-record view (D7) reads them, and the keys MAC of Appendix B.1. RFC 5 fixes what the
 MAC covers and RFC 4 §4.13 the object's role, but neither its bytes. Settled now, the export key
-ID included though only the first export key exists in v1.1, because a recovery import
+ID included though only the first export key exists in v1.0, because a recovery import
 (RFC 26 §2.3) reads it from every bucket written from the first namespace on: a change later is
 a second version every reader keeps. The provider needs only the put and get of this object, so it
 declares them as a two-call interface over `pkg/remote`, RFC 4's contract: an absent object is
@@ -664,7 +664,7 @@ RFC 9's plan (§6.1). Prior art: none found. Applies in epic 8.
 attempt across the measuring pass, the put, its retries and RFC 3's per-upload measurement, and
 releases it at commit or abandonment. At commit, its epic 18 abandons an attempt whose material
 the destroyed-material notice (D17) named after the pin (RFC 8 §10.4, as the RFC 8 offload plan's
-pull request amends it). In v1.1 the pin counts nothing: the count of open pins
+pull request amends it). In v1.0 the pin counts nothing: the count of open pins
 is `Remove`'s fence (RFC 5 §5.3 as amended), which lands with `Remove` (§6.1). Prior art: a snapshot of
 configuration taken per request, as a database transaction pins its schema version (from
 memory). Applies in epics 1 and 3.
@@ -1107,22 +1107,22 @@ pins, `Remove` with its fence and the destroy operation are deferred to their fi
   primary version is not checked. If it cannot, epic 8's in-place-rotation rows and epic 7's
   primary-version read move to the cloud-key-service ledger row (§6.1).
 - **O10.** Bucket-setting drift and a `keys` object a late put left behind are not repaired in
-  v1.1 between writers: `Recheck` has no caller until GC (§6.1). The next writer of the object
+  v1.0 between writers: `Recheck` has no caller until GC (§6.1). The next writer of the object
   still reads it back and repairs it (epic 8).
 
 ### 6.1 Deferral ledger
 
 | Deferred | Why | Owner | Trigger |
 | --- | --- | --- | --- |
-| `Provider.Remove`, its fence and its count of open pins; RFC 5 §8.2's T13 rows; the census check before removal; erasure of every copy (§6 Q1, D10, RFC 5 §5.3 as amended) | no caller in v1.1: GC's retirement or an operator's destroy is the first | RFC 9 | RFC 9's plan starts; if the operator's destroy (next row) is specified first, that row takes `Remove` |
+| `Provider.Remove`, its fence and its count of open pins; RFC 5 §8.2's T13 rows; the census check before removal; erasure of every copy (§6 Q1, D10, RFC 5 §5.3 as amended) | no caller in v1.0: GC's retirement or an operator's destroy is the first | RFC 9 | RFC 9's plan starts; if the operator's destroy (next row) is specified first, that row takes `Remove` |
 | The operator's destroy operation and its `dfsctl` command (D15) | RFC 23 does not specify it; `Remove` lands with it or before it | unowned | RFC 9's plan starts or an operator needs to destroy a key |
-| Moving the periodic primary-version and key-state read of RFC 5 Appendix B.1 (as amended) from the provider's own ticker into GC's recheck pass | in v1.1 the provider runs it on its own ticker at RFC 9 §7.5's period, since GC does not run yet | RFC 9 | RFC 9's plan starts |
+| Moving the periodic primary-version and key-state read of RFC 5 Appendix B.1 (as amended) from the provider's own ticker into GC's recheck pass | in v1.0 the provider runs it on its own ticker at RFC 9 §7.5's period, since GC does not run yet | RFC 9 | RFC 9's plan starts |
 | Retirement relocation, its walk and where the retiring set is recorded; RFC 5 §8.2's §5.2 row and §5.3's retirement half (D9) | GC is planned later (#5488) | RFC 9 (roadmap #3620) | RFC 9's plan starts |
 | A provisioning file's namespace on a node composing the remote tier: the plan refuses it, unavailable and final, since a namespace's keys are made before its transaction and the plan's transaction cannot make them (epic 9's D6) | the plan runs every write core in one transaction its caller commits, and the keys object put cannot run inside it | RFC 23 plan's epic 9 (the apply) | the apply lands while the remote tier is composable |
 | A cross-node guard on two namespace creates in flight at overlapping prefixes on one store, keyed by the endpoint and bucket rather than the store's ID (epic 9's D6) | the guard `Keys.CreateKeys` keeps covers one process: a create on another node is not seen, and two stores naming one bucket are not judged together; a repair checked on a node where another node's create is in flight is dropped and never queued again, so that namespace's bucket copy lacks the marks until its next write | RFC 8 offload plan's epic 21 | a second node serves the management API, or the namespace claim (RFC 27 §2.1) is planned |
 | Making the keys of a namespace created while the node composed no remote tier, once the flag composing it is on: its chunk-ID and export keys, and its first data and chunking keys where it encrypts, with its `keys` object put, and skipping any namespace carrying `NS‖ns‖drain` (RFC 5 §5.3), so epic 9's R14 holds for it (epic 9's D6, the `decision:` at `Keys.CreateKeys`) | `Keys.CreateKeys` makes no keys while `KeysObjects` is nil, and nothing makes them later: epic 9 builds keys only at a create, and the wiring that sets `KeysObjects` builds no pass over the namespaces already committed | RFC 8 offload plan's epic 21 (T21.3, which wires the provider and `KeysObjects` on the node) | T21.3 starts, or the offload flag is turned on for a node holding namespaces |
 | A drained namespace's key removal under the check token (RFC 5 §5.3) | RFC 9 §7.6's drain runs it | RFC 9 (roadmap #3620) | RFC 9's plan starts |
-| The `keys` object's read-back on each `Recheck` pass (RFC 5 Appendix B.2 as amended; O10) | `Recheck` has no caller in v1.1 (RFC 4 §4.11: only GC runs it) | RFC 9 | RFC 9's plan starts |
+| The `keys` object's read-back on each `Recheck` pass (RFC 5 Appendix B.2 as amended; O10) | `Recheck` has no caller in v1.0 (RFC 4 §4.11: only GC runs it) | RFC 9 | RFC 9's plan starts |
 | Appendix B.1's export cryptography (frames, header, MACs, state and progress keys) and RFC 5 §8.1 T22's export vectors (§6 Q1, §1.5 rule 12) | no consumer before catalog backups exist | RFC 26 | RFC 26's plan starts |
 | The export key's next generation and its per-location retirement, re-seal and pending sets; the backup locations' `keys` objects; the master-key destroy check over locations; `ErrMaterialInUse`; RFC 5 §8.2's T19 and Appendix B.3 rows, its Appendix B.2 rows' location halves, the destroy-check clauses of its Appendix B.1 key-service rows; the escrow refusal at backup-policy creation; RFC 13 §9's "§7 key table" row's export-key rotation and master-key destroy clauses (§6 Q1, RFC 5 Appendix B.3 as amended) | they write and read backup locations | RFC 26 | RFC 26's plan starts |
 | The recovery import of key records from `keys` objects, RFC 5 §8.2 T18's "every chunk verifies from the bucket alone", and RFC 13 §9's "§7 key table" row's catalog-backup restore on a fresh host (§6 Q1) | RFC 26 §2.3's import reads them | RFC 26 | RFC 26's plan starts |

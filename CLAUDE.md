@@ -527,6 +527,12 @@ highest final version, decided by each publishing job (`scripts/release-latest.s
 strategy, with a command per step, is in `docs/internals/contributing.md`
 ("Branches and releases").
 
+**Versions.** A release named vX.0 has the features of the line before it: v1.0 has 0.x's,
+SMB and offload included, so a v1.0 without them is not released. Any number of release
+candidates (`vX.Y.Z-rcN`, N = 1, 2, …) may come before a release, and until the final
+`vX.Y.Z` only they are released. Each release's scope is its milestone (`v1.0`, `v1.1`, …);
+`v1.0-rc` holds what the first release candidates shipped.
+
 Steps (X.Y.Z):
 
 1. **Changelog first, as its own PR:** `docs(changelog): describe X.Y.Z` adds a

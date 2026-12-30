@@ -569,8 +569,8 @@ begins. Steps 5, 6, 7 and 9 start the components in build order (§2.1):
    open here, the metrics listener unless `metrics.listen` is `off`
    ([RFC 13 Appendix C](rfc-13-configuration.md#Appendix%20C%3A%20the%20bootstrap%20file)). Until step 7, every `/api/v1` route but `/api/v1/health` answers
    `503` `starting`. Once the store is open, a start over a store holding a
-   v1.0 namespace with no `NS‖ns‖claim` record refuses here, before step 3
-   writes the node record, naming v1.0→v1.1 upgrades unsupported (§3.3): the
+   v1.0-rc namespace with no `NS‖ns‖claim` record refuses here, before step 3
+   writes the node record, naming v1.0-rc→v1.0 upgrades unsupported (§3.3): the
    operator's store is left as it was.
 3. **Register the node**: its version ranges and roles in its node record
    ([RFC 13 §5.5](rfc-13-configuration.md#5.5%20A%20node%20joins%20only%20where%20its%20versions%20overlap)), refused in the same transaction if an active version lies
@@ -1000,17 +1000,17 @@ its own, the first two below:
   is left unchanged and the call succeeds — after which GC drains it — collecting
   a held namespace, forgetting pending, foreign or copy, unread waiting on `Claim` ([RFC 9 §7.6](rfc-9-gc.md#7.6%20A%20namespace%20no%20share%20names%20is%20drained)) — and the
   namespace's status shows the drain. Its namespace-scope settings stay while it
-  drains and are removed in the drain's last transaction. A pre-claim v1.0 namespace — one
+  drains and are removed in the drain's last transaction. A pre-claim v1.0-rc namespace — one
   with no `NS‖ns‖claim` record — is not upgraded: the node refuses start before
-  step 3 writes the node record (§2.2), naming v1.0→v1.1 upgrades unsupported,
-  rather than attaching its shares or draining it. Every v1.1 namespace has its
+  step 3 writes the node record (§2.2), naming v1.0-rc→v1.0 upgrades unsupported,
+  rather than attaching its shares or draining it. Every v1.0 namespace has its
   `NS‖ns‖claim` record from creation, written unclaimed with it if absent and
   kept until the namespace's records are deleted
   ([RFC 16 §3](rfc-16-metadata-store.md#3.%20Interfaces%2C%20by%20consumer), [RFC 27 §2.1](rfc-27-namespace-migration.md#2.1%20One%20installation%20per%20namespace%2C%20proven%20by%20a%20claim));
   a namespace whose first claim failed keeps it and is not refused, and a
   draining one resumes its drain or `Forget` ([RFC 9 §7.6](rfc-9-gc.md#7.6%20A%20namespace%20no%20share%20names%20is%20drained)). A moved-away
   namespace's `released` record ([RFC 27 §2.2](rfc-27-namespace-migration.md#2.2%20The%20move%2C%20step%20by%20step) step 9) is excluded from this test:
-  it is not a v1.0 namespace and never refuses start. Deleting a namespace while a
+  it is not a v1.0-rc namespace and never refuses start. Deleting a namespace while a
   `namespace.first-claim` operation for it runs is refused `409 operation_running`;
   a first-claim operation whose namespace has been deleted or carries a drain mark
   fails without creating records.

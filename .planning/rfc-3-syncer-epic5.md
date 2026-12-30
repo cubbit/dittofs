@@ -1,6 +1,6 @@
 # Epic 5: syncer v2 store health
 
-**Sources:** [RFC 3](../docs/internals/rfcs/rfc-3-syncer.md) §2.8 for v1.1, its logging table
+**Sources:** [RFC 3](../docs/internals/rfcs/rfc-3-syncer.md) §2.8 for v1.0, its logging table
 included; §1.3's `Flow.Healthy`, `Flow.Health`, `Register`'s `probe` and `ProbeKey` (a zero key
 shares with nothing), `Unregister`'s probes and health state, and the "Counts toward health" column
 of its error table as consumed; §1.4's virtual time and the fault wrapper's probe faults; §2.7's

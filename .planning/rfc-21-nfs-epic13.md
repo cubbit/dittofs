@@ -501,7 +501,7 @@ are the authenticator's and already tested at its Tier 1; `SECINFO`'s flavours (
   its encrypted parts and commits no keytab, so this is the first committed key, and the capture's
   `CAPTURE.md` says it protects only that realm. No marker.
 - **D14. RFC 21 builds S6c, `gss`'s Kerberos side, here.** Agreed with Marco on 25 Nov in #5666's
-  review: the RFC 22 implementation plan's epic 4, which was to build `gss`, is on the v1.1 roadmap
+  review: the RFC 22 implementation plan's epic 4, which was to build `gss`, is on the v1.0 roadmap
   and nobody builds it before this epic needs it, so this epic, the first in RFC 21's plan to need
   them, builds and prices what NFS needs: the package's first commit with `Mechanism` and `Context`,
   the Kerberos mechanism with `gsstest`'s initiator (T13.9), `Exchanges` (T13.10), `Identity`

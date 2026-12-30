@@ -336,7 +336,7 @@ suite" is `keystest.Run`.
   AES-256-GCM from the standard library under a master key `Memory` draws at construction, with
   the associated data naming the salvage export that the call is given, and returns the seal in
   Appendix B.1's stored-wrap layout (provider kind `0x01`, the master key's ID, nonce ‖ ciphertext
-  ‖ tag), as E1's `SalvageWrapper` requires of every provider. Nothing in v1.1 reads the wrap back:
+  ‖ tag), as E1's `SalvageWrapper` requires of every provider. Nothing in v1.0 reads the wrap back:
   the engine writes it beside the export as bytes, and recovery tools are RFC 26's. So the
   provider suite's row checks what holds for every provider, the layout included, and E6 checks
   its provider's wrap bytes against the stored-wrap vector and its unwrap. Prior art: none found.

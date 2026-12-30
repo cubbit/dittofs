@@ -706,6 +706,13 @@ candidate is tagged on `develop` alone and leaves `main` where it is:
 scripts/release.sh 0.38.0          # on an up-to-date develop
 ```
 
+**Versions.** A release named vX.0 has the features of the line before it. So v1.0, the first
+release of the v2 line, has feature parity with 0.x, SMB and offload included, because a v1.0
+without them would break what users run on 0.x today. Any number of release candidates may come
+before a release: `vX.Y.Z-rc1`, `vX.Y.Z-rc2` and so on, each tagged on `develop`. Until the final
+`vX.Y.Z`, only release candidates are released. A release's work is its GitHub milestone (`v1.0`,
+`v1.1`, …); the `v1.0-rc` milestone holds what the first release candidates shipped.
+
 A hotfix patches the release `main` holds, the newest final release, and is made on `main`, not
 through `develop`. An older line, such as v0.37 once a later release is out, is not supported:
 it would need a maintenance branch (`release/X.Y`). Cut `hotfix/X.Y.Z` from `main`'s tag, add

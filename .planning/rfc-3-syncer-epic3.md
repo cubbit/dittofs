@@ -35,7 +35,7 @@ and `Prefetch`, and epic 16 opens and closes flows; RFC 8 offload plan epic 21's
 `syncertest.Run`, whose signature D12 changes.
 
 **Decided by the user, 2026-11-26:** D12, the idle wait; D7's RFC 3 §2.9 text; D8, which keeps RFC 3
-§4.4's eviction as written for v1.1; and D13's RFC 3 edits (S17, S18, S22, the cap and fair-share
+§4.4's eviction as written for v1.0; and D13's RFC 3 edits (S17, S18, S22, the cap and fair-share
 text of §2.9 and §2.10, §7.2's cap rows, §7.4's B3 and §8.1's model row), raised in review and
 landing with T3.8's pull request. **Decided by the user, 2026-12-15:** RFC 3's edits for the
 round's held quantum (#8202): §2.9, §2.10's quantum row, S18, the B2 rows and §8.4. The plan's D2 and D3 and epic 2's D5 and T2.3 already match D12.
@@ -536,7 +536,7 @@ already state with their two exceptions.
   half, so what is refused is background fetches, relocation reads among them. The `decision:`
   marker names this. Limiting eviction past a full own queue to flows under their waiter share
   would close it, but narrows RFC 3 §4.4, and the user decided on 2026-11-26 to keep §4.4 as
-  written for v1.1: one flow may fill the fetch half's waiter bound. The marker names the case and
+  written for v1.0: one flow may fill the fetch half's waiter bound. The marker names the case and
   the trigger to revisit it, benchmarks showing other flows' background fetches starved, and the
   plan's §6.1 ledger holds the row, its trigger read from `syncer_waiters` per flow beside the
   `waiters_full` count. Prior art: none found.
@@ -1287,7 +1287,7 @@ A suggestion only: one pull request per subtask works as well.
 - **One flow can fill a fetch half's waiter bound with demand** (D8). Limiting eviction past a
   full own queue to flows under their waiter share would keep background fetches admitted, but
   narrows RFC 3 §4.4's "a demand that finds its queue full evicts". The user decided on
-  2026-11-26 to keep §4.4 as written for v1.1, so D8 follows it and its marker names the case.
+  2026-11-26 to keep §4.4 as written for v1.0, so D8 follows it and its marker names the case.
   Revisit when benchmarks show other flows' background fetches starved: `waiters_full` refusals
   under R38's `reason` while one flow's `syncer_waiters` holds most of the bound (R38 reports it
   per flow; the refusal counter has no flow label).

@@ -348,7 +348,7 @@ namespace ([RFC 26 §2.4.5](rfc-26-catalog-backups.md#2.4.5%20Restore%20into%20a
 creates the namespace writes its `NS‖ns‖claim` record, unclaimed, with its
 other records if no claim record exists yet ([RFC 16 §4.2](rfc-16-metadata-store.md#4.2%20Keys%3A%20per-file%2C%20per-share%2C%20content-addressed));
 a recovery import has already recorded its claim nonces before it publishes, so
-they stay. A missing record therefore means a pre-claim v1.0 namespace, unless
+they stay. A missing record therefore means a pre-claim v1.0-rc namespace, unless
 the namespace is recorded `released` ([RFC 23 §3.3](rfc-23-control-plane.md#3.3%20Stores%20and%20namespaces)), and a failed first claim still
 leaves the record, so the namespace is not refused at start. Except for a recovery import, the put is remote, so it runs after the
 transaction that creates the namespace, as a step of an operation that resumes

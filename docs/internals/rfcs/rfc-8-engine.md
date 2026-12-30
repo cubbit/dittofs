@@ -892,7 +892,7 @@ tag counter above that journal's tags ([RFC 26 §2.3](rfc-26-catalog-backups.md#
    of — is reported as a ledger mismatch and cleared with `Unmark` ([RFC 28 §3.2](rfc-28-journal-format.md#3.2%20Offload%20state%20after%20recovery)), so
    the extent is offered again; `MarkOffloaded` only ever sets bits. `Unmark`'s nil return is durable; the reseed gate still covers a crash before that return and a lost synced tail.
 
-   > decision: until the metadata reconcile below is built (planned for v1.1), a
+   > decision: until the metadata reconcile below is built (planned for v1.0), a
    > journal that opens owing it, from any cause (a lost synced tail, a range that
    > names no record, or a debt an earlier open left unsettled), serves none of its
    > shares. The refusal applies at `Start` and at every retried open, when no share

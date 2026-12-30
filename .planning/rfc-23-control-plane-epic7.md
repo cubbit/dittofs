@@ -522,7 +522,7 @@ PR 4 can be open beside any other. A suggestion only: one pull request per subta
     writes made as another node's, the role sweep's setting at every scope under one undeclared
     key, and the records no route makes. dt's fixture enables the NFS adapter through the API; it
     enables no SMB adapter, so its SMB cells stay refused (`fixture.Unserved`); that is the
-    harness's work, not a row. So this subtask's acceptance criterion holds in v1.0's terms.
+    harness's work, not a row. So this subtask's acceptance criterion holds in v1.0-rc's terms.
   - R17, R18 and R21 run through the API over sections the test declares (`node.DeclareSections`)
     in place of the components that will declare them: a live level per share, a node's
     restart-class key, and a remote store's live and bound keys. R18's node-scoped live key is the

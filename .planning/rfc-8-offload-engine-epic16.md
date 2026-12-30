@@ -41,7 +41,7 @@ T16.3 and T16.4 keep; and S3, which this epic's end is.
 
 **Offload rows' known file (epic 12's D9):** epic 12's rows run in the `engine-offload` suite under
 the `engine_offload` build tag, and their entries live in `test/engine/offload-known.yaml`, not
-`test/engine/known.yaml`, which keeps v1.0's entries. Where this document rewrites or removes the
+`test/engine/known.yaml`, which keeps v1.0-rc's entries. Where this document rewrites or removes the
 `known.yaml` entry of an epic 12 row, read `offload-known.yaml`.
 
 ---
@@ -288,7 +288,7 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
 - **D5, `Bind` refuses a new write namespace or a new store for a served share.** A namespace change
   is a re-home (RFC 27 §2.7), deferred. A store change is a change of a bound setting, which RFC 13
   §5.1 refuses while the share holds content; a new endpoint or a rotated credential for the same
-  store is the store's registration, which keeps its `StoreID` (RFC 13 §5.2). So in v1.1 a share's
+  store is the store's registration, which keeps its `StoreID` (RFC 13 §5.2). So in v1.0 a share's
   backends change only by replacing its binding, `Unbind` and `Drop` then `Bind`, which is RFC 8
   §2.1's rule with no in-place swap to get wrong. Both refused with `vfserr.ErrInvalid` naming the
   share, as the first part's `change` refuses a changed tag or shard. A `decision:` at `change`,
@@ -304,7 +304,7 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
   `enginetest` in production code, the one route the switch would have past Go's `internal` rule. A
   `decision:` at the field: the one `Deps` member that is not a capability, safe in either value by
   §3.2, withdrawn if anything outside `pkg/engine` needs it. RFC 8 §2.6's `Deps` gains the field in
-  T16.6's pull request. The first part's Group A rows cannot change while v1.0 is in test, so
+  T16.6's pull request. The first part's Group A rows cannot change while v1.0-rc is in test, so
   `TestRFC8A_NoGateIsSafety` cannot wrap them: they rerun ungated in an option of `engine-offload`,
   `engine-offload/ungated`, under a build tag, `engine_ungated`, that makes the fixture default to
   the switch (the user's decision on R42, 2026-12-11; T16.6). Rejected: a second suite for the
@@ -702,15 +702,15 @@ test/engine/offload-known.yaml  T16.1, T16.3, T16.6, T16.9, T16.10  messages rew
   `WithoutGates()` in `engine-offload` (epic 12's D9); each subtest failing gets its own
   `offload-known.yaml` entry, and the parent's entry is rewritten to name its subtests' (epic 12 D4).
   The first part's Group A rows, every `TestRFC8A_*` test of an `engine_conformance` file, rerun
-  ungated through a tag switch, with no v1.0 edit (D6): a `//go:build engine_ungated` and
+  ungated through a tag switch, with no v1.0-rc edit (D6): a `//go:build engine_ungated` and
   `//go:build !engine_ungated` file pair in `pkg/engine/enginetest`, each declaring
   `ungatedDefaults`, which is `WithoutGates()` under the tag and nothing without it; `New` applies
   `ungatedDefaults` and epic 21's `offloadDefaults` (T21.9) before a test's own options. An option
   of `engine-offload` in `test/suites.yaml`, `engine-offload/ungated`, runs `go test -race
   -tags=engine_conformance,engine_ungated -run='^TestRFC8A_' -timeout=30m
-  ./pkg/engine/conformance/...`: no `engine_offload` row file compiles there, and a new v1.0 row is
+  ./pkg/engine/conformance/...`: no `engine_offload` row file compiles there, and a new v1.0-rc row is
   picked up with no edit. Until T21.9 lands, the offload half of the switch is absent, so the option
-  runs v1.0's rows ungated with no carver, chain or refs; from T21.9 on, `offload_on.go` builds under
+  runs v1.0-rc's rows ungated with no carver, chain or refs; from T21.9 on, `offload_on.go` builds under
   `engine_offload || engine_ungated`, the fixture there composes offload and has no gates, and R42 is
   fully proven. The option has its own known file, `test/engine/ungated-known.yaml`, holding #5757's
   three Group A rows (`TestRFC8A_RetryLaterAtTheShareLimit`,

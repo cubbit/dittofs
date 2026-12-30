@@ -49,7 +49,7 @@ check everything it checks:
 | Written in | Go, `-tags=e2e`; 18 tests | bash, one command per line; 53 scenarios, 16 of them NFS only (`NN-nfs-*.sh`) |
 | Clients | the kernel's: NFSv3, v4.0, v4.1, v4.2, Kerberos, RPC-over-TLS | userspace: libnfs 5.0.2 (NFSv3 and v4.0), smbclient, libsmb2. Nothing mounts |
 | Runs | as root, on hosted runners | in a throwaway rootless podman container, on the dedicated host |
-| In CI | the plain cell after every merge and nightly; `kerberos`, `tls` and `second-user` on pull requests that touch their files; `restart-drain` after every merge; `restart`, `stress` and `stress-scenarios` nightly | the 16 NFS scenarios after every merge and nightly (`select` in `test/suites.yaml`). The SMB scenarios wait for RFC 22 (roadmap v1.1) |
+| In CI | the plain cell after every merge and nightly; `kerberos`, `tls` and `second-user` on pull requests that touch their files; `restart-drain` after every merge; `restart`, `stress` and `stress-scenarios` nightly | the 16 NFS scenarios after every merge and nightly (`select` in `test/suites.yaml`). The SMB scenarios wait for RFC 22 (roadmap v1.0) |
 | Known failures | none: a failing Go e2e test is fixed | [`known.yaml`](../../test/scenarios/known.yaml) |
 | On develop | every cell green (22 December nightly, `69d7ce77b`) | 16 passed, 0 known (`system (dedicated)` on `faa5ce757`) |
 

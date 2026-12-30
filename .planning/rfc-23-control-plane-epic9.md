@@ -63,7 +63,7 @@ runner kind, signal and CLI command; RFC 13 §9's rows; the guide's section on t
   adds the kind to the file when it adds the resource.
 - **The retired marker, whole (R29):** the `Retired` record, its write, the apply's report of a
   retired record and of an item that refers to one, and "§2.4 all or nothing"'s moved namespace. In
-  v1.0 no path deletes a managed record by an operation the API allows: an API delete of one is
+  v1.0-rc no path deletes a managed record by an operation the API allows: an API delete of one is
   refused `409` (R19), a prune's own removal writes no marker, and a move's release is RFC 27's,
   which has no implementation. So it would be code only a test calls. The ledger's row for
   `rehome`, `accept-copy` and the move resource (RFC 27's plan) owns it.
@@ -119,7 +119,7 @@ and title and not copied.
 | rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T9.2, T9.3, T9.4, T9.5, T9.6, T9.9 | the `decision:` and `ponytail:` markers §4 names, at their code sites; RFC 13 §2.4's own `ponytail:` (no watch) at the reload's entry |
 | rule 10, a test must be able to fail ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | all | each subtask's tests name the break that fails them; the "source, not hash" row is written so a design owning records by hash fails it, as RFC 13 §9 says |
 | rule 11, a symbol is exported only if RFC 23's interface uses it | T9.2, T9.5, T9.9 | `apiv1.Managed`, the body's `managed` field and `apiv1.OpReloadProvisioning` are wire types; `internal/node/api` gains one method the node calls, `(*Server).Provision` (D2); the node gains one, `(*Node).ReloadProvisioning`, which `dfs start`'s `SIGHUP` handler calls (D8); the decoder and the plan stay unexported |
-| rule 12, each subtask creates only what it declares | all | the bootstrap key lands with the start that reads it (T9.8), not with the decoder; the write cores T9.3 extracts land with the routes that already call them, their second caller with T9.5; the `Retired` marker is not built, since nothing in v1.0 writes one (§1.2) |
+| rule 12, each subtask creates only what it declares | all | the bootstrap key lands with the start that reads it (T9.8), not with the decoder; the write cores T9.3 extracts land with the routes that already call them, their second caller with T9.5; the `Retired` marker is not built, since nothing in v1.0-rc writes one (§1.2) |
 
 ## 3. Requirements and invariants
 
@@ -172,7 +172,7 @@ Every obligation RFC 13 §2.4, RFC 23 §3.6 and the sections they cite place on 
 | R26 | A record removed from the file stays, and stops being managed | MUST | RFC 13 §2.4 (table) | T9.7 |
 | R27 | With `prune: true` in the file a record removed from it is deleted instead, subject to the same refusals as an API delete; a share through `DeleteShare`, with the snapshot disposition `prune_snapshots` names: `refuse`, the default, `delete` or `detach`. A share already `being removed` or `retired` counts as deleted | MUST | RFC 13 §2.4 (table); RFC 16 §2.3.2 | T9.7 |
 | R28 | A refused prune never refuses a start or a reload: the record stays managed and the node reports a health condition naming it and the refusal | MUST | RFC 13 §2.4 (table) | T9.7 |
-| R29 | The control plane's deletion of a managed record by an operation the API allows records a retired marker (`Retired`, at `RT‖kind‖name`) with the source name, none for a removal the source's own prune started; a reload does not re-create the record, reports it and any item that refers to it until the file stops declaring it, and then deletes the marker | MUST | RFC 13 §2.4 (table); RFC 16 §2.3, §4.2; RFC 27 §2.2 step 9 | RFC 27's plan: no v1.0 path writes a marker (§1.2) |
+| R29 | The control plane's deletion of a managed record by an operation the API allows records a retired marker (`Retired`, at `RT‖kind‖name`) with the source name, none for a removal the source's own prune started; a reload does not re-create the record, reports it and any item that refers to it until the file stops declaring it, and then deletes the marker | MUST | RFC 13 §2.4 (table); RFC 16 §2.3, §4.2; RFC 27 §2.2 step 9 | RFC 27's plan: no v1.0-rc path writes a marker (§1.2) |
 
 **The reload**
 
@@ -283,7 +283,7 @@ reference.
 
 **D10. A file declares only the kinds RFC 13 §2.4 lists.** Netgroups, export policies and group
 memberships are API resources RFC 13 §2.4's list does not name, so a file cannot declare them in
-v1.0 and the decoder refuses each as an unknown kind (T9.4). A share's create body carries its
+v1.0-rc and the decoder refuses each as an unknown kind (T9.4). A share's create body carries its
 export policy, as `POST /shares` requires, so a share item states it as the create does; after the
 create, the policy is the export-policy resource's, written through the API. A provisioned group's
 members and a netgroup are written through the API. `decision:` at the decoder's kind table;
@@ -661,7 +661,7 @@ PRs 1 and 3 can be open together. A suggestion only: one pull request per subtas
   reload of 10⁴ shares; whether that fits one Badger transaction, with one audit record per record,
   is unmeasured. T9.6 measures the largest file one `Write` commits and records it at the
   `ponytail:`.
-- **O5. Netgroups, export policies and memberships — decided:** out for v1.0, as RFC 13 §2.4's
+- **O5. Netgroups, export policies and memberships — decided:** out for v1.0-rc, as RFC 13 §2.4's
   list has it (D10).
 - **O6. The file's key names — decided:** `source` and `revision`, named in RFC 13 §2.4 beside
   `prune` and `prune_snapshots` (D3).

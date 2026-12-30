@@ -8,7 +8,7 @@ syncer) and Appendix C.3's connection pool row (the caps the limit sets, epic 4'
 [RFC 3](../docs/internals/rfcs/rfc-3-syncer.md) §2.8 (the probes) and §2.10 (`upload_workers`
 and `fetch_workers`, fixed for the life of the process); [RFC 24](../docs/internals/rfcs/rfc-24-resources.md)
 §7.2 (the counts reduced to fit the transfers pool once the node passes its size);
-[RFC 9](../docs/internals/rfcs/rfc-9-gc.md) §7.1 (GC's bound, which v1.1 does not build);
+[RFC 9](../docs/internals/rfcs/rfc-9-gc.md) §7.1 (GC's bound, which v1.0 does not build);
 [RFC 0](../docs/internals/rfcs/rfc-0-data-lifecycle.md) §1.2 (allowed imports: the composers
 are the node and its content wiring). The RFC 4 follow-up (#5795) is applied where it touches
 this epic: `pkg/remote/s3`'s `NewClient(ClientConfig, Deps)` and `Open`. Every citation is
@@ -66,7 +66,7 @@ D3); §7.1's two §4.10 rows; the line in the configuration guide.
   lands with its first caller" table has it and the plan's §6.1 row on the reduced counts records
   (D3).
 - The limit of a backup location's client: RFC 26, under the plan's §6.1 row on a backup
-  location's calls, since v1.1 opens no location store.
+  location's calls, since v1.0 opens no location store.
 - That no key sets the limit (R4) is the key table's: E7 declares none.
 - The connections a store's open uses for its capability check: RFC 4 §4.15's `decision:` note
   keeps the open outside the syncer and its handful of calls outside the sum; E5 places that
@@ -163,16 +163,16 @@ limit and the idle connections sized the same, E4's T4.2 test (its R44).
   func clientLimit(uploadWorkers, fetchWorkers, gcBound int) int
   ```
 
-- **D2. GC's bound is an argument from now, passed as zero until RFC 9 lands.** v1.1 builds no GC
+- **D2. GC's bound is an argument from now, passed as zero until RFC 9 lands.** v1.0 builds no GC
   (RFC 9 is planned later), so nothing calls a store for it and its term is truly zero. RFC 4
   §4.10 names it "GC's delete and list bound"; RFC 9 §7.1 states only deletes in flight per
   process, so what RFC 9's plan passes is its own to settle, and the plan's §6.1 row on GC's term
   says so. Settling the argument now means RFC 9 changes one call site's `0` and no signature, and
   its plan tests that value through the holding. Prior art: none needed.
-- **D3. The counts are the ones the syncer is built with; in v1.1 nothing reduces them.** The
+- **D3. The counts are the ones the syncer is built with; in v1.0 nothing reduces them.** The
   holding passes `clientLimit` the two counts it passed the syncer's constructor, never re-reads
   the settings. RFC 24 §7.2's reduction is the syncer's, once the node passes it the transfers
-  pool's size, and nothing passes that size in v1.1 (RFC 3 §1.3), so the counts the syncer is
+  pool's size, and nothing passes that size in v1.0 (RFC 3 §1.3), so the counts the syncer is
   built with are the ones it runs with. The caller that first passes the size must derive the
   limit from the counts the syncer reports after the reduction, or the limit sits above the
   callers; the plan's §6.1 row on the reduced counts records it. One `decision:` marker at the call
