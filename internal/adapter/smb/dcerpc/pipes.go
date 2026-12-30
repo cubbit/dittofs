@@ -1,0 +1,142 @@
+package dcerpc
+
+import (
+	"errors"
+	"net/netip"
+	"sync"
+
+	"github.com/cubbit/dittofs/pkg/resources"
+)
+
+// What the pipes of one connection hold together, beside each one's own bounds.
+//
+// decision: they are counted for the connection and not for a session, so a
+// client gains nothing by signing in again. 1,024 pipes are twice what a client
+// is known to open, and 2 MiB is one whole request and reply with room over. The
+// clients that proved no identity, whose pipes could otherwise fill the pool from
+// a few connections, have 128 KiB of it between them. Overturned by a client
+// whose use needs more.
+const (
+	maxPipes   = 1024
+	maxHeld    = 2 << 20
+	maxKeyless = 128 << 10
+)
+
+// ErrTooMany refuses a pipe past its connection's bound.
+var ErrTooMany = errors.New("dcerpc: too many open pipes on the connection")
+
+// ErrClosed is a pipe that was closed.
+var ErrClosed = errors.New("dcerpc: the pipe is closed")
+
+// Pipes counts the open pipes of one connection and the bytes they hold. Its
+// zero value has none. It is safe for concurrent use.
+type Pipes struct {
+	mu            sync.Mutex
+	open          int
+	held, keyless int // keyless is the part of held that keyless pipes hold
+}
+
+// Client is who opens a pipe: the pool its bytes are charged to, the address
+// they count for there, and whether it proved no identity.
+type Client struct {
+	Pool    *resources.Budget
+	Addr    netip.Addr
+	Keyless bool
+}
+
+// Open is a new pipe that serves i to c, or ErrTooMany. It is counted until it
+// is closed.
+func (p *Pipes) Open(i Interface, c Client) (*Endpoint, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.open == maxPipes {
+		return nil, ErrTooMany
+	}
+	p.open++
+	e := &Endpoint{iface: i, account: account{pipes: p, client: c}, turn: make(chan struct{}, 1)}
+	e.turn <- struct{}{}
+	return e, nil
+}
+
+// account is what one pipe is charged: a part of its connection's count, and of
+// the pool. The fields past client are its Pipes' lock's.
+type account struct {
+	pipes  *Pipes
+	client Client
+
+	held   int
+	cost   resources.Reservation // held's
+	closed bool
+}
+
+// take charges n bytes, or refuses them all: ErrLimit, or ErrClosed once the
+// pipe is.
+func (a *account) take(n int) error {
+	p := a.pipes
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	switch {
+	case a.closed:
+		return ErrClosed
+	case n > a.roomLocked():
+		return ErrLimit
+	}
+	cost, err := a.client.Pool.ReserveFor(a.client.Addr, int64(n))
+	if err != nil {
+		return ErrLimit
+	}
+	a.cost.Merge(&cost)
+	a.countLocked(n)
+	return nil
+}
+
+// give returns n bytes that take charged. Closing the pipe returned them all.
+func (a *account) give(n int) {
+	a.pipes.mu.Lock()
+	defer a.pipes.mu.Unlock()
+	if !a.closed {
+		a.countLocked(-n)
+		a.cost.Shrink(int64(a.held))
+	}
+}
+
+// left is how many bytes take would charge now.
+func (a *account) left() int {
+	a.pipes.mu.Lock()
+	defer a.pipes.mu.Unlock()
+	return int(min(int64(a.roomLocked()), a.client.Pool.Left(a.client.Addr)))
+}
+
+// roomLocked is what the connection's bounds leave.
+func (a *account) roomLocked() int {
+	room := maxHeld - a.pipes.held
+	if a.client.Keyless {
+		room = min(room, maxKeyless-a.pipes.keyless)
+	}
+	return room
+}
+
+func (a *account) countLocked(n int) {
+	a.held += n
+	a.pipes.held += n
+	if a.client.Keyless {
+		a.pipes.keyless += n
+	}
+}
+
+// Close ends the pipe, giving its bytes back to the pool and its place to its
+// connection, and reports whether this call did. A Write from then on, one that
+// is running included, holds nothing more.
+func (a *account) Close() bool {
+	p := a.pipes
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if a.closed {
+		return false
+	}
+	a.closed = true
+	p.open--
+	a.countLocked(-a.held)
+	a.cost.Release()
+	return true
+}

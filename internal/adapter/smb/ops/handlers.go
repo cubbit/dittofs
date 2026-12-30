@@ -20,4 +20,6 @@ type Handlers struct {
 	Now func() time.Time
 	// Reads is what READ draws its data's buffers from, protocol.NewReadPool's.
 	Reads *resources.BufPool
+
+	pipes pipes // those of IPC$, which Table sets
 }

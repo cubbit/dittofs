@@ -91,6 +91,12 @@ func (h *Handlers) write(ctx context.Context, r *core.Request, a writeRequest) (
 	if err != nil {
 		return writeResponse{}, err
 	}
+	if o.Pipe != nil {
+		if err := o.Pipe.Write(ctx, r.Call, a.Data); err != nil {
+			return writeResponse{}, err
+		}
+		return writeResponse{Count: n}, nil
+	}
 	off, err := fileOffset(a.Offset, n)
 	if err != nil {
 		return writeResponse{}, err

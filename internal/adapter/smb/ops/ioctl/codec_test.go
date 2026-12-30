@@ -65,6 +65,8 @@ var vectors = []struct {
 	{0x0009009C, true, "object-id-reply", &objectIDVector, 0, 0},
 	{0x000900C0, true, "object-id-reply", &objectIDVector, 0, 0},
 	{0x00144064, true, "no-snapshots-reply", &snapshotList{ArraySize: 2}, 0, 0},
+	{0x00110018, false, "pipe-wait-request", &pipeWaitRequest{Timeout: 10_000_000, TimeoutSpecified: 1, Name: "srvsvc"}, 0, 0},
+	{0x0011400C, true, "pipe-peek-reply", &peekHead{State: 3, Available: 92}, 0, peekHeadLen},
 }
 
 var objectIDVector = objectIDResponse{
@@ -74,10 +76,10 @@ var objectIDVector = objectIDResponse{
 }
 
 // noInput is the control codes whose request carries nothing of its own.
-var noInput = map[uint32]bool{0x00140078: true, 0x0009009C: true, 0x000900C0: true, 0x00144064: true}
+var noInput = map[uint32]bool{0x00140078: true, 0x0009009C: true, 0x000900C0: true, 0x00144064: true, 0x0011400C: true}
 
 // noOutput is the control codes whose answer carries nothing of its own.
-var noOutput = map[uint32]bool{0x00098344: true, 0x000983E8: true, 0x000980C8: true}
+var noOutput = map[uint32]bool{0x00098344: true, 0x000983E8: true, 0x000980C8: true, 0x00110018: true}
 
 // A validation takes as many dialects as the NEGOTIATE it repeats: were its
 // max lower, a client whose NEGOTIATE was taken would be disconnected here.
@@ -143,8 +145,9 @@ func TestGoldenVectors(t *testing.T) {
 	}
 	// GET_REPARSE_POINT takes no input and answers wire's Symlink, whose bytes
 	// wire's own vectors state.
-	// SET_SPARSE takes one byte, read by its handler.
-	noStruct := map[uint32]bool{0x000900A8: true, 0x000900C4: true}
+	// SET_SPARSE takes one byte, read by its handler. PIPE_TRANSCEIVE takes and
+	// answers a pipe's own bytes.
+	noStruct := map[uint32]bool{0x000900A8: true, 0x000900C4: true, 0x0011C017: true}
 	for code, row := range table {
 		if row.Names == 0 {
 			t.Errorf("control code %#x does not say what it names", code)
@@ -159,8 +162,8 @@ func TestGoldenVectors(t *testing.T) {
 }
 
 // A payload encodes into a warm buffer, and one of fixed fields decodes, at 0
-// allocations (RFC 20 section 6.10). A validation's dialects take the one slice
-// that holds them.
+// allocations (RFC 20 section 6.10). A validation's dialects and a pipe's name
+// take the one allocation that holds them.
 func TestPayloadAllocations(t *testing.T) {
 	if prof.RaceEnabled {
 		t.Skip("the allocation count says nothing under the detector")
@@ -174,7 +177,8 @@ func TestPayloadAllocations(t *testing.T) {
 			t.Errorf("%T: its encode allocates %v times, want 0", v.want, n)
 		}
 		want := 0.0
-		if _, ok := v.want.(*validateRequest); ok {
+		switch v.want.(type) {
+		case *validateRequest, *pipeWaitRequest:
 			want = 1
 		}
 		b, into := golden(t, v.file, v.reply)[v.at:], fresh(v.want)

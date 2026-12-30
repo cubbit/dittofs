@@ -121,13 +121,18 @@ func (t *Trees) Remove(id uint32) bool {
 // It leaves the opens in the FileId table, which goes with the session, for the
 // requests still running, and gives back what they are charged: the service's
 // Disconnect ends the session's opens, and keeps the durable ones a client may
-// reconnect (RFC 22 section 4.3).
+// reconnect (RFC 22 section 4.3). Its named pipes, which the service knows
+// nothing of, are closed here, after the locks, since that answers their parked
+// READs.
 func (t *Trees) RemoveAll() {
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	for _, c := range t.trees {
 		c.cost.Release()
 	}
 	t.trees = nil
-	t.files.end()
+	pipes := t.files.end()
+	t.mu.Unlock()
+	for _, p := range pipes {
+		p.Close()
+	}
 }

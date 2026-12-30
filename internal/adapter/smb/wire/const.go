@@ -170,6 +170,10 @@ const (
 	FileSupportsBlockRefcounting   = 0x08000000
 )
 
+// FileAttributeNormal is FILE_ATTRIBUTE_NORMAL, a file with no other attribute
+// (MS-FSCC 2.6).
+const FileAttributeNormal = 0x00000080
+
 // ReparseTagSymlink is IO_REPARSE_TAG_SYMLINK (MS-FSCC 2.1.2.1).
 const ReparseTagSymlink = 0xA000000C
 
@@ -223,6 +227,7 @@ const (
 	StatusCancelled              = 0xC0000120
 	StatusCannotDelete           = 0xC0000121
 	StatusFileClosed             = 0xC0000128
+	StatusPipeBroken             = 0xC000014B
 	StatusIODeviceError          = 0xC0000185
 	StatusFsDriverRequired       = 0xC000019C
 	StatusInvalidLockRange       = 0xC00001A1

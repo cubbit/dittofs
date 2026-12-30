@@ -1,0 +1,364 @@
+package smb_test
+
+import (
+	"bytes"
+	"encoding/binary"
+	"fmt"
+	"testing"
+
+	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
+	"github.com/cubbit/dittofs/pkg/resources"
+	"github.com/cubbit/dittofs/pkg/vfs"
+	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
+)
+
+const (
+	cmdWrite = 0x0009
+
+	pipeTransceive = 0x0011C017
+
+	mostPending = 511 // RFC 22 §3.3
+)
+
+// piping is a client on a tree of IPC$, over budgets that hold every pipe a
+// connection may open. ended ends its session's trees and checks that what they
+// had charged went back.
+func piping(t *testing.T) (c *signedIn, mem *memory.Service, ended func()) {
+	t.Helper()
+	b := newBudgets()
+	b.Connection = resources.NewBudget("connection", 64<<20)
+	adaptertest.CheckLeaks(t, b)
+	mem = memory.New(t)
+	c = signIn(t, mem, b)
+	start := b.Connection.Reserved() // the connection's own
+	c.connect("IPC$")
+	return c, mem, func() {
+		t.Helper()
+		c.session.Trees.RemoveAll()
+		if got := b.Connection.Reserved(); got > start {
+			t.Errorf("the ended session leaves %d bytes charged, want none", got-start)
+		}
+	}
+}
+
+// pipe opens srvsvc.
+func (c *signedIn) pipe() fileID {
+	c.t.Helper()
+	const idAt = 64 // of a CREATE's reply (MS-SMB2 2.2.14)
+	r := c.ask(create("srvsvc", readWrite))
+	if r.status != statusOK {
+		c.t.Fatalf("a CREATE of srvsvc is answered %#x", r.status)
+	}
+	return fileID(r.body[idAt:])
+}
+
+// reading is a READ of n bytes of id, written from MS-SMB2 2.2.19.
+func reading(id fileID, n uint32) message {
+	const structureSize, lengthAt, fileIDAt = 49, 4, 16
+	b := make([]byte, structureSize)
+	binary.LittleEndian.PutUint16(b, structureSize)
+	binary.LittleEndian.PutUint32(b[lengthAt:], n)
+	copy(b[fileIDAt:], id[:])
+	return message{cmdRead, b}
+}
+
+// writing is a WRITE of data to id, written from MS-SMB2 2.2.21.
+func writing(id fileID, data []byte) message {
+	const structureSize, dataOffsetAt, lengthAt, fileIDAt, fixed = 49, 2, 4, 16, 48
+	b := make([]byte, fixed)
+	binary.LittleEndian.PutUint16(b, structureSize)
+	binary.LittleEndian.PutUint16(b[dataOffsetAt:], headerLen+fixed)
+	binary.LittleEndian.PutUint32(b[lengthAt:], uint32(len(data)))
+	copy(b[fileIDAt:], id[:])
+	return message{cmdWrite, append(b, data...)}
+}
+
+// data is the bytes a READ is answered (MS-SMB2 2.2.20).
+func data(r reply) []byte {
+	const lengthAt, fixed = 4, 16
+	if len(r.body) < fixed {
+		return nil
+	}
+	return r.body[fixed:][:min(int(binary.LittleEndian.Uint32(r.body[lengthAt:])), len(r.body)-fixed)]
+}
+
+// rpc is the input of the captured client's IOCTL of that name.
+func rpc(t *testing.T, name string) []byte {
+	return captured(t, name)[headerLen+ioctlLen:]
+}
+func bind(t *testing.T) []byte       { return rpc(t, "samba-tree-pipetransceive-request") }
+func listShares(t *testing.T) []byte { return rpc(t, "samba-tree-enumshares-request") }
+
+// parks sends a READ of n bytes of id, which must be put off, and returns its
+// message ID.
+func (c *signedIn) parks(id fileID, n uint32) uint64 {
+	c.t.Helper()
+	r := c.ask(reading(id, n))
+	if r.status != statusPending || r.flags&flagAsyncCommand == 0 {
+		c.t.Fatalf("a READ of an empty pipe is answered %#x with flags %#x, want STATUS_PENDING in the async form", r.status, r.flags)
+	}
+	return r.id
+}
+
+// answers reads n replies of a record each, and returns them by message ID,
+// which no two may share.
+func (c *signedIn) answers(n int) map[uint64]reply {
+	c.t.Helper()
+	got := map[uint64]reply{}
+	for range n {
+		for _, r := range recv(c.t, c.conn) {
+			if _, twice := got[r.id]; twice {
+				c.t.Fatalf("message ID %d is answered twice", r.id)
+			}
+			got[r.id] = r
+		}
+	}
+	return got
+}
+
+// bound opens a pipe, binds it and reads the answer.
+func (c *signedIn) bound() fileID {
+	c.t.Helper()
+	id := c.pipe()
+	if r := c.ask(control(pipeTransceive, id, 4280, bind(c.t))); r.status != statusOK {
+		c.t.Fatalf("a bind is answered %#x", r.status)
+	}
+	return id
+}
+
+// The parked READ is answered a success with a part of the reply that lands,
+// however much it asked, and the READs after it the rest (RFC 22 §16.6).
+func TestAParkedReadIsAnsweredAPart(t *testing.T) {
+	const small, large = 4 << 10, 64 << 10
+	c, mem, _ := piping(t)
+	for i := range 200 {
+		mem.AddShare(t, fmt.Sprintf("share-%d", i), fmt.Sprintf("/share-%d", i))
+	}
+	whole := output(c.ask(control(pipeTransceive, c.bound(), large, listShares(t))))
+	if len(whole) <= 2*small {
+		t.Fatalf("NetShareEnumAll is answered %d bytes, want more than %d", len(whole), 2*small)
+	}
+
+	id := c.bound()
+	parked := c.parks(id, large)
+	write := c.chain(writing(id, listShares(t)))
+	rs := c.answers(2)
+	got := data(rs[parked])
+	if r := rs[parked]; r.status != statusOK || r.flags&flagAsyncCommand == 0 || len(got) < small/2 || len(got) >= small {
+		t.Fatalf("the parked READ is answered %#x with flags %#x and %d bytes, want a success that fills most of %d", r.status, r.flags, len(got), small)
+	}
+	if rs[write].status != statusOK {
+		t.Errorf("the WRITE is answered %#x", rs[write].status)
+	}
+	for len(got) < len(whole) {
+		r := c.ask(reading(id, 5000))
+		if r.status != statusOK || len(data(r)) == 0 {
+			t.Fatalf("a READ after %d of %d bytes is answered %#x with %d", len(got), len(whole), r.status, len(data(r)))
+		}
+		got = append(got, data(r)...)
+	}
+	if !bytes.Equal(got, whole) {
+		t.Error("the READs of a reply differ from the reply")
+	}
+}
+
+// 511 READs of empty pipes wait on a connection and each one after is refused at
+// once. Every one that waits is answered once when the session's trees end.
+func TestReadsOfEmptyPipesWaitToTheCeiling(t *testing.T) {
+	c, _, ended := piping(t)
+	var pipes []fileID
+	for range mostPending + 3 {
+		pipes = append(pipes, c.pipe())
+	}
+	for i, id := range pipes {
+		if i < mostPending {
+			c.parks(id, 4280)
+		} else if r := c.ask(reading(id, 4280)); r.status != statusInsufficientResources || r.flags&flagAsyncCommand != 0 {
+			t.Errorf("READ %d of an empty pipe is answered %#x with flags %#x, want STATUS_INSUFFICIENT_RESOURCES in the sync form", i+1, r.status, r.flags)
+		}
+	}
+	ended()
+	for id, r := range c.answers(mostPending) {
+		if r.status != statusCancelled {
+			t.Errorf("the READ under message ID %d of an ended session is answered %#x, want STATUS_CANCELLED", id, r.status)
+		}
+	}
+}
+
+// A reply that lands once a READ found its pipe empty and before it is put off
+// answers it.
+func TestAReplyLandsAsAReadParks(t *testing.T) {
+	c, _, _ := piping(t)
+	id := c.pipe()
+	g := &gate{make(chan struct{}, 1), make(chan struct{})}
+	c.putOff.Store(g)
+	read := c.chain(reading(id, 4280))
+	<-g.reached
+	c.putOff.Store(nil)
+	write := c.chain(writing(id, bind(t)))
+	if rs := recv(t, c.conn); len(rs) != 1 || rs[0].id != write || rs[0].status != statusOK {
+		t.Errorf("beside a READ that parks, a WRITE is answered %+v, want success", rs)
+	}
+	close(g.open)
+	if rs := recv(t, c.conn); len(rs) != 1 || rs[0].id != read || rs[0].status != statusPending {
+		t.Fatalf("the READ is answered %+v, want STATUS_PENDING", rs)
+	}
+	if rs := recv(t, c.conn); len(rs) != 1 || rs[0].id != read || rs[0].status != statusOK || len(data(rs[0])) == 0 {
+		t.Errorf("the READ is then answered %+v, want the bind's answer", rs)
+	}
+}
+
+// A CANCEL and the reply that race for a parked READ answer it once, and where
+// the CANCEL wins the next READ has every byte.
+func TestACancelRacesAPipesReply(t *testing.T) {
+	c, _, _ := piping(t)
+	id := c.bound()
+	whole := output(c.ask(control(pipeTransceive, id, 4280, listShares(t))))
+	const rounds = 100
+	cancelled := 0
+	for i := range rounds {
+		read := c.parks(id, 4280)
+		c.last++
+		cancel := request(cmdCancel, flagAsyncCommand, 0, 0, 4, 0, 0, 0)
+		binary.LittleEndian.PutUint64(cancel[asyncIDAt:], read)
+		w := writing(id, listShares(t))
+		write := request(w.cmd, 0, 0, c.last, w.body...)
+		if i%2 == 0 {
+			send(t, c.conn, cancel, write)
+		} else { // the reply is about to land as the CANCEL comes
+			hold := c.Faults.Hold(vfs.OpListShares)
+			t.Cleanup(hold.Release)
+			send(t, c.conn, write)
+			<-hold.Reached()
+			hold.Release()
+			send(t, c.conn, cancel)
+		}
+		r := c.answers(2)[read]
+		switch r.status {
+		case statusCancelled:
+			cancelled++
+			r = c.ask(reading(id, 4280))
+			fallthrough
+		case statusOK:
+			if r.status != statusOK || !bytes.Equal(data(r), whole) {
+				t.Fatalf("round %d: the reply is read with %#x as % x, want % x", i, r.status, data(r), whole)
+			}
+		default:
+			t.Fatalf("round %d: the READ is answered %#x", i, r.status)
+		}
+	}
+	t.Logf("%d of %d READs were cancelled", cancelled, rounds)
+}
+
+// The READs that wait on one pipe are answered in the order they came.
+func TestParkedReadsAreAnsweredInOrder(t *testing.T) {
+	const part = 10
+	c, _, _ := piping(t)
+	id := c.bound()
+	whole := output(c.ask(control(pipeTransceive, id, 4280, listShares(t))))
+	reads := []uint64{c.parks(id, part), c.parks(id, part), c.parks(id, part)}
+	c.chain(writing(id, listShares(t)))
+	rs := c.answers(len(reads) + 1)
+	for i, read := range reads {
+		if r, want := rs[read], whole[i*part:][:part]; r.status != statusOK || !bytes.Equal(data(r), want) {
+			t.Errorf("READ %d is answered %#x with % x, want % x", i+1, r.status, data(r), want)
+		}
+	}
+}
+
+// Whatever ends a pipe ends its parked READ once, as cancelled.
+func TestAnEndedPipeEndsItsParkedRead(t *testing.T) {
+	for _, e := range []struct {
+		name string
+		by   func(c *signedIn, id fileID) (requests int)
+	}{
+		{"a CLOSE", func(c *signedIn, id fileID) int { c.chain(closing(id)); return 1 }},
+		{"a TREE_DISCONNECT", func(c *signedIn, _ fileID) int { c.chain(message{cmdTreeDisconnect, []byte{4, 0, 0, 0}}); return 1 }},
+		{"the end of its session", func(c *signedIn, _ fileID) int { c.session.Trees.RemoveAll(); return 0 }},
+	} {
+		t.Run(e.name, func(t *testing.T) {
+			c, _, _ := piping(t)
+			id := c.pipe()
+			read := c.parks(id, 4280)
+			for answered, r := range c.answers(1 + e.by(c, id)) {
+				want := uint32(statusOK)
+				if answered == read {
+					want = statusCancelled
+				}
+				if r.status != want {
+					t.Errorf("message ID %d, where the READ's is %d, is answered %#x, want %#x", answered, read, r.status, want)
+				}
+			}
+			if r := c.ask(message{cmdEcho, []byte{4, 0, 0, 0}}); r.status != statusOK { // so nothing more came before it
+				t.Errorf("an ECHO after is answered %#x", r.status)
+			}
+		})
+	}
+}
+
+// A connection that ends, by its client or by a drain, answers a parked READ
+// nothing, and the session that ends with it leaves no byte charged: not of the
+// parked READ's pipe, nor of an unread reply on another tree's.
+func TestAnEndedConnectionLeavesNoPipe(t *testing.T) {
+	for _, e := range []struct {
+		name string
+		by   func(t *testing.T, c *signedIn)
+	}{
+		{"by its client", func(t *testing.T, c *signedIn) {
+			if err := c.conn.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"by a drain", func(t *testing.T, c *signedIn) {
+			if err := c.srv.Stop(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := closed(c.conn); err != nil {
+				t.Errorf("a drained connection's parked READ: %v", err)
+			}
+		}},
+	} {
+		t.Run(e.name, func(t *testing.T) {
+			c, _, ended := piping(t)
+			c.parks(c.pipe(), 4280)
+			c.connect("IPC$")
+			if r := c.ask(writing(c.pipe(), bind(t))); r.status != statusOK {
+				t.Fatalf("a WRITE of a bind is answered %#x", r.status)
+			}
+			e.by(t, c)
+			ended() // as the end of its connection ends a session
+		})
+	}
+}
+
+// A transceive whose reply is cut is no failure in a chain: the member after it
+// reads the rest, and the one after that closes the pipe.
+func TestACutTransceiveLeavesItsChain(t *testing.T) {
+	const part = 24
+	c, _, _ := piping(t)
+	id := c.bound()
+	whole := output(c.ask(control(pipeTransceive, id, 4280, listShares(t))))
+	c.chain(control(pipeTransceive, id, part, listShares(t)), reading(chained, 4280), closing(chained))
+	rs := recv(t, c.conn)
+	if len(rs) != 3 || rs[0].status != statusOverflow || rs[1].status != statusOK || rs[2].status != statusOK {
+		t.Fatalf("a cut transceive, a READ and a CLOSE are answered %+v, want STATUS_BUFFER_OVERFLOW and two successes", rs)
+	}
+	if got := append(bytes.Clone(output(rs[0])), data(rs[1])...); len(output(rs[0])) != part || !bytes.Equal(got, whole) {
+		t.Errorf("they answer % x and % x, want the first %d bytes and the rest of % x", output(rs[0]), data(rs[1]), part, whole)
+	}
+}
+
+// A READ that is not its chain's last cannot wait, and takes no byte of a reply
+// that comes later.
+func TestAReadWithinAChainDoesNotWait(t *testing.T) {
+	c, _, _ := piping(t)
+	id := c.pipe()
+	c.chain(reading(id, 4280), message{cmdEcho, []byte{4, 0, 0, 0}})
+	rs := recv(t, c.conn)
+	if len(rs) != 2 || rs[0].status != statusInternalError {
+		t.Fatalf("a READ of an empty pipe before another member is answered %+v, want STATUS_INTERNAL_ERROR at once", rs)
+	}
+	if r := c.ask(control(pipeTransceive, id, 4280, bind(t))); r.status != statusOK || len(output(r)) == 0 {
+		t.Errorf("a transceive after is answered %#x with % x, want the bind's answer", r.status, output(r))
+	}
+}

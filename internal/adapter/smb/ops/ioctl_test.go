@@ -166,10 +166,10 @@ func TestAControlCodesFileID(t *testing.T) {
 		setZeroData: statusInvalidParameter, queryAllocatedRanges: statusInvalidParameter, setSparse: statusOK,
 		getObjectID: statusOK, createOrGetObjectID: statusOK, enumerateSnapshots: statusOK}
 	for code, noOpen := range map[uint32]core.Status{
-		0x00060194: statusFsDriverRequired, // DFS_GET_REFERRALS
-		0x000601B0: statusFsDriverRequired, // DFS_GET_REFERRALS_EX
-		0x001401FC: statusNotSupported,     // QUERY_NETWORK_INTERFACE_INFO
-		0x00110018: statusNotSupported,     // PIPE_WAIT
+		0x00060194: statusFsDriverRequired,   // DFS_GET_REFERRALS
+		0x000601B0: statusFsDriverRequired,   // DFS_GET_REFERRALS_EX
+		0x001401FC: statusNotSupported,       // QUERY_NETWORK_INTERFACE_INFO
+		0x00110018: statusObjectNameNotFound, // PIPE_WAIT, for no name
 
 		setZeroData: none, queryAllocatedRanges: none,
 		requestResumeKey: none, copychunk: none, copychunkWrite: none, // SRV_REQUEST_RESUME_KEY, SRV_COPYCHUNK, SRV_COPYCHUNK_WRITE

@@ -651,7 +651,7 @@ PR 3 runs beside PRs 1 and 2. A suggestion only: one pull request per subtask wo
   their issues, should say so.
 - **O8, a parked pipe `READ` whose pipe closes.** RFC 22 §3.3 says it ends "only as ... the pipe
   does" and gives no status. T6.3 answers `STATUS_CANCELLED`, epic 11's reading of MS-SMB2 3.3.4.17.
-  RFC 22 §16.5 should name it.
+  RFC 22 §16.5 names it.
 - **O9, what `Caps.Durable` tells.** RFC 20 §4.9 declares the field and no document its values. D15
   needs E3's T3.2 to tell durable v2, from 3.0 on, from v1. If epic 3 does not, §4.9 needs a field for
   the 3.x share capabilities.

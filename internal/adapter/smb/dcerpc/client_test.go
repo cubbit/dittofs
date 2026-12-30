@@ -299,8 +299,31 @@ type pipe struct {
 	*Endpoint
 }
 
+// newEndpoint is a pipe on a connection of its own, which has to be charged for
+// exactly the bytes it holds when the test ends, and for none once it is closed.
+func newEndpoint(t testing.TB, i Interface) *Endpoint {
+	pool := resources.NewBudget("connection", 64<<20)
+	e, err := new(Pipes).Open(i, Client{Pool: pool})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		holds := len(e.in) + len(e.out)
+		if e.call != nil {
+			holds += len(e.call.stub)
+		}
+		if got := pool.Reserved(); got != int64(holds) {
+			t.Errorf("a pipe that holds %d bytes is charged %d", holds, got)
+		}
+		if first, again := e.Close(), e.Close(); !first || again || pool.Reserved() != 0 {
+			t.Errorf("closing the pipe twice reports %t and %t and leaves %d bytes charged, want one close and none", first, again, pool.Reserved())
+		}
+	})
+	return e
+}
+
 // open is a pipe with no client bound, for calls that reach no service.
-func open(t testing.TB) pipe { return pipe{t, NewEndpoint(testInterface("test", nil))} }
+func open(t testing.TB) pipe { return pipe{t, newEndpoint(t, testInterface("test", nil))} }
 
 // as is the call of a client claiming uid.
 func as(uid uint32) vfs.Call {

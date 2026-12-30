@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/internal/adapter/smb/dcerpc"
 	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
 	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
@@ -75,6 +76,8 @@ type Conn struct {
 	// Sessions finds the sessions the connection holds: nil holds none. It is
 	// set, if at all, before the connection reads a request.
 	Sessions Sessions
+
+	pipes dcerpc.Pipes // those opened on it, whatever their sessions
 
 	dialects []uint16 // those the operator's range admits, the highest first
 	credits  credits
@@ -240,11 +243,13 @@ type Tree struct {
 // rights resolved, whether it was made with FILE_WRITE_THROUGH, which makes every
 // WRITE on it stable (RFC 22 §9.4), and whether its LOCKs are told from their
 // replays, as those of a durable v2 or persistent open are (RFC 22 §6.5). A named
-// pipe has no service open: its Ref is zero.
+// pipe has no service open: its Ref is zero, no service call may be made with it,
+// and Pipe, which only it has, is what a request on it reaches.
 type Open struct {
 	ID           wire.FileID
 	Tree         uint32
 	Ref          vfs.OpenRef
+	Pipe         *Pipe
 	Access       vfs.Access
 	WriteThrough bool
 	LockReplay   bool
@@ -311,7 +316,7 @@ func (f *FileIDs) Reserve(path string) (Open, error) {
 
 // Add enters open, stores the FileId it issues in the entry's ID and answers
 // it. The persistent half is vfs.EncodeFileID's of the open's shard and
-// OpenID, whose refusal Add answers: a named pipe's zero Ref is refused so. An
+// OpenID, whose refusal Add answers, and 0 for a named pipe, which has neither. An
 // open of a tree not in the set, one disconnected while the open was being
 // made, is core.ErrNoTree. A refusal enters nothing, and leaves the caller to
 // release open.
@@ -330,9 +335,12 @@ func (f *FileIDs) Add(open Open) (wire.FileID, error) {
 	}
 	ref := open.Ref
 	ref.State = vfs.StateRef{Shard: ref.State.Shard} // all a FileId has room for
-	persistent, err := vfs.EncodeFileID(ref)
-	if err != nil {
-		return wire.FileID{}, err
+	var persistent uint64
+	if open.Pipe == nil {
+		var err error
+		if persistent, err = vfs.EncodeFileID(ref); err != nil {
+			return wire.FileID{}, err
+		}
 	}
 	f.last++
 	open.ID = wire.FileID{Persistent: persistent, Volatile: f.last}
@@ -370,11 +378,15 @@ func (f *FileIDs) Get(tree uint32, id wire.FileID) (Open, bool) {
 }
 
 // GetAcrossTrees finds id's open on any tree of the session, comparing both
-// halves of id, for the source of a copy or clone alone.
+// halves of id, for the source of a copy or clone alone. A named pipe is none.
 func (f *FileIDs) GetAcrossTrees(id wire.FileID) (Open, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.find(id)
+	o, ok := f.find(id)
+	if !ok || o.Pipe != nil {
+		return Open{}, false
+	}
+	return o, true
 }
 
 // Change has change alter the entry Get finds, and reports whether there was
@@ -407,15 +419,19 @@ func (f *FileIDs) Remove(id wire.FileID) {
 }
 
 // end gives back what the opens' paths are charged and refuses every later
-// Add, once the session has ended. The opens stay for the requests still
-// running on them.
-func (f *FileIDs) end() {
+// Add, once the session has ended, and answers its pipes for the caller to close.
+// The opens stay for the requests still running on them.
+func (f *FileIDs) end() (pipes []*Pipe) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.trees = nil
 	for _, o := range f.opens {
 		o.Release()
+		if o.Pipe != nil {
+			pipes = append(pipes, o.Pipe)
+		}
 	}
+	return pipes
 }
 
 // AddTree enters a connected tree in the set, whose opens Add then takes.

@@ -42,12 +42,20 @@ type closeResponse struct {
 // 3.3.5.10). The attributes are read before the Close, which may delete the
 // file, and ones that cannot be read are left out of the reply and stop
 // nothing. An open whose Close failed keeps its entry, for the next CLOSE or
-// the session's end, unless the service no longer has it.
+// the session's end, unless the service no longer has it. A named pipe has no
+// attributes, and one a concurrent CLOSE closed first is gone.
 func (h *Handlers) close(ctx context.Context, r *core.Request, a closeRequest) (closeResponse, error) {
 	s := r.State.(*protocol.State)
 	open, err := openOf(s, wire.FileID{Persistent: a.FileIDPersistent, Volatile: a.FileIDVolatile})
 	if err != nil {
 		return closeResponse{}, err
+	}
+	if open.Pipe != nil {
+		if !open.Pipe.Close() {
+			return closeResponse{}, errFileClosed
+		}
+		s.Files.Remove(open.ID)
+		return closeResponse{}, nil
 	}
 	var out closeResponse
 	if a.Flags&closePostQuery != 0 {

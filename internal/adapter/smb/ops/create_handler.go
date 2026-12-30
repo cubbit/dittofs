@@ -46,7 +46,8 @@ const (
 
 // create opens or makes a file (MS-SMB2 3.3.5.9) with one Open, and makes the
 // open the chain's current one. What the request alone decides is refused
-// before any service call, a name that starts with a backslash first.
+// before any service call, a name that starts with a backslash first. On IPC$ it
+// opens a named pipe.
 //
 // decision: an open the FileId table refuses is closed only where its tree was
 // disconnected while the Open ran, since the disconnect did not see it to close
@@ -60,7 +61,7 @@ func (h *Handlers) create(ctx context.Context, r *core.Request, a createRequest)
 	s := r.State.(*protocol.State)
 	t := s.Tree
 	if t.Pipe {
-		return createAnswer{}, errUnserved
+		return h.openPipe(r, a.Name)
 	}
 	req, path, err := openRequest(t, &a)
 	if err != nil {

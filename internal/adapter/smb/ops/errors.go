@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/internal/adapter/smb/dcerpc"
 	"github.com/cubbit/dittofs/internal/adapter/smb/ops/ioctl"
 	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
@@ -187,6 +188,10 @@ func errorTable() *core.ErrorTable {
 		{Err: errDescriptorRoom, Status: wire.StatusBufferTooSmall},
 		{Err: protocol.ErrTooManyTrees, Status: wire.StatusInsufficientResources},
 		{Err: errFileClosed, Status: wire.StatusFileClosed},
+		{Err: protocol.ErrPipeClosed, Status: wire.StatusFileClosed},
+		{Err: dcerpc.ErrTooMany, Status: wire.StatusInsufficientResources},
+		{Err: dcerpc.ErrLimit, Status: wire.StatusInsufficientResources},
+		{Err: dcerpc.ErrBroken, Status: wire.StatusPipeBroken},
 		{Err: errUnserved, Status: wire.StatusNotSupported},
 		{Err: errDurablePair, Status: wire.StatusInvalidParameter},
 		{Err: errDescriptor, Status: wire.StatusInvalidSecurityDescr},
@@ -234,7 +239,7 @@ func receives() []error {
 	return slices.Concat(vfs.Errors(), core.Errors(), []error{
 		errNoPreauthOverlap, errNotAdmitted, errEndOfFile, errLockRange, errInfoClass, errInfoRoom, errNoEAs, errNoMoreEAs, errNoSuchEA, errEARoom,
 		errDescriptorRoom, protocol.ErrTooManyTrees, ioctl.ErrValidate,
-		errFileClosed, errUnserved, errDurablePair, errDescriptor, errDescriptorOwner, errDescriptorGroup, errNameInvalid, errPathParameter, errPathSyntax, errStreamTarget, errPathNotFound, errSymlink,
+		errFileClosed, protocol.ErrPipeClosed, dcerpc.ErrTooMany, dcerpc.ErrLimit, dcerpc.ErrBroken, errUnserved, errDurablePair, errDescriptor, errDescriptorOwner, errDescriptorGroup, errNameInvalid, errPathParameter, errPathSyntax, errStreamTarget, errPathNotFound, errSymlink,
 		translate.ErrShareAccess, translate.ErrDisposition, translate.ErrCreateOption, translate.ErrFileAttributes, translate.ErrNoAccess,
 		translate.ErrOptionUnserved, translate.ErrImpersonation,
 		ioctl.ErrNoReferral, translate.ErrTarget, ioctl.ErrBufferTooSmall, ioctl.ErrNotReparsePoint, ioctl.ErrNoSource, ioctl.ErrRangesCut,

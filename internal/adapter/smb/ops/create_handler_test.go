@@ -201,10 +201,6 @@ func TestCreateRefusedBeforeTheOpen(t *testing.T) {
 	if got, _ := f.send(t, createMessage{Name: "file.txt", DesiredAccess: readData, ShareAccess: 8, CreateDisposition: openOnly}, false, adaptertest.Expect{}); got != statusInvalidParameter {
 		t.Errorf("a share access of no such bit is answered %#x, want %#x", uint32(got), uint32(statusInvalidParameter))
 	}
-	f.state.Tree = &protocol.Tree{ID: f.state.Tree.ID, Pipe: true}
-	if got, _ := f.create(t, createMessage{Name: "srvsvc", CreateDisposition: openOnly}, false); got != statusNotSupported {
-		t.Errorf("a CREATE on IPC$ is answered %#x, want %#x", uint32(got), uint32(statusNotSupported))
-	}
 }
 
 // A context that asks for a grant this server does not make, or that it does

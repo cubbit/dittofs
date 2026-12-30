@@ -46,6 +46,24 @@ type signedIn struct {
 	session *protocol.Session
 	Files   *protocol.FileIDs
 	tree    atomic.Pointer[protocol.Tree] // what the next request is on
+	putOff  atomic.Pointer[gate]          // where set, what holds each interim before it is encoded
+}
+
+// gate holds what reaches it until open is closed, and says so on reached.
+type gate struct{ reached, open chan struct{} }
+
+// gatedHold is a server's own codec behind its client's gate.
+type gatedHold struct {
+	core.HoldCodec
+	client *signedIn
+}
+
+func (h gatedHold) Interim(hd core.Header, grant bool, after []core.Header, out *resources.Buf) error {
+	if g := h.client.putOff.Load(); g != nil {
+		g.reached <- struct{}{}
+		<-g.open
+	}
+	return h.HoldCodec.Interim(hd, grant, after, out)
 }
 
 // watched is a memory filesystem and the budgets of the servers over it, whose
@@ -91,6 +109,7 @@ type signedInProtocol struct {
 func (p signedInProtocol) NewConn(c *core.Conn) core.Stages {
 	s := p.connected.NewConn(c)
 	s.Router = signedInRouter{s.Router, p.client}
+	s.Hold = gatedHold{s.Hold, p.client}
 	return s
 }
 
