@@ -2545,7 +2545,8 @@ directory updates its `Modify`, `Change` and `Version`; measured, that
 read-and-rewrite cut parallel creates in one directory from 111k/s to 28k/s,
 whatever the file layout. Directory time changes are therefore delta records
 under the directory (`F‖id‖t‖unique`), folded by the primary of the directory's shard the
-same way, and a directory's `Get` applies any unfolded ones — usually none. A
+same way, and every read that answers a directory's attributes, `Get`, `Lookup` and
+`EntriesPlus` among them, applies any unfolded ones — usually none. A
 delta does not replace the conflict the old rewrite gave for free: the
 structural operations guard the parent instead, and a directory's removal
 range-guards its entries ([RFC 7 §3.6](rfc-7-namespace-metadata.md#3.6%20A%20structural%20change%20guards%20the%20directory%20it%20depends%20on)). The

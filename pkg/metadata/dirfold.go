@@ -11,8 +11,8 @@ import (
 // FoldDirectory folds a batch of a directory's time deltas into its record,
 // within the key budget, and reports whether deltas are left: the record
 // takes the latest times and the highest version among them, and each
-// delta's version-index entry gives way to the directory's own. A Get
-// reads the same before and after.
+// delta's version-index entry gives way to the directory's own. A read
+// of its attributes answers the same before and after.
 //
 // decision: the store folds whenever it is asked, and its background fold
 // (FoldDeltas) holds no create, link or rename into the directory while it

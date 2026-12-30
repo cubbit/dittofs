@@ -53,17 +53,13 @@ func resolveIn(r kv.Reader, share entity.ShareID, h entity.Handle) (entity.FileI
 // into it applied, the scan of them skipped while the store knows the
 // directory holds none (dirStates).
 func (f Files) Get(ctx context.Context, id entity.Identity, h entity.Handle) (entity.File, error) {
-	share, fid, err := h.Parse()
+	share, _, err := h.Parse()
 	if err != nil {
 		return entity.File{}, err
 	}
-	// The token is taken before the snapshot, and checked once the first
-	// read has fixed it.
-	tok := f.s.dirStates.token(share, fid)
+	m := f.s.dirStates.mark()
 	var file entity.File
-	var empty bool
 	err = f.s.kv.View(ctx, func(r kv.Reader) error {
-		empty = false
 		var err error
 		if _, file, err = resolveIn(r, share, h); err != nil {
 			return err
@@ -71,21 +67,16 @@ func (f Files) Get(ctx context.Context, id entity.Identity, h entity.Handle) (en
 		if err := authorize(r, id, file, entity.ReadAttributes); err != nil {
 			return err
 		}
-		if !file.IsDir() || f.s.dirStates.skip(tok) {
-			return nil
-		}
-		file, empty, err = withDeltas(r, file)
+		file, err = f.s.current(r, m, file)
 		return err
 	})
-	if err == nil && empty {
-		f.s.dirStates.markClean(tok)
-	}
 	return file, err
 }
 
 // Records is the record of each file ids names in share, read in one batch,
 // in ids' order, with no access decided, as a listing reads its children; a
-// file not found answers a zero File.
+// file not found answers a zero File, and a directory its record without the
+// time deltas not yet folded into it.
 //
 // decision: Records decides no access, so a join reading a listed file's
 // record again asks nothing the listing did not already answer. A caller
@@ -149,6 +140,7 @@ func fileIn(r kv.Reader, share entity.ShareID, id entity.FileID) (entity.File, e
 // refused unless the share grant admits the caller.
 func (f Files) Root(ctx context.Context, id entity.Identity, share entity.ShareID) (entity.Handle, entity.File, error) {
 	var root entity.File
+	m := f.s.dirStates.mark()
 	err := f.s.kv.View(ctx, func(r kv.Reader) error {
 		b, ok, err := get(r, shareKey(share, keys.SInfo))
 		if err != nil {
@@ -171,7 +163,10 @@ func (f Files) Root(ctx context.Context, id entity.Identity, share entity.ShareI
 		if access < entity.AccessRead {
 			return merrs.NewAccessDeniedError("no grant on share " + info.Name)
 		}
-		root, err = fileIn(r, share, info.Root)
+		if root, err = fileIn(r, share, info.Root); err != nil {
+			return err
+		}
+		root, err = f.s.current(r, m, root)
 		return err
 	})
 	if err != nil {

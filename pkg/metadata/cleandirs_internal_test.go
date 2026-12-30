@@ -253,10 +253,31 @@ func cleanDirectoryRace(t *testing.T, write func(ctx context.Context, ns Namespa
 	newer("Get after the call returned", get())
 }
 
-// A Get that took its look at a clean directory before a create began, and
-// its snapshot after the create returned, reads the create's delta: what it
-// saw before the snapshot is checked again once the snapshot is fixed.
-func TestCleanDirectoryGetSeesACreateBeforeItsSnapshot(t *testing.T) {
+// A read of a clean directory that took its mark before a create began, and
+// its snapshot after the create returned, reads the create's delta: the
+// directory is judged against the mark once the snapshot is fixed. It holds
+// for a read that finds the directory by its name as for Get.
+func TestCleanDirectoryReadSeesACreateBeforeItsSnapshot(t *testing.T) {
+	for name, read := range map[string]func(ctx context.Context, s *Store, id entity.Identity, root, d entity.Handle) (entity.File, error){
+		"Get": func(ctx context.Context, s *Store, id entity.Identity, _, d entity.Handle) (entity.File, error) {
+			return s.Files().Get(ctx, id, d)
+		},
+		"Lookup": func(ctx context.Context, s *Store, id entity.Identity, root, _ entity.Handle) (entity.File, error) {
+			_, d, err := s.Namespace().Lookup(ctx, id, root, []byte("d"))
+			return d, err
+		},
+		"EntriesPlus": func(ctx context.Context, s *Store, id entity.Identity, root, _ entity.Handle) (entity.File, error) {
+			for l, err := range s.Namespace().EntriesPlus(ctx, id, root, 0) {
+				return l.File, err // d is root's one entry
+			}
+			return entity.File{}, nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) { createBeforeSnapshot(t, read) })
+	}
+}
+
+func createBeforeSnapshot(t *testing.T, read func(ctx context.Context, s *Store, id entity.Identity, root, d entity.Handle) (entity.File, error)) {
 	const waitBackstop = 10 * time.Second
 	p := &pauseKV{reached: make(chan string), resume: make(chan struct{})}
 	f := newContentFix(t, func(db kv.KV) kv.KV { p.KV = db; return p })
@@ -268,7 +289,7 @@ func TestCleanDirectoryGetSeesACreateBeforeItsSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	foldAll(t, f.s)
-	clean, err := f.s.Files().Get(ctx, id, dh)
+	clean, err := read(ctx, f.s, id, root, dh)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,13 +301,13 @@ func TestCleanDirectoryGetSeesACreateBeforeItsSnapshot(t *testing.T) {
 	done := make(chan got, 1)
 	p.viewOnce.Store(true)
 	go func() {
-		d, err := f.s.Files().Get(ctx, id, dh)
+		d, err := read(ctx, f.s, id, root, dh)
 		done <- got{d, err}
 	}()
 	select {
 	case <-p.reached:
 	case <-time.After(waitBackstop):
-		t.Fatal("Get never paused before its snapshot")
+		t.Fatal("the read never paused before its snapshot")
 	}
 	if _, _, err := ns.Create(ctx, id, dh, []byte("late"), Regular(0o644)); err != nil {
 		t.Fatal(err)
@@ -296,13 +317,52 @@ func TestCleanDirectoryGetSeesACreateBeforeItsSnapshot(t *testing.T) {
 	select {
 	case r = <-done:
 	case <-time.After(waitBackstop):
-		t.Fatal("Get never returned")
+		t.Fatal("the read never returned")
 	}
 	if r.err != nil {
 		t.Fatal(r.err)
 	}
 	if !r.d.Modify.After(clean.Modify) || r.d.Version.Counter() <= clean.Version.Counter() {
-		t.Errorf("Get whose snapshot followed the create: got modify %v version %d, want later than %v and above %d, the create's delta",
+		t.Errorf("a read whose snapshot followed the create: got modify %v version %d, want later than %v and above %d, the create's delta",
 			r.d.Modify, r.d.Version.Counter(), clean.Modify, clean.Version.Counter())
+	}
+}
+
+// A directory a fold found clean after a read took its mark is not skipped by
+// that read, whose snapshot may hold the deltas the fold removed; nor does a
+// scan mark a directory clean when a write on it was in flight at the scan's
+// mark, or its entry was dropped since. A mark taken later skips it.
+func TestDirStatesJudgeAReadByItsMark(t *testing.T) {
+	share, dir := entity.NewShareID(), entity.NewFileID()
+	h, ref := entity.NewHandle(share, dir), dirRef{share, dir}
+	s := &Store{}
+	d := &s.dirStates
+
+	s.beginDirWrite(h)
+	during := d.mark()
+	if d.markClean(during, ref); d.skip(d.mark(), ref) {
+		t.Error("skip after a scan that ended with a write in flight: got true, want false")
+	}
+	s.endDirWrite(h)
+	if d.markClean(during, ref); d.skip(d.mark(), ref) {
+		t.Error("skip after a scan whose mark a write was in flight at: got true, want false")
+	}
+	before := d.mark()
+	if d.markClean(before, ref); d.skip(before, ref) {
+		t.Error("skip by a read whose mark precedes the clean scan: got true, want false")
+	}
+	if !d.skip(d.mark(), ref) {
+		t.Error("skip by a read whose mark follows the clean scan: got false, want true")
+	}
+
+	stale := d.mark()
+	for range dirStatesMax { // the last one finds the map full and drops ref
+		s.beginDirWrite(entity.NewHandle(share, entity.NewFileID()))
+	}
+	if d.markClean(stale, ref); d.skip(d.mark(), ref) {
+		t.Error("skip after a scan older than the drop of its directory's entry: got true, want false")
+	}
+	if d.markClean(d.mark(), ref); !d.skip(d.mark(), ref) {
+		t.Error("skip after a scan newer than the drop of its directory's entry: got false, want true")
 	}
 }

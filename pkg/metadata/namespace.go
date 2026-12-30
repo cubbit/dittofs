@@ -135,10 +135,12 @@ func dirIn(r kv.Reader, h entity.Handle) (entity.ShareID, entity.File, error) {
 }
 
 // Lookup resolves one name in a directory: one entry read and one file read,
-// after the caller's traverse right on the directory is checked.
+// as Get reads it, after the caller's traverse right on the directory is
+// checked.
 func (n Namespace) Lookup(ctx context.Context, id entity.Identity, dir entity.Handle, name []byte) (_ entity.Handle, _ entity.File, err error) {
 	defer opError(&err, "lookup", dir, name)
 	var child entity.File
+	m := n.s.dirStates.mark()
 	err = n.s.kv.View(ctx, func(r kv.Reader) error {
 		share, d, err := dirIn(r, dir)
 		if err != nil {
@@ -152,9 +154,13 @@ func (n Namespace) Lookup(ctx context.Context, id entity.Identity, dir entity.Ha
 			return err
 		}
 		var ok bool
-		if _, child, ok, err = b.entryIn(r, share, d.ID, name); err == nil && !ok {
+		if _, child, ok, err = b.entryIn(r, share, d.ID, name); err != nil {
+			return err
+		}
+		if !ok {
 			return merrs.NewNotFoundError(string(name), "entry")
 		}
+		child, err = n.s.current(r, m, child)
 		return err
 	})
 	if err != nil {
@@ -180,13 +186,17 @@ func (n Namespace) Named(ctx context.Context, dir entity.Handle, name []byte) (_
 		return entity.File{}, false, err
 	}
 	var child entity.File
+	m := n.s.dirStates.mark()
 	err = n.s.kv.View(ctx, func(r kv.Reader) error {
 		found = false
 		b, err := n.s.bound(r, share)
 		if err != nil {
 			return err
 		}
-		_, child, found, err = b.entryIn(r, share, dirID, name)
+		if _, child, found, err = b.entryIn(r, share, dirID, name); err != nil || !found {
+			return err
+		}
+		child, err = n.s.current(r, m, child)
 		return err
 	})
 	return child, found, err
@@ -563,7 +573,7 @@ func dirCount(f entity.File) int64 {
 // read the caller already made. The delta has its own version-index entry,
 // which the fold that absorbs it will replace. The caller calls
 // beginDirWrite on d before its transaction starts and endDirWrite once it
-// returns, so no Get trusts d clean meanwhile and the store's fold finds d.
+// returns, so no read trusts d clean meanwhile and the store's fold finds d.
 func touchDir(tx kv.Txn, share entity.ShareID, d entity.File, subdirs int64) error {
 	unique := nextUnique()
 	now := tx.Now()
