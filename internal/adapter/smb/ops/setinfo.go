@@ -116,6 +116,9 @@ func (h *Handlers) setInfo(ctx context.Context, r *core.Request, a setInfoReques
 	if err != nil {
 		return setInfoResponse{}, err
 	}
+	if o.Pipe != nil {
+		return setInfoResponse{}, fmt.Errorf("%w: a SET_INFO on a named pipe", core.ErrNotSupported)
+	}
 	if len(a.Info) == 0 || !s.Pays(uint64(len(a.Info))) {
 		return setInfoResponse{}, fmt.Errorf("%w: a SET_INFO of %d bytes, none or past its CreditCharge", core.ErrDecode, len(a.Info))
 	}
