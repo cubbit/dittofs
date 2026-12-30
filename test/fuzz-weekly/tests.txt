@@ -50,6 +50,8 @@ internal/adapter/smb/dcerpc/FuzzLSARPC owner=rif
 internal/adapter/smb/ops/FuzzCreateContexts owner=rif
 # The mapping between stored names and the names SMB shows.
 internal/adapter/translate/FuzzSMBNames owner=rif
+# A listing's search pattern against a second matcher, here only, as DCE/RPC is.
+internal/adapter/translate/FuzzPattern owner=llucian-iws
 # The messages of a sign-in, which arrive before the client has proved who it is. Minimization is
 # off: it stalls the run, which then finds less.
 internal/adapter/gss/FuzzNTLMMessage owner=llucian-iws -- -fuzzminimizetime=0
