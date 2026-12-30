@@ -101,11 +101,11 @@ func rpcBind(t *testing.T) []byte {
 func rpcShares(t *testing.T) []byte { return golden(t, "samba-tree-enumshares-request")[ioctlInput:] }
 
 // IPC$ opens the pipes it serves by their names in any case, each with a FileId
-// whose persistent half is 0, and no other: a pipe not served yet, one spelled
+// whose persistent half is 0, and no other: a pipe not served, one spelled
 // with its path, and none are not found.
 func TestAPipeIsOpenedByItsName(t *testing.T) {
 	f := onPipes(t)
-	for _, name := range []string{"srvsvc", "wkssvc", "SrvSvc"} {
+	for _, name := range []string{"srvsvc", "wkssvc", "lsarpc", "SrvSvc", "LSARPC"} {
 		status, res := f.create(t, createMessage{Name: name, CreateDisposition: openOnly}, false)
 		// MS-SMB2 2.2.14: opened, a normal file, no oplock, no time and no size.
 		want := createResponse{CreateAction: 1, FileAttributes: 0x80, FileIDVolatile: res.FileIDVolatile}
@@ -117,7 +117,7 @@ func TestAPipeIsOpenedByItsName(t *testing.T) {
 			t.Errorf("a CREATE of %s is answered %+v, want %+v", name, got, want)
 		}
 	}
-	for _, name := range []string{"lsarpc", "samr", "", `pipe\srvsvc`, "srvsvc\x00"} {
+	for _, name := range []string{"samr", "", `pipe\srvsvc`, "srvsvc\x00"} {
 		if status, _ := f.create(t, createMessage{Name: name, CreateDisposition: openOnly}, false); status != statusObjectNameNotFound {
 			t.Errorf("a CREATE of the pipe %q is answered %#x, want %#x", name, uint32(status), uint32(statusObjectNameNotFound))
 		}
@@ -329,7 +329,7 @@ func TestAPipeWaitNeverWaits(t *testing.T) {
 	}{
 		{"srvsvc", relatedID, wait("srvsvc", 12), statusOK},
 		{"WKSSVC", relatedID, wait("WKSSVC", 12), statusOK},
-		{"lsarpc, not served yet", relatedID, wait("lsarpc", 12), statusObjectNameNotFound},
+		{"lsarpc", relatedID, wait("lsarpc", 12), statusOK},
 		{"an unknown name", relatedID, wait("spoolss", 14), statusObjectNameNotFound},
 		{"a name cut short", relatedID, wait("srvsvc", 14), statusObjectNameNotFound},
 		{"a name of half a character", relatedID, wait("srvsvc", 11), statusObjectNameNotFound},

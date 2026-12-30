@@ -42,6 +42,12 @@ type Client struct {
 	Pool    *resources.Budget
 	Addr    netip.Addr
 	Keyless bool
+	Null    bool // it presented no credentials, where a guest presented some
+
+	// Lookup runs find, which looks one principal up for the client, and answers
+	// its error, or refuses to run it. Whoever carries the pipe bounds with it
+	// what the client's session asks.
+	Lookup func(find func() error) error
 }
 
 // Open is a new pipe that serves i to c, or ErrTooMany. It is counted until it
@@ -55,6 +61,9 @@ func (p *Pipes) Open(i Interface, c Client) (*Endpoint, error) {
 	p.open++
 	e := &Endpoint{iface: i, account: account{pipes: p, client: c}, turn: make(chan struct{}, 1)}
 	e.turn <- struct{}{}
+	if i.State != nil {
+		e.state = i.State(c)
+	}
 	return e, nil
 }
 

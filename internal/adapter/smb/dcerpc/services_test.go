@@ -68,20 +68,21 @@ func pduOf(ptype byte, body []byte) []byte {
 	return append(append(b, 0, 0, 7, 0, 0, 0), body...)
 }
 
-// newEndpoint is a pipe of i on a connection of its own.
-func newEndpoint(t testing.TB, i dcerpc.Interface) *dcerpc.Endpoint {
+// dial binds a client calling as c to a pipe of i on a connection of its own.
+func dial(t testing.TB, i dcerpc.Interface, c vfs.Call) client {
 	t.Helper()
-	e, err := new(dcerpc.Pipes).Open(i, dcerpc.Client{Pool: resources.NewBudget("connection", 64<<20)})
+	return dialAs(t, i, c, dcerpc.Client{})
+}
+
+// dialAs is dial for the client who, but for its pool.
+func dialAs(t testing.TB, i dcerpc.Interface, c vfs.Call, who dcerpc.Client) client {
+	t.Helper()
+	who.Pool = resources.NewBudget("connection", 64<<20)
+	e, err := new(dcerpc.Pipes).Open(i, who)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return e
-}
-
-// dial binds a client calling as c to a pipe of i.
-func dial(t testing.TB, i dcerpc.Interface, c vfs.Call) client {
-	t.Helper()
-	p := client{t, newEndpoint(t, i), c}
+	p := client{t, e, c}
 	body := []byte{0xb8, 0x10, 0xb8, 0x10, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0}
 	body = le.AppendUint32(body, i.ID.D1)
 	body = le.AppendUint16(le.AppendUint16(body, i.ID.D2), i.ID.D3)

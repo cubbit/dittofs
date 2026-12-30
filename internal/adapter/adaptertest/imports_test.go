@@ -31,6 +31,8 @@ var outside = []string{
 var outsideTests = []string{
 	"github.com/oiweiwei/go-msrpc/ndr",                  // the NDR decoder the RPC services' replies are checked with, no code of theirs
 	"github.com/oiweiwei/go-msrpc/msrpc/dtyp",           // the types those messages share with other interfaces
+	"github.com/oiweiwei/go-msrpc/msrpc/lsad/lsarpc/v0", // the local security authority's messages, its policy's
+	"github.com/oiweiwei/go-msrpc/msrpc/lsat/lsarpc/v0", // and its lookups'
 	"github.com/oiweiwei/go-msrpc/msrpc/srvs/srvsvc/v3", // the server service's messages, as that decoder reads them
 	"github.com/oiweiwei/go-msrpc/msrpc/wkst/wkssvc/v1", // the workstation service's
 	"github.com/pmezard/go-difflib/difflib",             // the frozen surface's test prints a diff against its golden files

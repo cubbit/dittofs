@@ -8,6 +8,7 @@ import (
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/smb/dcerpc"
+	"github.com/cubbit/dittofs/internal/adapter/smb/dcerpc/lsarpc"
 	"github.com/cubbit/dittofs/internal/adapter/smb/dcerpc/srvsvc"
 	"github.com/cubbit/dittofs/internal/adapter/smb/dcerpc/wkssvc"
 	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
@@ -22,7 +23,7 @@ type pipes map[string]dcerpc.Interface
 
 func newPipes(svc vfs.Service) pipes {
 	ps := pipes{}
-	for _, i := range []dcerpc.Interface{srvsvc.New(svc), wkssvc.New(svc)} {
+	for _, i := range []dcerpc.Interface{srvsvc.New(svc), wkssvc.New(svc), lsarpc.New(svc)} {
 		ps[i.Pipe] = i
 	}
 	return ps
