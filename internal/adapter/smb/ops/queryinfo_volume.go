@@ -8,11 +8,16 @@ import (
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
-// The shortest buffer each class that ends in a name takes: its fixed part,
-// padded to its structure's alignment.
+// The fixed parts of the classes that end in a name (MS-FSCC 2.5.9, 2.5.1), and
+// the shortest buffer each takes, which holds one character of the name as a file
+// class's does. MS-FSA leaves the character out, and smbtorture's
+// smb2.getinfo.qfs_buffercheck wants it in FileFsAttributeInformation's.
 const (
-	volumeLeast    = 24
-	attributeLeast = 16
+	volumeFixed    = 18
+	attributeFixed = 12
+
+	volumeLeast    = (volumeFixed + codeUnit + align8 - 1) &^ (align8 - 1)
+	attributeLeast = (attributeFixed + codeUnit + align4 - 1) &^ (align4 - 1)
 )
 
 // volumeClasses is the file system information classes (MS-FSCC 2.5).

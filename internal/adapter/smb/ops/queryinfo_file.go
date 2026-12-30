@@ -11,14 +11,21 @@ import (
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
-// The shortest buffer each class that ends in a name or a list takes: its fixed
-// part and one character of the name, padded to the structure's alignment (MS-FSA
-// 2.1.5.12).
+// The fixed parts of the classes that end in a name or a list (MS-FSCC 2.4.2,
+// 2.4.5, 2.4.35, 2.4.49), and the shortest buffer each takes: that part and one
+// character of the name, padded to the structure's alignment, that of its longest
+// field (MS-FSA 2.1.5.12).
 const (
-	allLeast           = 104
-	normalizedLeast    = 8
-	streamLeast        = 32
-	alternateNameLeast = 8
+	align4 = 4
+	align8 = 8
+
+	allFixed  = 100
+	nameFixed = 4 // the name's length
+
+	allLeast           = (allFixed + codeUnit + align8 - 1) &^ (align8 - 1)
+	normalizedLeast    = (nameFixed + codeUnit + align4 - 1) &^ (align4 - 1)
+	streamLeast        = (streamLen + codeUnit + align8 - 1) &^ (align8 - 1)
+	alternateNameLeast = normalizedLeast
 )
 
 // fileClasses is the file information classes (MS-FSCC 2.4).
