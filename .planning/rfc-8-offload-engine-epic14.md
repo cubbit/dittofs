@@ -567,8 +567,9 @@ docs/internals/rfcs/rfc-8-engine.md  this pull request: §2.6's Watch and Loop (
 - **Covers:** R19, R20, R21, R37, R45.
 - **Deliverables:** `(*journalQueue).pressure(on bool)`, the state `Pressure(on)` and
   `Pressure(off)` set: a call setting the state it has returns; a change runs the age tick at once,
-  unless one ran within the tick period, hands the state to `offloadDue`, and sends each offload
-  tenant whose binding is put-healthy (D8) `BackoffMax` = `OffloadRetryMaxPressure`, restoring
+  unless a change already ran one within the tick period (a periodic tick does not count), hands the
+  state to `offloadDue`, and sends each offload tenant whose binding is put-healthy (D8)
+  `BackoffMax` = `OffloadRetryMaxPressure`, restoring
   `OffloadRetryMax` when it turns off; each tick while on re-sends it, so a shard turning put-unhealthy
   keeps `offload.retry_max`. Removal tenants keep `offload.retry_max`. `QueueEvents` counts `pressure`
   changes. A `decision:` at `pressure` says it lands before its posters, epic 18's `admit` and refusal
