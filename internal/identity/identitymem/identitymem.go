@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/internal/identity"
+	"github.com/cubbit/dittofs/internal/identity/directory"
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/secrets"
@@ -24,23 +25,39 @@ import (
 // ErrUnavailable.
 func New(t testing.TB, st *metadata.Store) *identity.Server {
 	t.Helper()
-	return With(t, st, nil, nil)
+	return With(t, st, nil, nil, nil)
+}
+
+// Domain is the Active Directory domain With's server is joined to: how its
+// directory is reached, and the account that asks it, whose password the
+// credential names. It is CORP, of the realm CORP.EXAMPLE.
+type Domain struct {
+	Dial       directory.Dialer
+	Base       string
+	BindName   string
+	Credential entity.SecretRef
 }
 
 // With is New whose SignIn accepts what it is given the secrets for: with
 // keytab, in MIT's keytab format and the State's only keytab version, the
 // tickets of the realm the keytab is for, issued for the clock's time; with sp,
 // the passwords whose NT hashes sp sealed in st. Either may be nil. Each
-// attempt's logon event is dropped.
-func With(t testing.TB, st *metadata.Store, keytab []byte, sp *secrets.Provider) *identity.Server {
+// attempt's logon event is dropped. With a domain, whose credential sp sealed, it
+// finds that domain's accounts; it holds no machine password, so no sign-in
+// is passed to a controller.
+func With(t testing.TB, st *metadata.Store, keytab []byte, sp *secrets.Provider, d *Domain) *identity.Server {
 	t.Helper()
-	srv, err := identity.New(identity.Deps{Store: st, Clock: sim.NewTestClock(time.Unix(0, 0)), Secrets: sp,
-		Logons: identity.LogLines(slog.New(slog.DiscardHandler))})
+	deps := identity.Deps{Store: st, Clock: sim.NewTestClock(time.Unix(0, 0)), Secrets: sp,
+		Logons: identity.LogLines(slog.New(slog.DiscardHandler))}
+	if d != nil {
+		deps.Directory = d.Dial
+	}
+	srv, err := identity.New(deps)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	Reapply(t, srv, st, keytab)
+	Reapply(t, srv, st, keytab, d)
 	if err := srv.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -49,10 +66,10 @@ func With(t testing.TB, st *metadata.Store, keytab []byte, sp *secrets.Provider)
 }
 
 // Reapply applies srv a State read again from the identity settings and the
-// principals generation st holds, with keytab as With takes it, as a
+// principals generation st holds, with keytab and d as With takes them, as a
 // node applies one after a principal changes: a caller admission cached
 // under the State before is no longer served.
-func Reapply(t testing.TB, srv *identity.Server, st *metadata.Store, keytab []byte) {
+func Reapply(t testing.TB, srv *identity.Server, st *metadata.Store, keytab []byte, d *Domain) {
 	t.Helper()
 	snap, _, err := settings.Read(context.Background(), st.Nodes(), settings.Table{identity.Section()}, entity.NodeID{})
 	if err != nil {
@@ -69,6 +86,11 @@ func Reapply(t testing.TB, srv *identity.Server, st *metadata.Store, keytab []by
 	state := identity.State{Generation: c.Principals, Settings: ids}
 	if keytab != nil {
 		state.Keytab = []secrets.Version{{Number: 1, Value: keytab}}
+	}
+	if d != nil {
+		state.Join = entity.MachineJoin{Joined: true, Account: ids.NetBIOSName + "$"}
+		state.Directory = &directory.Record{Address: "ldaps://dc.corp.example", Base: d.Base,
+			BindName: d.BindName, BindCredential: d.Credential, Realm: "CORP.EXAMPLE", NetBIOSDomain: "CORP"}
 	}
 	if err := srv.Apply(state); err != nil {
 		t.Fatal(err)

@@ -59,6 +59,7 @@ type Service struct {
 type creds struct {
 	keytab   []byte
 	password string
+	domain   *Directory // the one the server is joined to
 }
 
 // New is a serving filesystem over memory, with the null event sink, drained
@@ -139,7 +140,11 @@ func over(t testing.TB, fs *metadatatest.FS, c creds, faults *kvtest.FaultKV) *S
 	must(t, err)
 	content := contenttest.NewOver(wallClock{}, fs.Store)
 	content.Bind(fs.Share.ID)
-	srv := identitymem.With(t, fs.Store, c.keytab, sp)
+	var domain *identitymem.Domain
+	if c.domain != nil {
+		sp, domain = c.domain.join(t, fs.Store.ControlPlane())
+	}
+	srv := identitymem.With(t, fs.Store, c.keytab, sp, domain)
 	unserved := new(sync.Map)
 	running := func(share entity.ShareID) bool { _, out := unserved.Load(share); return !out }
 	f, err := ivfs.New(ivfs.Deps{Meta: fs.Store, Open: tab, Engine: content, Identity: srv, Auth: srv, Names: srv, Clock: clock, Running: running})
@@ -161,7 +166,7 @@ func over(t testing.TB, fs *metadatatest.FS, c creds, faults *kvtest.FaultKV) *S
 	}
 	t.Cleanup(stop)
 	must(t, f.Start(t.Context()))
-	return &Service{Mutations: vfstest.RecordMutations(f), Store: fs, Content: content, Clock: clock, creds: c, faults: faults, unserved: unserved, fs: f, open: tab, reapply: func(t testing.TB) { identitymem.Reapply(t, srv, fs.Store, c.keytab) }, stop: stop}
+	return &Service{Mutations: vfstest.RecordMutations(f), Store: fs, Content: content, Clock: clock, creds: c, faults: faults, unserved: unserved, fs: f, open: tab, reapply: func(t testing.TB) { identitymem.Reapply(t, srv, fs.Store, c.keytab, domain) }, stop: stop}
 }
 
 // Restart stops s and answers a new serving filesystem over s's store, as a
