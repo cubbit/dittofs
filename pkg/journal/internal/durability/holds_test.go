@@ -782,6 +782,46 @@ func TestUnholdReturnsSegmentToPriorResolvedState(t *testing.T) {
 	}
 }
 
+// A hold's repoint is reported to the claim observer once the index names the
+// copy, whether the read makes it or the worker does for a claim it was owed:
+// the report of the claim alone comes before the copy's segment reads as held.
+func TestARepointToAHeldCopyIsReported(t *testing.T) {
+	for _, owed := range []bool{false, true} {
+		name := "by the read"
+		if owed {
+			name = "by the worker, the claim owed"
+		}
+		t.Run(name, func(t *testing.T) {
+			prof.Watch(t, prof.Options{})
+			l := newLanding(true)
+			cr := newCorruptRig(t, l.install)
+			t.Cleanup(l.close)
+			r := cr.reappend(t, file(1), 0, "aaaa")
+			cr.register(r)
+			seg := r.orig.Segment
+			var repointed atomic.Bool
+			cr.set.OnClaimRelease(func(id core.SegmentID) {
+				if id == seg && cr.ix.Names(r.c.File, copyAt(r)) {
+					repointed.Store(true)
+				}
+			})
+			if owed && !cr.set.Claim(seg) {
+				t.Fatal("the repack could not claim the segment")
+			}
+			cr.useCopy(t, r)
+			if owed {
+				cr.set.Release(seg)
+			}
+			// The re-append double holds the worker, so nothing has moved the
+			// index off the copy or let the claim go.
+			l.nextTicking(t, cr)
+			if !repointed.Load() {
+				t.Fatal("no report came once the index named the copy")
+			}
+		})
+	}
+}
+
 // wantNoDomain fails unless every re-append ran with its record's file append
 // domain free: a re-append appends and syncs, and takes the domain only for
 // its own final repoint.

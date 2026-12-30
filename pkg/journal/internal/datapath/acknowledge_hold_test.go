@@ -131,3 +131,87 @@ func TestRetireAckedAnswersBesideACopyHoldThatNeverEnds(t *testing.T) {
 		})
 	}
 }
+
+// A hold takes its claim before it repoints the index to the copy, and until
+// that repoint a copy segment with no live records reads as not held. A call
+// woken by the claim alone then parks again on it, so the repoint has to wake
+// it too, or the hold of a copy that no longer reads parks it for good.
+func TestRetireAckedWakesOnceTheHeldCopyIsRepointed(t *testing.T) {
+	clk := kit.NewStopwatchClock()
+	c, seam := newTestCore(t, func(o *coreOptions) {
+		o.clock = clk
+		o.targets = segment.Targets{Content: 2 * testStreams, Headroom: 2, Reserve: 2}
+	})
+	// The retirement worker would retire the copy's segment, which holds
+	// nothing live, before the hold takes the claim.
+	c.HoldRetirements()
+	s := mustShare(t, c, 1)
+	ctx := context.Background()
+	f := testFile(1)
+	seal := func() {
+		t.Helper()
+		if _, err := c.Streams().For(f).Seal(false); err != nil {
+			t.Fatalf("Seal: %v", err)
+		}
+	}
+	orig, cp := writeWithCopyAfter(t, c, seam, s, f, pattern(4<<10, 11), seal)
+	seg := cp.Segment
+	if seg == orig.Record.Segment {
+		t.Fatalf("the copy is in the original's segment %d, want one of its own", seg)
+	}
+	seal()
+	// Another path holds the claim, so the read's hold is owed it.
+	if !c.set.Claim(seg) {
+		t.Fatalf("Claim(%d) = false, want the segment claimed by another path", seg)
+	}
+	if c.liveness.Held(seg) {
+		t.Fatalf("segment %d is held before the repoint, want no live record in it", seg)
+	}
+
+	parked := make(chan struct{}, 64)
+	c.SetAckParked(func(core.SegmentID) { parked <- struct{}{} })
+	var once sync.Once
+	c.SetBeforeReappendAppend(func(core.ShareTag) {
+		once.Do(func() { flip(t, seam, seg, cp.Off+format.RecordHeaderSize+8+100) })
+	})
+	flip(t, seam, orig.Record.Segment, payloadStart(orig.Record)+100)
+	if _, missing, _, _, err := c.ReadAt(ctx, s, f, 0, sentinels(4<<10)); err != nil || len(missing) != 0 {
+		t.Fatalf("ReadAt served from the copy = missing %v, err %v, want the whole range", missing, err)
+	}
+
+	bounded, cancel := context.WithTimeout(ctx, 10*time.Second) // backstop only
+	defer cancel()
+	acked := make(chan error, 1)
+	go func() { acked <- c.retireAcked(bounded, seg) }()
+	awaitPark := func(what string) {
+		t.Helper()
+		for {
+			select {
+			case <-parked:
+				return
+			case err := <-acked:
+				t.Fatalf("retireAcked = %v, want it parked %s", err, what)
+			case <-time.After(time.Millisecond):
+				clk.Advance(core.SyncBound) // the worker retries the owed claim on its tick
+			}
+		}
+	}
+	awaitPark("beside the other path's claim")
+
+	// The file's domain keeps the worker between the claim and the repoint
+	// until the call has parked again. The worker is idle when the domain is
+	// taken: one still in a pass that found the claim held would wait on the
+	// domain without trying the claim again.
+	if err := c.dur.WaitIdle(ctx); err != nil {
+		t.Fatalf("WaitIdle: %v", err)
+	}
+	unlock := c.domains.Lock(f)
+	c.set.Release(seg)
+	func() {
+		defer unlock()
+		awaitPark("between the hold's claim and its repoint")
+	}()
+	if err := <-acked; err == nil || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("retireAcked beside the hold = %v, want an error that the segment still stands, before the backstop", err)
+	}
+}

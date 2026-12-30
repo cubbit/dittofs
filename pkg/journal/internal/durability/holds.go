@@ -438,6 +438,9 @@ func (d *Durability) moveHeld(st *stream, seg core.SegmentID, h *segHold, c owne
 			return
 		}
 		d.unpin(st, seg, c.Seq)
+		// The copy's segment reads as held only from here, after the hold's
+		// claim was reported.
+		st.s.Set().ReportRepointed(seg)
 	}
 	unlock()
 	if d.isReadOnly() {

@@ -529,6 +529,13 @@ func TestReadIOErrorIsReturnedAndChangesNothing(t *testing.T) {
 // index's piece and the copy's location.
 func writeWithCopy(t *testing.T, c *Core, seam *kit.Seam, s *Share, f core.FileID, data []byte) (index.Placed, segment.Location) {
 	t.Helper()
+	return writeWithCopyAfter(t, c, seam, s, f, data, func() {})
+}
+
+// writeWithCopyAfter is writeWithCopy with between run after the record is
+// written and before its copy is appended.
+func writeWithCopyAfter(t *testing.T, c *Core, seam *kit.Seam, s *Share, f core.FileID, data []byte, between func()) (index.Placed, segment.Location) {
+	t.Helper()
 	if _, err := c.WriteAt(context.Background(), s, f, 0, data, 1); err != nil {
 		t.Fatal(err)
 	}
@@ -538,6 +545,7 @@ func writeWithCopy(t *testing.T, c *Core, seam *kit.Seam, s *Share, f core.FileI
 	if err != nil {
 		t.Fatal(err)
 	}
+	between()
 	unlock := c.domains.Lock(f)
 	pl, err := c.Streams().For(f).Append(format.RecordHeader{
 		Kind: format.KindWrite, File: f, Extent: h.Extent, Seq: h.Seq, Version: h.Version, Tag: h.Tag,
