@@ -1,0 +1,7 @@
+internal/adapter/smb/ops/create_handler.go
+internal/adapter/smb/ops/queryinfo_security_test.go
+internal/adapter/smb/ops/queryinfo_security.go
+internal/adapter/smb/ops/setinfo_security_test.go
+internal/adapter/smb/ops/setinfo_security.go
+internal/adapter/smb/ops/setinfo_test.go
+internal/adapter/smb/ops/setinfo.go
