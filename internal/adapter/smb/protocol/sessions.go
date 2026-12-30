@@ -86,7 +86,7 @@ func (r *Registry) Find(session uint64) (*Session, bool) {
 
 // Renew puts s, a session signed in anew, in the place of the one of its ID on
 // every connection that holds it, which keeps its keys and its opens. s takes its
-// epoch, its address and its trees from that one. It is false for a session that
+// epoch, its address, its trees and its lookups from that one. It is false for a session that
 // is not set up, or is ending.
 //
 // decision: a session signed in anew is a new Session, put in place whole, so a
@@ -99,7 +99,7 @@ func (r *Registry) Renew(s *Session) bool {
 	if e == nil || e.session == nil || len(e.on) == 0 {
 		return false
 	}
-	s.Epoch, s.Addr, s.Trees = e.session.Epoch, e.session.Addr, e.session.Trees
+	s.Epoch, s.Addr, s.Trees, s.Lookups = e.session.Epoch, e.session.Addr, e.session.Trees, e.session.Lookups
 	e.session = s
 	for _, c := range e.on {
 		h := *c.Held(s.ID)
@@ -211,6 +211,7 @@ func (c *ConnSessions) SetUp(h Held) bool {
 		}
 		h.Files = &FileIDs{}
 		h.Session.Trees = NewTrees(c.r.room, h.Session.Addr, h.Files)
+		h.Session.Lookups = &Lookups{}
 		e.session = h.Session
 		return &h
 	})

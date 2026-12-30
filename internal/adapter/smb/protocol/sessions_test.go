@@ -192,7 +192,7 @@ func (r *memRegistry) setUp(on Sessions, h Held) uint64 {
 	defer r.mu.Unlock()
 	r.last++
 	h.Files = &FileIDs{}
-	h.Session = &Session{ID: r.last, Kind: SessionAuthenticated, Trees: roomy(h.Files)}
+	h.Session = &Session{ID: r.last, Kind: SessionAuthenticated, Trees: roomy(h.Files), Lookups: &Lookups{}}
 	r.on[r.last] = map[Sessions]*Held{on: &h}
 	return r.last
 }
@@ -518,7 +518,7 @@ func TestASessionThatIsEndingIsNotSetUp(t *testing.T) {
 // A session signed in anew is the one found, and the one ended at the service, from
 // then on, with the epoch, the address and the trees it had. Catches a renewal the
 // registry keeps on the connections alone, so the end is of the identity before it,
-// one that loses the session's trees, one whose end names another session to the
+// one that loses the session's trees or starts its lookups' bound anew, one whose end names another session to the
 // service, and a LOGOFF told to the service as a lost connection.
 func TestARenewedSessionIsTheOneEnded(t *testing.T) {
 	var ended *Session
@@ -526,13 +526,16 @@ func TestARenewedSessionIsTheOneEnded(t *testing.T) {
 	r := serving{endingWith(func(_ context.Context, s *Session, logoff bool) { ended, asLogoff = s, logoff })}
 	id := r.setUp(r.Connect(netip.MustParseAddr("192.0.2.1"), func(string) {}), Held{})
 	before, _ := r.Find(id)
-	ref, client, trees := before.Ref(), before.Addr, before.Trees
+	ref, client, trees, lookups := before.Ref(), before.Addr, before.Trees, before.Lookups
+	if lookups == nil {
+		t.Fatal("a session is set up with no bound on its lookups")
+	}
 	now := &Session{ID: id, Kind: SessionGuest}
 	if !r.Renew(now) {
 		t.Fatal("a session that is set up is not renewed")
 	}
-	if found, _ := r.Find(id); found != now || found.Ref() != ref || found.Addr != client || found.Trees != trees {
-		t.Errorf("found as %+v, want as renewed, %+v, named %+v, of %v, with trees %p", found, now, ref, client, trees)
+	if found, _ := r.Find(id); found != now || found.Ref() != ref || found.Addr != client || found.Trees != trees || found.Lookups != lookups {
+		t.Errorf("found as %+v, want as renewed, %+v, named %+v, of %v, with trees %p and lookups %p", found, now, ref, client, trees, lookups)
 	}
 	r.end(id)
 	if ended != now || !asLogoff {

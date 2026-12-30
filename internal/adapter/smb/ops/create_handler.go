@@ -77,7 +77,7 @@ func (h *Handlers) create(ctx context.Context, r *core.Request, a createRequest)
 	// the CREATE, so one that is then refused can leave a record of each principal
 	// it names. The ceiling is the directory's size, one record for each account it
 	// holds. Overturned by a lookup that makes no record.
-	undescribed := describe(ctx, a.Asked.SecurityDescriptor, sidNames{svc: h.VFS, c: r.Call}, &req)
+	undescribed := describe(ctx, a.Asked.SecurityDescriptor, sidNames{svc: h.VFS, c: r.Call, lookups: s.Session.Lookups}, &req)
 	if undescribed != nil && d == vfs.CreateNew {
 		return createAnswer{}, undescribed
 	}

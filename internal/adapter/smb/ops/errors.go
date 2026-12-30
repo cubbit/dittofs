@@ -187,6 +187,7 @@ func errorTable() *core.ErrorTable {
 		{Err: errEARoom, Status: wire.StatusBufferTooSmall},
 		{Err: errDescriptorRoom, Status: wire.StatusBufferTooSmall},
 		{Err: protocol.ErrTooManyTrees, Status: wire.StatusInsufficientResources},
+		{Err: protocol.ErrTooManyLookups, Status: wire.StatusInsufficientResources},
 		{Err: errFileClosed, Status: wire.StatusFileClosed},
 		{Err: protocol.ErrPipeClosed, Status: wire.StatusFileClosed},
 		{Err: dcerpc.ErrTooMany, Status: wire.StatusInsufficientResources},
@@ -239,7 +240,7 @@ func errorTable() *core.ErrorTable {
 func receives() []error {
 	return slices.Concat(vfs.Errors(), core.Errors(), []error{
 		errNoPreauthOverlap, errNotAdmitted, errEndOfFile, errLockRange, errInfoClass, errInfoRoom, errNoEAs, errNoMoreEAs, errNoSuchEA, errEARoom,
-		errDescriptorRoom, protocol.ErrTooManyTrees, ioctl.ErrValidate,
+		errDescriptorRoom, protocol.ErrTooManyTrees, protocol.ErrTooManyLookups, ioctl.ErrValidate,
 		errFileClosed, protocol.ErrPipeClosed, dcerpc.ErrTooMany, dcerpc.ErrLimit, dcerpc.ErrBroken, errUnserved, errDurablePair, errDescriptor, errDescriptorOwner, errDescriptorGroup, errNameInvalid, errPathParameter, errPathSyntax, errStreamTarget, errPathNotFound, errSymlink,
 		translate.ErrShareAccess, translate.ErrDisposition, translate.ErrCreateOption, translate.ErrFileAttributes, translate.ErrNoAccess,
 		translate.ErrOptionUnserved, translate.ErrImpersonation,
