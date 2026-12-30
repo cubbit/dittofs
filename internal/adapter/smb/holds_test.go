@@ -431,6 +431,25 @@ func TestACancelEndsAHoldBetweenTries(t *testing.T) {
 	})
 }
 
+// A request that is held as its share is removed is answered as any other on the share's
+// tree is, though the tree and its opens are gone by the time it runs again (RFC 22 §16.5).
+// Catches one told that its file alone is closed, whose client goes on with the tree.
+func TestAHeldRequestMeetsItsSharesEnd(t *testing.T) {
+	held(t, 1<<20, func(t *testing.T, w *waiting) {
+		file(t, w.svc)
+		c := w.connected(t)
+		id := c.opens(t, "f", readData|writeData, oplockNone)
+		share := w.svc.Store.Share.ID
+		w.svc.Quiesce(t, share)
+		q := c.put(t, cmdWrite, writes(id))
+		w.svc.RemoveShare(t, share)
+		from := time.Now()
+		if r, after := c.ends(t, q, from); r.Status != statusNetworkNameDeleted || after > time.Second {
+			t.Errorf("a WRITE held as its share is removed was answered %#x after %v, want %#x at its next try", r.Status, after, uint32(statusNetworkNameDeleted))
+		}
+	})
+}
+
 // Before a chain's last command only a CREATE behind a break waits; any other cause
 // there is a failure at once, with none of its own status (MS-SMB2 3.3.4.2, RFC 22
 // §16.5). Catches a chain that stops for minutes, and a client told a disk is full

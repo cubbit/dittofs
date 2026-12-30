@@ -539,6 +539,14 @@ func (f *FileIDs) AddTree(tree uint32) {
 	f.trees[tree] = struct{}{}
 }
 
+// HasTree reports whether tree is still in the set, as it is until it ends.
+func (f *FileIDs) HasTree(tree uint32) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, ok := f.trees[tree]
+	return ok
+}
+
 // RemoveTree drops tree from the set and its opens from the table, in one lock
 // hold, and answers those opens for the caller to close. No open of the tree
 // enters after it, and of two callers one alone is given each open.

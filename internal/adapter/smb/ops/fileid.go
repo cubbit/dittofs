@@ -42,6 +42,9 @@ func openOf(s *protocol.State, id wire.FileID) (protocol.Open, error) {
 	open, ok := s.Files.Get(s.Tree.ID, id)
 	if !ok {
 		setCurrent(s, protocol.Open{ID: id})
+		if !s.Files.HasTree(s.Tree.ID) { // it ended while the request was held
+			return protocol.Open{}, core.ErrNoTree
+		}
 		return protocol.Open{}, errFileClosed
 	}
 	setCurrent(s, open)
