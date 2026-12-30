@@ -604,10 +604,11 @@ A file that has one is a program that runs with it once it can be executed: with
 setuid by anybody, with setgid by its group. So a change that gives anybody
 execute, by a mode, by a mode under a mask that does not name the bit, or by an
 access list, **MUST** clear each bit that is then in effect and that its caller
-could not set, even where others could execute the file before. A change that
-gives no execute keeps both bits, and a bit still in no effect stays. An access
-list gives execute where its entries for execute are not the ones before it in
-their order, since the mode does not show which principals they name.
+could not set, even where others could execute the file before. This rule clears
+no bit on a change that gives no execute, and none that is still in no effect;
+[§9.6](#9.6%20setuid%20and%20setgid%20are%20cleared%20when%20an%20unprivileged%20caller%20changes%20the%20file) says what else clears them. An access list gives execute where its entries
+for execute are not the ones before it in their order, since the mode does not
+show which principals they name.
 
 The offload commit appears nowhere in that table, and **MUST NOT** ([RFC 6 §5.1](rfc-6-block-metadata.md#5.1%20No%20record%20is%20written%20by%20both%20paths)).
 Offloading changes where content is, not what it is, and a File it could write
