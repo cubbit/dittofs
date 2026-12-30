@@ -42,7 +42,11 @@ func TestNodeFillsTheAdaptersNodeEpoch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := h.Node().AdapterDeps().NodeEpoch(); got == 0 || got != rec.Epoch {
+	epoch := h.Node().AdapterDeps().NodeEpoch
+	if epoch == nil {
+		t.Fatal("Deps.NodeEpoch is not set")
+	}
+	if got := epoch(); got == 0 || got != rec.Epoch {
 		t.Errorf("Deps.NodeEpoch = %d, want the %d of the node's record", got, rec.Epoch)
 	}
 }

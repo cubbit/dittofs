@@ -201,12 +201,12 @@ func (c *ConnSessions) Start() (*Session, error) {
 }
 
 // SetUp completes the setup of a session Start returned on this connection, held
-// as h from then on, with no tree and no open yet. It is false where the session
-// ended meanwhile: end is not called for that one, so whoever began it at the
-// service ends it there.
+// as h from then on, with no tree and no open yet. It is false for a session of
+// another connection, and where the session ended meanwhile: end is not called for
+// that one, so whoever began it at the service ends it there.
 func (c *ConnSessions) SetUp(h Held) bool {
 	return c.join(h.Session.ID, func(e *registered) *Held {
-		if e.session != nil || len(e.on) == 0 {
+		if e.session != nil || !slices.Contains(e.on, c) {
 			return nil
 		}
 		h.Files = &FileIDs{}
@@ -295,6 +295,10 @@ func (c *ConnSessions) drop(session uint64) {
 }
 
 // tell tells show the sessions the connection carries now.
+//
+// ponytail: each sign-in and logoff writes the whole list anew, so what a connection's
+// sign-ins cost grows with the square of its sessions; have show take a function, and
+// write the list when it is read, once hosts of thousands of sessions sign in often.
 func (c *ConnSessions) tell() {
 	c.telling.Lock()
 	defer c.telling.Unlock()

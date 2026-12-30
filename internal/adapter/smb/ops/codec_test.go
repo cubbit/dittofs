@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -270,8 +271,9 @@ func golden(t testing.TB, name string) []byte {
 }
 
 // A tag's max that a named size bounds is that size: an IOCTL, a READ, a WRITE
-// and a QUERY_INFO carry as much as NEGOTIATE says they may, and a NEGOTIATE and the validation of it take the
-// same dialects.
+// and a QUERY_INFO carry as much as NEGOTIATE says they may, a NEGOTIATE and the
+// validation of it take the same dialects, and a SESSION_SETUP's token is as long as
+// its 16-bit length counts.
 func TestTheTagsMaxima(t *testing.T) {
 	for _, c := range []struct {
 		of    reflect.Type
@@ -285,6 +287,8 @@ func TestTheTagsMaxima(t *testing.T) {
 		{reflect.TypeFor[queryInfoRequest](), "Input", maxTransfer},
 		{reflect.TypeFor[queryInfoResponse](), "Info", maxTransfer},
 		{reflect.TypeFor[negotiateRequest](), "Dialects", wire.MaxDialects},
+		{reflect.TypeFor[sessionSetupRequest](), "SecurityBuffer", math.MaxUint16},
+		{reflect.TypeFor[sessionSetupResponse](), "SecurityBuffer", math.MaxUint16},
 	} {
 		f, ok := c.of.FieldByName(c.field)
 		want := fmt.Sprintf("max=%d", c.want)

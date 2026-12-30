@@ -490,20 +490,26 @@ func TestASessionThatIsEndingIsNotSetUp(t *testing.T) {
 	r := endingWith(ended.end)
 	var s *Session
 	var a *ConnSessions
-	setUp := make(chan bool, 1)
+	var once sync.Once
+	answered := make(chan struct{})
+	var setUp bool
 	a = r.Connect(netip.Addr{}, func(string) { // told once End has taken the session off its connections
-		go func() { setUp <- a.SetUp(Held{Session: s}) }()
-		select {
-		case ok := <-setUp:
-			setUp <- ok
-		case <-time.After(time.Second): // set up, it waits to tell the connection's sessions itself
-		}
+		once.Do(func() {
+			go func() { setUp = a.SetUp(Held{Session: s}); close(answered) }()
+			// A bounded wait: a setup that is taken answers only once this returns, as it has
+			// the connection's sessions to tell too, and waits for that on a mutex, where
+			// synctest.Wait would never return.
+			select {
+			case <-answered:
+			case <-time.After(time.Second):
+			}
+		})
 	})
 	s = started(t, a)
 	if err := r.End(t.Context(), s.ID, true); err != nil {
 		t.Fatal(err)
 	}
-	if <-setUp {
+	if <-answered; setUp {
 		t.Error("a session that is ending is set up")
 	}
 	ended.are(t, "a session that ended in setup")
@@ -656,6 +662,9 @@ func TestAConnectionShowsItsSessions(t *testing.T) {
 	late := started(t, a)
 	shows("with a session in setup", "", "")
 	r.setUp(a, Held{})
+	if b.SetUp(Held{Session: late}) {
+		t.Error("a session begun on one connection is set up on another")
+	}
 	a.SetUp(Held{Session: late})
 	shows("with two set up, the later one first", "0000000000000002,0000000000000001", "")
 	b.Bind(2, nil)
@@ -669,6 +678,37 @@ func TestAConnectionShowsItsSessions(t *testing.T) {
 	shows("with the bound one ended", "0000000000000001", "0000000000000003")
 	b.Close(t.Context())
 	shows("with the second closed", "0000000000000001", "")
+}
+
+// What a connection shows last is what it holds, where a second session joins while the
+// first is being shown. Catches a shorter list that lands after the longer one.
+func TestAConnectionShowsTheLastOfTwoSignInsLast(t *testing.T) {
+	const overtakes = 50 * time.Millisecond // how long the second has to be shown first
+	r := serving{noSessions()}
+	var calls atomic.Int32
+	var last atomic.Value
+	joining, second := make(chan struct{}), make(chan struct{})
+	c := r.Connect(netip.Addr{}, func(s string) {
+		if calls.Add(1) > 1 {
+			last.Store(s)
+			close(second)
+			return
+		}
+		close(joining)
+		select {
+		case <-second:
+		case <-time.After(overtakes):
+		}
+		last.Store(s)
+	})
+	var first sync.WaitGroup
+	first.Go(func() { r.setUp(c, Held{}) })
+	<-joining
+	r.setUp(c, Held{})
+	first.Wait()
+	if got, want := last.Load(), "0000000000000001,0000000000000002"; got != want {
+		t.Errorf("the connection shows %q once two sessions signed in, want %q", got, want)
+	}
 }
 
 // welcoming is Protocol that sets a session up on each connection as it opens, as
