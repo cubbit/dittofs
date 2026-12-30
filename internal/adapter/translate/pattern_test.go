@@ -16,7 +16,8 @@ func TestAPatternsWildcards(t *testing.T) {
 		is, isNot []string
 	}{
 		{"*", []string{"a", "a.b", "a.b.c"}, nil},
-		{"*.*", []string{"a.b", "a.", "."}, []string{"abc"}},
+		{"*.*", []string{"abc", "a.b", "a.", "."}, nil},
+		{"*.**", []string{"a.b"}, []string{"abc"}},
 		{"*.", nil, []string{"abc", "a.b"}},
 		{"*.txt", []string{"a.txt", "a.b.txt", ".txt"}, []string{"atxt", "a.txt.b", "a.TXT"}},
 		{"*a*b*", []string{"ab", "xaybz"}, []string{"ba", "a"}},
@@ -142,8 +143,8 @@ func spells(pattern, name []rune) bool {
 }
 
 // FuzzPattern: a pattern taken matches a name where spells, a second matcher that
-// keeps no places, says it does, on a share that compares case and one that does
-// not, and again after another name.
+// keeps no places, says it does, and "*.*" every name, on a share that compares case
+// and one that does not, and again after another name.
 func FuzzPattern(f *testing.F) {
 	for _, pattern := range []string{"*", "*.*", "*.", "<", "<.txt", "<b", `<"<`, ">>>.txt", "ab>", `a"`, `"a`, "a?c", "*a*b*", "readme", "..", "É?", "<<>", "a/b"} {
 		for _, name := range []string{"a", "a.b", "a.b.txt", "README", "éa", ".", "ab."} {
@@ -163,7 +164,7 @@ func FuzzPattern(f *testing.F) {
 			}
 			folded := func(s string) []rune { return []rune(string(fold.Fold([]byte(s)))) }
 			for _, n := range []string{name, "a.b", name} {
-				if got, want := p.Match(n), spells(folded(pattern), folded(n)); got != want {
+				if got, want := p.Match(n), pattern == "*.*" || spells(folded(pattern), folded(n)); got != want {
 					t.Errorf("fold %v: %q matches %q: %t, want %t", fold, pattern, n, got, want)
 				}
 			}

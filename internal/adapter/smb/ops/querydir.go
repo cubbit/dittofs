@@ -207,6 +207,9 @@ func (h *Handlers) queryDirectory(ctx context.Context, r *core.Request, a queryD
 	l := lister{h: h, vfs: h.VFS, call: r.Call, tree: s.Tree, dir: o.Ref.Handle, class: c, pattern: pattern}
 	defer l.charge.Release()
 	es, next, err := l.list(ctx, next, room, a.Flags&flagSingleEntry != 0)
+	if err == nil && errors.Is(ctx.Err(), context.Canceled) {
+		err = ctx.Err() // no one is sent the answer, so the enumeration stays where it was
+	}
 	if err != nil {
 		return queryInfoResponse{}, afterCall(s, o, err)
 	}

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf16"
 
@@ -591,6 +592,60 @@ func TestAFailedQueryMovesNothingOn(t *testing.T) {
 	if got := f.lists(t, search{flags: restartScans}); !slices.Equal(got, all) {
 		t.Errorf("a restart after one that failed: %q, want %q", got, all)
 	}
+}
+
+// A query whose request is cancelled as it reads has its reply dropped, so the next
+// one answers the same entries, whether the page it was at failed or was read. One
+// out of time is sent what it had read, and the next goes on after it.
+func TestAQueryThatEndsAsItReads(t *testing.T) {
+	all := []string{".", "..", "a", "b"}
+	for name, c := range map[string]struct {
+		cancelled, fails bool
+		want             error
+		next             []string
+	}{
+		"cancelled at a page that fails":   {true, true, context.Canceled, all},
+		"cancelled at a page that is read": {true, false, context.Canceled, all},
+		"out of time":                      {false, true, nil, all[2:]},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newDirectory(t, memory.New, "a", "b")
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				e := &ending{Service: f.Mem, fails: c.fails, end: func() { <-ctx.Done() }}
+				if c.cancelled {
+					e.end = cancel
+				}
+				h := &Handlers{VFS: e, Replies: resources.NewWaitBudget("reply", 1<<20)}
+				_, err := h.queryDirectory(ctx, &core.Request{Call: f.call, State: f.state, Version: 0x0311},
+					queryDirectoryRequest{Class: ofNames, Persistent: f.id.Persistent, Volatile: f.id.Volatile, OutputBufferLength: 4096})
+				if !errors.Is(err, c.want) {
+					t.Errorf("the query answers %v, want %v", err, c.want)
+				}
+				got := f.lists(t, search{})
+				if slices.Sort(got); !slices.Equal(got, c.next) { // a directory lists its names in no order
+					t.Errorf("the queries after it list %q, want %q", got, c.next)
+				}
+			})
+		})
+	}
+}
+
+// ending ends the request as its directory is read, with the page or with none.
+type ending struct {
+	vfs.Service
+	end   func()
+	fails bool
+}
+
+func (e *ending) ReadDir(ctx context.Context, c vfs.Call, dir vfs.Handle, after vfs.Cursor, most int, want vfs.EntryFields) (vfs.Page, error) {
+	p, err := e.Service.ReadDir(ctx, c, dir, after, most, want)
+	e.end()
+	if e.fails {
+		return vfs.Page{}, ctx.Err()
+	}
+	return p, err
 }
 
 // A page that fails once others were read ends the answer with what they held. The
