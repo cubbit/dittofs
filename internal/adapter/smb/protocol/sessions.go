@@ -29,8 +29,8 @@ var errConnClosed = fmt.Errorf("smb: a session started on a connection that clos
 var errNoKey = errors.New("smb: a sign-in that agreed no session key")
 
 // sessionCost is what a session is charged from its start until its cleanup is
-// done, set up or not: the fixed cost of RFC 24 section 4.5, an NFSv4.1 session's
-// too, which its measurement M2 settles.
+// done, set up or not, beside what its sign-in says of the user: the fixed cost of
+// RFC 24 section 4.5, an NFSv4.1 session's too, which its measurement M2 settles.
 const sessionCost = 4 << 10
 
 // A connection holds at most maxSetups sessions in setup, each for at most
@@ -224,9 +224,10 @@ func (c *ConnSessions) Start() (*Session, error) {
 // from the last leg, what the sign-in established, for SetUp to complete it.
 //
 // An error ends the session: ErrTooManySessions and gss.ErrTooManyExchanges are
-// no room for one, and any other is a sign-in that failed. core.ErrNoSession alone
-// ends none: no sign-in of that session waits here for a leg. One whose mechanism
-// panics is ended too, and one whose next leg does not come in time.
+// no room for one, or for who the last leg says the user is, and any other is a
+// sign-in that failed. core.ErrNoSession alone ends none: no sign-in of that session
+// waits here for a leg. One whose mechanism panics is ended too, and one whose next
+// leg does not come in time.
 func (c *ConnSessions) SignIn(ctx context.Context, session uint64, newMech func() gss.Mechanism, in []byte) (s *Session, out []byte, done *gss.Context, err error) {
 	first := session == 0
 	if first {
@@ -254,12 +255,30 @@ func (c *ConnSessions) SignIn(ctx context.Context, session uint64, newMech func(
 		return nil, nil, nil, core.ErrNoSession
 	case err == nil && done != nil && done.Proof != vfs.ProofNone && len(done.Keys.Session) == 0:
 		err = errNoKey
+	case err == nil && done != nil:
+		err = c.charge(id, done.IdentitySize())
 	}
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	ends = false
 	return s, out, done, nil
+}
+
+// charge charges session n bytes more, until its cleanup is done.
+func (c *ConnSessions) charge(session uint64, n int64) error {
+	c.r.mu.Lock()
+	defer c.r.mu.Unlock()
+	e := c.r.byID[session]
+	if e == nil {
+		return core.ErrNoSession // it ended while the leg ran
+	}
+	more, err := c.r.room.ReserveFor(c.client, n)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrTooManySessions, err)
+	}
+	e.charge.Merge(&more)
+	return nil
 }
 
 // SetUp completes the setup of a session Start returned on this connection, held
