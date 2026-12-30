@@ -411,6 +411,52 @@ func TestADestroyedClientsPathIsDropped(t *testing.T) {
 	none(t, s.Filesystem, "the destroyed client", cb)
 }
 
+// A client that keeps its ID past its lease's end connects again only once its
+// old Callbacks have been told of that end, and its new ones stay.
+func TestAConnectWaitsForTheClientsEndToBeTold(t *testing.T) {
+	s := newShares(t, nil, nil)
+	s.user(t, "alice", "1000", s.share, entity.AccessReadWrite)
+	ctx := t.Context()
+	info := vfs.ClientInfo{Protocol: entity.ProtocolNFSv4, Name: []byte("laptop"), Boot: [8]byte{1}, Recovery: entity.RecoverRefusal}
+	confirm := func(ctx context.Context, cb vfs.Callbacks) (vfs.ClientID, error) {
+		t.Helper()
+		p, err := s.Propose(ctx, s.as(t, 1000, inLab), info)
+		if err != nil {
+			t.Fatal(err)
+		}
+		again := info
+		again.Proposal = &p
+		id, _, err := s.Connect(ctx, s.as(t, 1000, inLab), again, cb)
+		return id, err
+	}
+	finish := make(chan struct{})
+	old, _ := failing(func(context.Context, vfstest.Callback) error {
+		<-finish
+		return nil
+	})
+	id, err := confirm(ctx, old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.ClientEnded(id, nil, openstate.RevokedLeaseExpired)
+	cb := &vfstest.Callbacks{}
+	// bounded wait is the assertion: a Connect that does not wait answers at once
+	short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	if got, err := confirm(short, cb); err == nil {
+		t.Errorf("a Connect while the client's end is being told answered client %d, want its context's end", got)
+	}
+	close(finish)
+	if got, err := confirm(ctx, cb); err != nil || got != id {
+		t.Fatalf("the Connect once the end was told: %d, %v; want %d", got, err, id)
+	}
+	s.RecallAny(id, 0)
+	settled(t, s.Filesystem)
+	if got := cb.Delivered(); len(got) != 1 {
+		t.Errorf("the new Callbacks saw %v, want the one RecallAny", got)
+	}
+}
+
 // With every open of the lease disconnected, its break names no session but
 // the openers' principals, and the adapter sends it on one of its sessions
 // of the client signed in as an opener, not on another principal's.

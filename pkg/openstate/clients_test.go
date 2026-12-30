@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/netip"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -541,10 +542,10 @@ func TestConfirmAfterExpiryIsStale(t *testing.T) {
 }
 
 // A refusal client's lease that ends between its proposal and the confirm does
-// not end the client: the confirm keeps its ID (RFC 7530 §16.34.5), and neither
-// the sweep nor the confirm raises ClientEnded. Its state goes all the same, at
-// the sweep or, with none between, at the confirm: another client is granted
-// what it refused (§9.6.3.1), and it has no mark left to reclaim by. Until the
+// not end the client: the confirm keeps its ID (RFC 7530 §16.34.5). Its state
+// goes all the same, at the sweep or, with none between, at the confirm:
+// another client is granted what it refused (§9.6.3.1), it has no mark left to
+// reclaim by, and ClientEnded is raised once, with its shard. Until the
 // confirm the lease stays ended, so nothing else renews it, and after it the
 // client takes state again.
 func TestAConfirmKeepsAClientWhoseLeaseEndedSinceTheProposal(t *testing.T) {
@@ -583,6 +584,7 @@ func confirmsPastItsLease(t *testing.T, swept bool) {
 	f.clock.advance(2 * time.Second)
 	if swept {
 		f.sweep(ctx)
+		f.sweep(ctx)
 		denies("before the confirm")
 	}
 	if _, err := f.Renew(ctx, id); !errors.Is(err, ErrStaleClient) {
@@ -605,9 +607,50 @@ func confirmsPastItsLease(t *testing.T, swept bool) {
 	if rec, err := f.Record(ctx, id); err != nil || len(rec.Shards) != 1 {
 		t.Errorf("the record once it opened a file again: marks %v, %v; want its shard's", rec.Shards, err)
 	}
-	if n := len(f.sink.endedOf(id)); n != 0 {
-		t.Errorf("ClientEnded raised %d times, want none", n)
+	if e := f.sink.endedOf(id); len(e) != 1 || !slices.Equal(e[0].shards, []ShardID{file.Shard}) {
+		t.Errorf("ClientEnded for the client kept: %+v, want once with shard %v", e, file.Shard)
 	}
+}
+
+// The confirm of a client released at its lease's end answers only once that
+// release's ClientEnded has returned, so nothing raised for the end runs
+// against the ID the confirm brings back. One whose context ends first answers
+// its error and leaves the proposal to be confirmed again.
+func TestAConfirmWaitsForItsClientsEndToBeRaised(t *testing.T) {
+	f0 := newFixture(t)
+	f := unstarted(t, f0.fs, f0.clock)
+	f.serveWith(f.sink) // no lease timer: this test's own sweep is the only one
+	c := nfs("host-a", 1, entity.NewUser())
+	c.Recovery = entity.RecoverRefusal
+	id := f.connect(t, c)
+	f.clock.advance(leasePeriod - time.Second)
+	p, err := f.Propose(ctx, c, addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.clock.advance(time.Second)
+	raising, finish := make(chan struct{}), make(chan struct{})
+	f.sink.onEnded = func(entity.ClientID) {
+		close(raising)
+		<-finish
+	}
+	swept := make(chan struct{})
+	go func() {
+		defer close(swept)
+		f.sweep(ctx)
+	}()
+	<-raising
+	// bounded wait is the assertion: a confirm that does not wait answers at once
+	short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	if got, _, err := f.Connect(short, c, &p); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("a confirm while ClientEnded runs: %d, %v; want its context's end", got, err)
+	}
+	close(finish)
+	if got, _, err := f.Connect(ctx, c, &p); err != nil || got != id {
+		t.Errorf("the confirm once ClientEnded returned: %d, %v; want %d", got, err, id)
+	}
+	<-swept
 }
 
 // A client whose record a delete took, though it answered an error, has its

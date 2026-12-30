@@ -106,9 +106,13 @@ const nlmGrantFor = 15 * time.Minute
 // everywhere, so the client is only told; with peers, end it at each primary
 // of shards through Peers.ClientState first.
 func (fs *Filesystem) ClientEnded(c entity.ClientID, shards []openstate.ShardID, why openstate.RevokeReason) {
-	fs.deliver(fs.latest("Revoked", c), func(ctx context.Context, cb vfs.Callbacks) {
+	told := fs.reg.telling(c)
+	send := boundedSend(fs.latest("Revoked", c), func(ctx context.Context, cb vfs.Callbacks) {
 		cb.Revoked(ctx, vfs.Revocation{Client: c, Reason: why})
 	})
+	if !fs.background(func(stop context.Context) { defer told(); send(stop) }) {
+		told()
+	}
 	fs.reg.unregister(c)
 	fs.watchers.drop(c, entity.ShareID{})
 }
@@ -419,6 +423,7 @@ type registry struct {
 	nlm     map[string]entity.ClientID
 	notices vfs.Callbacks
 	held    []vfs.Revocation
+	told    map[entity.ClientID]chan struct{} // the ended clients whose Revoked is still being delivered, each closed as it returns
 }
 
 // registered is a client's Callbacks and the register that made them.
@@ -428,7 +433,42 @@ type registered struct {
 }
 
 func newRegistry() *registry {
-	return &registry{cb: map[entity.ClientID]registered{}, nlm: map[string]entity.ClientID{}}
+	return &registry{cb: map[entity.ClientID]registered{}, nlm: map[string]entity.ClientID{}, told: map[entity.ClientID]chan struct{}{}}
+}
+
+// telling marks client id's end as being delivered until the func it returns
+// is called.
+func (r *registry) telling(id entity.ClientID) func() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	told := make(chan struct{})
+	r.told[id] = told
+	return func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		close(told)
+		if r.told[id] == told {
+			delete(r.told, id)
+		}
+	}
+}
+
+// settled waits for client id's end, if one is being delivered: a client whose
+// lease ended while its confirm was awaited keeps its ID, and what its old
+// Callbacks drop for that end must not be the new ones'.
+func (r *registry) settled(ctx context.Context, id entity.ClientID) error {
+	r.mu.Lock()
+	told := r.told[id]
+	r.mu.Unlock()
+	if told == nil {
+		return nil
+	}
+	select {
+	case <-told:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // register makes cb client id's Callbacks. A reboot's ended ID has already gone, through

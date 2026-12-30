@@ -12,7 +12,8 @@ import (
 // hold the file's admission lock, which a call serving waiters takes again.
 type Sink interface {
 	// ClientEnded: this node ended a client; the service ends it at each
-	// shard's primary.
+	// shard's primary. A client whose own confirm is awaited keeps its ID
+	// past this, and that confirm's Connect waits for this call to return.
 	ClientEnded(c entity.ClientID, shards []ShardID, why RevokeReason)
 	// Closed: open state closed opens of f itself, as an expiry does, and
 	// left f an orphan or a pending unlink; the service runs r as it runs a
@@ -70,6 +71,7 @@ type outbox struct {
 	recalls []recallOut
 	full    []entity.ClientID // clients that reached their grant budget
 	notes   []noteOut
+	lapsed  *entity.ClientRecord // the client releaseLapsed released, its ID and marks
 }
 
 // recallOut is one RecallGrant, and the recall it hands over: gen names it
@@ -101,6 +103,13 @@ func (o *outbox) close(f entity.FileID, r CloseResult) {
 // raise hands o to sink. Each recall's deadline is armed once its
 // RecallGrant returns, in a step of its own.
 func (o *outbox) raise(t *Table, sink Sink) {
+	if o.lapsed != nil {
+		sink.ClientEnded(o.lapsed.ID, shardsOf(*o.lapsed), RevokedLeaseExpired)
+		t.cmu.Lock()
+		close(t.ending[o.lapsed.ID])
+		delete(t.ending, o.lapsed.ID)
+		t.cmu.Unlock()
+	}
 	for f, r := range o.closed {
 		sink.Closed(f, r)
 	}

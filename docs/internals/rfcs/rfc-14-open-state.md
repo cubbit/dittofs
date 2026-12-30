@@ -1146,10 +1146,13 @@ that is replaced or never confirmed is abandoned, as `IDS‖kind` abandons an
 unused range. A refusal client whose lease ends while its own proposal, one
 naming the ID it already has, is held has everything it holds released then, as
 [§4.3](#4.3%20An%20expired%20lease%20releases%20everything%20it%20held%2C%20everywhere) has it,
-its shard marks among it, so a restart lets it reclaim nothing. Its record alone
+its shard marks among it, so a restart lets it reclaim nothing, and `ClientEnded`
+runs once for that release, with those shards. Its record alone
 stays until that proposal is confirmed, replaced or gone, less than a lease
 period later, and a lease sweep at most: its confirm keeps the ID (RFC 7530
-§16.34.5), under which it starts over. The
+§16.34.5), under which it starts over, and is answered only once the service has
+told the client's old callbacks of the end, so nothing dropped for the ended
+lease is the new one's. The
 proposal does not renew the lease, so every other call finds it ended, and a
 proposal made after its end names a new ID. A status client, which hears its
 confirmed ID with no confirm to follow, is not kept. A proposal for a

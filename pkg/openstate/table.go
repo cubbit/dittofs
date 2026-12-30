@@ -106,6 +106,7 @@ type Table struct {
 	leases   map[entity.ClientID]time.Duration // the Elapsed reading each client's lease ends at; zero: no lease
 	known    map[entity.ClientID]known         // what the table reads of each client's record, with its lease
 	pending  map[nameKey]pending
+	ending   map[entity.ClientID]chan struct{} // the clients releaseLapsed released whose ClientEnded has not returned, each closed as it does
 	sources  map[netip.Prefix]int              // pending proposals per source
 	fenced   map[entity.ClientID]time.Duration // the Elapsed reading until which each client is offered no grant
 	adopted  map[entity.ClientID]struct{}      // the clients install made known here, until they come back or hold nothing
@@ -252,6 +253,7 @@ type known struct {
 	down     bool               // its back channel is lost: it is offered no grant until it rebinds
 	shards   []entity.ShardMark // its record's marks, as last read or written here
 	source   netip.Prefix       // the source a notice client's record is counted against
+	released bool               // its lease ended while its confirm is awaited, and ClientEnded was raised for that
 }
 
 // New builds an empty table. It starts nothing: Start does.
@@ -270,7 +272,7 @@ func New(d Deps) (*Table, error) {
 		revoked: map[refKey]revokedRef{}, granted: map[entity.ClientID]int{}, keys: map[clientKey]keyUse{}, recalling: map[entity.FileID]struct{}{}, recalled: map[entity.FileID]time.Duration{}, parked: map[entity.FileID]struct{}{}, watched: map[entity.FileID]struct{}{}, ended: map[sessionKey]time.Duration{}, unparked: map[entity.ClientID]struct{}{},
 		adopted: map[entity.ClientID]struct{}{}, held: map[heldKey]int{}, owners: map[ownerKey]int{},
 		seqs: sequence.Book{}, inflight: map[sequence.Owner]struct{}{},
-		leases: map[entity.ClientID]time.Duration{}, known: map[entity.ClientID]known{}, pending: map[nameKey]pending{}, sources: map[netip.Prefix]int{}, fenced: map[entity.ClientID]time.Duration{},
+		leases: map[entity.ClientID]time.Duration{}, known: map[entity.ClientID]known{}, pending: map[nameKey]pending{}, ending: map[entity.ClientID]chan struct{}{}, sources: map[netip.Prefix]int{}, fenced: map[entity.ClientID]time.Duration{},
 		shards: map[ShardID]*served{}, caps: perClient, noticeCap: noticeOpens,
 	}
 	for i := range t.files {
