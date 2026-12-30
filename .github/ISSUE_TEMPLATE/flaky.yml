@@ -9,6 +9,10 @@ body:
         Rules: `.github/instructions/issue-opening.instructions.md`. Search first, closed issues
         included, by the test's name. Set the board Priority from
         `docs/internals/priorities.md` (Testing) once the issue is open.
+
+        If a release (`vX.Y.Z` or `vX.Y.Z-rcN`) holds a race in the code that its users can reach, also add the
+        label `shipped-bug` once the issue is open, and a line `Verified in version: <tag>` per
+        release to the body.
   - type: textarea
     id: fields
     attributes:

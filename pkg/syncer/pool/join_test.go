@@ -1635,8 +1635,8 @@ func TestLateCallerStopsItsOwnGetAtTheFirstPlaceOfAChunkAFlightBrings(t *testing
 // failure.
 const arriveWindow = 100 * time.Millisecond
 
-// arriveBackstop bounds, on the real clock, the wait for the second call to
-// join or queue: far past a call's path to either.
+// arriveBackstop bounds, on the real clock, each wait for a call to be
+// dispatched, or to join or queue: far past a call's path to any of them.
 const arriveBackstop = 10 * time.Second
 
 // Calls arriving together on a block no flight brings make one get: the
@@ -1662,15 +1662,21 @@ func TestCallsArrivingTogetherMakeOneGet(t *testing.T) {
 	})
 	first := fetchAsync(e.f.Fetch(t.Context(), name, nil, nil))
 	other := <-second
-	// Wait until the second call joined or queued a fetch of its own.
-	for deadline := time.Now().Add(arriveBackstop); ; time.Sleep(time.Millisecond) {
-		if e.storeStats(t).Joined > 0 || flowStats(t, e.s, e.f.ID()).QueueDepth.Demand > 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the second call neither joined nor queued within %v", arriveBackstop)
+	waitUntil := func(cond func() bool, failure string) {
+		t.Helper()
+		for deadline := time.Now().Add(arriveBackstop); !cond(); time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s within %v", failure, arriveBackstop)
+			}
 		}
 	}
+	// A fetch shows in its flow's queue depth until its dispatch, before it
+	// shows as a busy worker. Once the one worker is busy, held in its get, a
+	// queued fetch is one the other call started.
+	waitUntil(func() bool { return e.storeStats(t).WorkersBusy == 1 }, "no fetch took the worker")
+	waitUntil(func() bool {
+		return e.storeStats(t).Joined > 0 || flowStats(t, e.s, e.f.ID()).QueueDepth.Demand > 0
+	}, "the second call neither joined nor queued")
 	release()
 	for i, ch := range []<-chan result{first, other} {
 		if res := <-ch; len(res.errs) != 0 || !sameChunks(res.cs, cs) {

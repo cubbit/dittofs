@@ -814,8 +814,8 @@ func announce[T any](ch chan T, v T) {
 // awaitRetry waits for the retry of a put whose reply was lost, advancing the
 // fixture's clock by the offload retry's minimum backoff whenever a timer is
 // pending, so the syncer's backoff, measured on that clock and at most the
-// retry's maximum, ends. Other pending timers, the removal loop's and group
-// commit's, move with it, which these rows do not mind.
+// retry's maximum, ends. Other pending timers, the removal loop's, group
+// commit's and the age tick's, move with it, which these rows do not mind.
 func awaitRetry(t *testing.T, f *enginetest.Fixture, retried <-chan remote.Name) remote.Name {
 	t.Helper()
 	for deadline := time.Now().Add(backstop); time.Now().Before(deadline); {

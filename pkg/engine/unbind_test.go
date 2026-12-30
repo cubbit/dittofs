@@ -43,9 +43,17 @@ func holdAWrite(t *testing.T) *heldCall {
 		}
 	}
 
-	t.Cleanup(c.release)
+	ended := make(chan struct{})
+
+	// The Write ends before the unit's own cleanup takes the engine apart.
+	t.Cleanup(func() {
+		c.release()
+		<-ended
+	})
 
 	go func() {
+		defer close(ended)
+
 		_, err := u.e.Write(
 			context.Background(),
 			u.share.ID,

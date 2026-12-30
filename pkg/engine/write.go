@@ -144,9 +144,15 @@ func (e *Engine) Write(ctx context.Context, s entity.ShareID, f entity.FileID, o
 	// left an earlier write's pieces covered only once this one is in the
 	// entry, and this write's own kept losses may cover it: drop what is.
 	dones := fe.dropCovered()
+	staged := dirtyFile{
+		ID:     f,
+		Dirty:  fe.stagedBytes,
+		Oldest: fe.oldestWrite(now),
+	}
 	e.files.unlock(f, fe)
 	runAll(dones)
 	e.issued(b.vl, ver)
+	b.gc.queue.dirty(b, staged, now)
 
 	return v, nil
 }

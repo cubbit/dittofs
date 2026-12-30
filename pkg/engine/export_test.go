@@ -842,6 +842,7 @@ func (e *Engine) CloseGroupCommits() {
 
 	for _, g := range gs {
 		g.queue.stop(nil)
+		g.queue.joinTick(nil)
 		g.halt(nil)
 		g.removals.halt(nil)
 
@@ -860,6 +861,36 @@ func TenantOf(s entity.ShardID) workqueue.TenantID {
 // ShardOf is the shard TenantOf made t from.
 func ShardOf(t workqueue.TenantID) entity.ShardID {
 	return shardOf(t)
+}
+
+// KindOffload is the kind of an offload's key.
+const KindOffload = kindOffload
+
+// WorkKey is the key of one file's work of one kind.
+func WorkKey(shard entity.ShardID, kind uint8, file [16]byte) workqueue.Key {
+	return workKey(shard, kind, file)
+}
+
+// OnQueueEvent sets f to be asked, once per event of a work queue, whether to
+// lose that event: "dirty" or "age_tick".
+func (e *Engine) OnQueueEvent(f func(event string) bool) {
+	e.seams.dropping.Store(&f)
+}
+
+// ForgetSettings takes e back to before its first Apply.
+func (e *Engine) ForgetSettings() {
+	e.settings.Store(nil)
+}
+
+// SetPressure turns pressure on or off in the work queue of every journal.
+func (e *Engine) SetPressure(on bool) {
+	e.gcMu.Lock()
+	gcs := slices.Collect(maps.Values(e.gcs))
+	e.gcMu.Unlock()
+
+	for _, g := range gcs {
+		g.queue.pressure(on)
+	}
 }
 
 // OnWorkTenant sets f to run before each SetTenant of a work queue, with its

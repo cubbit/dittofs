@@ -10,6 +10,10 @@ body:
         a re-run is a Flaky test, and something that used to work is a Regression: use those
         forms instead. Set the board Priority from `docs/internals/priorities.md` once the issue
         is open.
+
+        If a release (`vX.Y.Z` or `vX.Y.Z-rcN`) holds the bug and its users can reach it, also add the
+        label `shipped-bug` once the issue is open, and a line `Verified in version: <tag>` per
+        release to the body.
   - type: textarea
     id: what
     attributes:

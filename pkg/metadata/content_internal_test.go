@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"iter"
+	"math/rand/v2"
 	"reflect"
 	"slices"
 	"strings"
@@ -191,6 +192,18 @@ func ref(off, length int64, h entity.ChunkHash, oldest, newest uint64) entity.Ch
 	return entity.ChunkRef{Offset: off, Length: length, Chunk: h, Oldest: entity.VersionOf(oldest), Newest: entity.VersionOf(newest)}
 }
 
+// checkRefsRead fails when a commit accepted a ref that reads refuse: decodeRef
+// must accept every ref a commit accepts, since a commit writes a ref before any
+// read of it.
+func (f *cfix) checkRefsRead(file entity.FileID, refs []entity.ChunkRef) {
+	f.t.Helper()
+	for _, r := range refs {
+		if _, err := decodeRef(file, r.Offset, encodeRef(r)); err != nil {
+			f.t.Errorf("commit accepted a ref that reads refuse: offset %d skip %d length %d: %v", r.Offset, r.Skip, r.Length, err)
+		}
+	}
+}
+
 // commit records a put intent and commits a block carrying chunks, with
 // refs for one file, failing unless the commit applied them: a commit left
 // out at a small K would leave the test with no refs to check.
@@ -218,8 +231,12 @@ func (f *cfix) tryCommitEncoded(name entity.BlockName, file entity.FileID, encs 
 	if err := c.Intend(ctx, f.ns, name, Intent{Domain: DomainShard}); err != nil && !errors.Is(err, ErrInconsistent) {
 		return CommitResult{}, err
 	}
-	return c.Commit(ctx, BlockCommit{Namespace: f.ns, Name: name, Size: 4 * mib, Chunks: chunks,
+	res, err := c.Commit(ctx, BlockCommit{Namespace: f.ns, Name: name, Size: 4 * mib, Chunks: chunks,
 		Files: []FileCommit{{Share: f.share, File: file, Refs: refs}}, Encodings: encs})
+	if err == nil {
+		f.checkRefsRead(file, refs)
+	}
+	return res, err
 }
 
 // recordKeys writes, through the key-record view the provider writes
@@ -705,6 +722,33 @@ func TestCommitRefAtLargestOffset(t *testing.T) {
 	}
 }
 
+// TestCommitRefsReadBack commits refs at the edges of the offsets, skips
+// and lengths a commit accepts, and generated ones, and reads each back:
+// decodeRef must accept every ref a commit accepts.
+func TestCommitRefsReadBack(t *testing.T) {
+	f := newContentFix(t, nil)
+	edges := []entity.ChunkRef{
+		ref(0, 1, chunk(1), 1, 1),
+		ref(0, entity.EndOfFile, chunk(1), 1, 1),
+		ref(entity.EndOfFile-1, 1, chunk(1), 1, 1),
+		ref(entity.EndOfFile-mib, mib, chunk(1), 1, 1),
+	}
+	edges[0].Skip = entity.EndOfFile - 1
+	edges[2].Skip = entity.EndOfFile - 1
+	edges[3].Skip = entity.EndOfFile - mib
+	for _, r := range edges {
+		f.commit(f.file(entity.EndOfFile), carry(chunk(1)), r)
+	}
+	rng := rand.New(rand.NewPCG(1, 2))
+	for range 200 {
+		length := int64(rng.Uint64N(uint64(entity.EndOfFile))) + 1
+		r := ref(0, length, chunk(1), rng.Uint64(), rng.Uint64())
+		r.Offset = int64(rng.Uint64N(uint64(entity.EndOfFile-length) + 1))
+		r.Skip = int64(rng.Uint64N(uint64(entity.EndOfFile-length) + 1))
+		f.commit(f.file(entity.EndOfFile), carry(chunk(1)), r)
+	}
+}
+
 // RFC 6 §3.5: an all-zero chunk is a zero ref, never stored or counted.
 func TestZeroRef(t *testing.T) {
 	f := newContentFix(t, nil)
@@ -910,6 +954,9 @@ func TestCommitsSerialiseOnTheFence(t *testing.T) {
 	commit := func(name entity.BlockName, h entity.ChunkHash, r entity.ChunkRef) error {
 		_, err := f.s.Content().Commit(ctx, BlockCommit{Namespace: f.ns, Name: name, Chunks: carry(h),
 			Files: []FileCommit{{Share: f.share, File: file, Refs: []entity.ChunkRef{r}}}})
+		if err == nil {
+			f.checkRefsRead(file, []entity.ChunkRef{r})
+		}
 		return err
 	}
 	var innerErr error

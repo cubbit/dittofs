@@ -47,7 +47,7 @@ func (s *Scheduler) dispatch() {
 	var timer <-chan struct{}
 
 	for {
-		wait, end, ok := s.pass(woken)
+		at, end, ok := s.pass(woken)
 		if !ok {
 			return
 		}
@@ -57,8 +57,10 @@ func (s *Scheduler) dispatch() {
 		// are the one kept and one for each pass of the last heartbeat that needed
 		// an earlier time than the wait then kept: no constant bounds them.
 		// Upgrade to a clock with a stoppable timer if a profile shows them.
-		if wait > 0 {
-			timer = s.clk.After(wait)
+		if at > 0 {
+			// Read the clock again, so the time the pass took does not make the
+			// wait end late. A time already passed ends it at once.
+			timer = s.clk.After(at - s.clk.Elapsed())
 		}
 
 		if end != nil {
@@ -75,9 +77,9 @@ func (s *Scheduler) dispatch() {
 }
 
 // pass checks the runs in flight, dispatches the entries due if it was woken or
-// their time came, reports on the loop, and returns the wait to set for the next
-// pass that has something to do, 0 to keep the one set before. It reports false
-// once Stop has run and no run is in flight.
+// their time came, reports on the loop, and returns when the wait for the next
+// pass that has something to do must end, on the clock's Elapsed, 0 to keep the
+// one set before. It reports false once Stop has run and no run is in flight.
 //
 // decision: a pass made only for the heartbeat, a run's timeout or a stall
 // dispatches nothing. An entry it would find is one whose own wakeup was lost,
@@ -85,7 +87,7 @@ func (s *Scheduler) dispatch() {
 // seconds. It withholds idle instead, and liveness fails: RFC 25 §3.5 makes this
 // the one loop whose lost wakeup must. Withdraw this if that section gives the
 // lost wakeup another answer.
-func (s *Scheduler) pass(woken bool) (wait time.Duration, end func(), ok bool) {
+func (s *Scheduler) pass(woken bool) (at time.Duration, end func(), ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -269,7 +271,7 @@ func (so *source) checkStall(now time.Duration) {
 	}
 }
 
-// wait returns how long until the next heartbeat, or until an entry comes due, a
+// wait returns the time of the next heartbeat, or that of an entry coming due, a
 // run's timeout or a stall if that is sooner, and records in dueAt when the next
 // entry is due. It returns 0 if the wait set before ends by then and its time is
 // still to come: that one is kept, though what it was set for may be gone. A time
@@ -307,7 +309,7 @@ func (s *Scheduler) wait(now time.Duration) time.Duration {
 
 	s.armedAt = at
 
-	return wait
+	return at
 }
 
 // nextDue returns how long until the next entry comes due, 0 for none. A tenant

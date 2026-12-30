@@ -43,6 +43,15 @@ type Pipes struct {
 	mu            sync.Mutex
 	open          int
 	held, keyless int // keyless is the part of held that keyless pipes hold
+
+	// running holds a token while no Write of a keyless pipe runs, made by the
+	// first Open.
+	//
+	// decision: the clients that proved no identity have one Write running between
+	// them on a connection, so what their calls run at once does not grow with
+	// the pipes they open. A slow one holds up the others of its connection alone.
+	// Overturned by a client that signs in as a guest and is slowed by it.
+	running chan struct{}
 }
 
 // Client is who opens a pipe: the pool it and its bytes are charged to, the address
@@ -72,6 +81,10 @@ func (p *Pipes) Open(i Interface, c Client) (*Endpoint, error) {
 		return nil, fmt.Errorf("%w: %v", ErrTooMany, err)
 	}
 	p.open++
+	if p.running == nil {
+		p.running = make(chan struct{}, 1)
+		p.running <- struct{}{}
+	}
 	e := &Endpoint{iface: i, account: account{pipes: p, client: c, place: place}, turn: make(chan struct{}, 1)}
 	e.turn <- struct{}{}
 	if i.State != nil {
