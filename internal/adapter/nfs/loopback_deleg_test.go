@@ -232,6 +232,31 @@ func TestLoopbackNoDelegOnASmallBackChannel(t *testing.T) {
 	}
 }
 
+// A recall goes over the back channel bound last, whichever session the OPEN
+// came on, so the operations that channel takes decide the offer.
+func TestLoopbackDelegGoesByTheChannelARecallTakes(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		first, last uint32 // the operations each session's back channel takes
+		want        uint32
+	}{{"the last takes one", 2, 1, delegateNone}, {"the last takes two", 1, 2, delegateRead}} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := newCallbackNode(t)
+			n.file("f", nil)
+
+			first, last := n.conn(plainUID, 1), n.conn(plainUID, 1)
+			id, seq := first.exchangeID("two channels", 1)
+			first.id, last.id = id, id
+			first.createSessionBack(seq, fewOps, tc.first, flagConnBackChan)
+			last.createSessionBack(first.next, fewOps, tc.last, flagConnBackChan)
+
+			if typ, _, _ := first.openOffered(n.mem.Store.Root, "f", "o", shareAccessRead); typ != tc.want {
+				t.Errorf("an OPEN for read on the first session was offered delegation type %d, want %d", typ, tc.want)
+			}
+		})
+	}
+}
+
 // An NFSv4.0 client is offered no delegation, for a read OPEN or for a write
 // one, though it names a callback address and its open owner is confirmed,
 // the one state a delegation is offered in (RFC 21 section 5.3). Catches a

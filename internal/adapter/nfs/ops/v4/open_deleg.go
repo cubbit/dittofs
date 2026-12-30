@@ -129,11 +129,11 @@ const recallOps = 2
 
 // canRecall reports whether r's client can be sent a recall: one of its
 // sessions has a back channel a connection is bound to (RFC 14 section 5.4),
-// and that of r's session carries one CB_COMPOUND of recallOps operations
+// and the one a recall goes to carries a CB_COMPOUND of recallOps operations
 // within the ca_maxoperations the client offered for it (RFC 21 section 3.1).
 // A call with no session is not judged.
 //
-// decision: a session whose back channel offered fewer operations than a
+// decision: a client whose back channel offered fewer operations than a
 // recall holds is offered no delegation, as a channel that cannot recall: the
 // client would refuse the recall, and a conflicting open would wait the
 // whole recall deadline before the revoke. Overturned if CREATE_SESSION
@@ -147,9 +147,13 @@ func (h *Handlers) canRecall(r *core.Request) bool {
 		return true
 	}
 
-	sess := h.Sessions.ByRef(r.Call.Client, r.Call.Session)
+	if h.Sessions.ByRef(r.Call.Client, r.Call.Session) == nil {
+		return true
+	}
 
-	return sess == nil || sess.BackAttrs.MaxOps >= recallOps && h.Sessions.Latest(r.Call.Client) != nil
+	back := h.Sessions.Latest(r.Call.Client)
+
+	return back != nil && back.MaxOps >= recallOps
 }
 
 // delegation is the open_delegation4 OPEN answers for the grant g the open
