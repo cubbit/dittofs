@@ -1,12 +1,14 @@
 package dcerpc
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/netip"
 	"slices"
 	"testing"
 
+	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
@@ -214,7 +216,7 @@ func TestAClosedPipeHoldsNothing(t *testing.T) {
 	if err := q.Write(t.Context(), as(0), call(last, 9, 0, opEcho, nil)); !errors.Is(err, ErrClosed) {
 		t.Errorf("a write to a closed pipe: %v, want %v", err, ErrClosed)
 	}
-	if err := q.reply(func(out *resources.Buf) { out.B = append(out.B, 1) }); !errors.Is(err, ErrClosed) {
+	if err := q.reply(1, func([]byte) error { return nil }); !errors.Is(err, ErrClosed) {
 		t.Errorf("a reply on a closed pipe: %v, want %v", err, ErrClosed)
 	}
 	if got := pool.Reserved(); got != 0 {
@@ -298,6 +300,207 @@ func TestAWriteThatIsEndedRunsNoMore(t *testing.T) {
 			e.Close()
 			if got := pool.Reserved(); got != 0 || pipes.open != 0 {
 				t.Errorf("the closed pipe leaves %d bytes charged and %d pipes counted, want none", got, pipes.open)
+			}
+		})
+	}
+}
+
+// watched is a reply of n bytes. during is told of each time it is encoded, with
+// its buffer, once it is written there or counted.
+type watched struct {
+	n      int
+	during func(out *resources.Buf) error
+}
+
+func (m *watched) EncodeWire(_ core.Version, out *resources.Buf) error {
+	w := NewWriter(out)
+	w.Bytes(pattern(m.n)...)
+	if err := m.during(out); err != nil {
+		return err
+	}
+	return w.Err()
+}
+func (*watched) MaxWire(core.Version) int { return 0 }
+func (m *watched) IsZero() bool           { return m.n == 0 }
+
+// watching opens a pipe of p, already bound, whose opEcho answers what call does.
+func watching(t *testing.T, p *Pipes, c Client, call func() watched) pipe {
+	t.Helper()
+	i := testInterface("test", nil)
+	i.Table = core.NewOpTable(ErrorTable(), false, core.Row(opEcho, "Watched", core.NeedsNothing,
+		func(context.Context, *core.Request, raws) (watched, error) { return call(), nil }))
+	e, err := p.Open(i, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := pipe{t, e}
+	q.bindTo(4280)
+	return q
+}
+
+// carried is the bytes of the response that carries a stub of n in fragments of
+// 4,280.
+func carried(n int) int64 {
+	const full = 4280 - stubAt
+	return int64(n + (n+full-1)/full*stubAt)
+}
+
+// A reply is charged, whole and no more, before a byte of it is held, so two that
+// fit their connection together are both answered, though the second is asked
+// while the first is encoded.
+func TestAReplyIsChargedBeforeItIsHeld(t *testing.T) {
+	const stub = 900 << 10 // of 1 MiB a pipe and 2 MiB a connection
+	var p Pipes
+	pool := resources.NewBudget("connection", 64<<20)
+	who := Client{Pool: pool, Addr: clientAddr}
+	request := call(whole, 5, 0, opEcho, nil)
+	ask := func(q pipe) { // not send, which fails the test from a write inside a write
+		if err := q.Write(t.Context(), as(0), request); err != nil {
+			t.Errorf("a call: %v", err)
+		}
+	}
+	quiet := func(*resources.Buf) error { return nil }
+	second := watching(t, &p, who, func() watched { return watched{stub, quiet} })
+
+	encoded := 0
+	first := watching(t, &p, who, func() watched {
+		return watched{stub, func(out *resources.Buf) error {
+			want := 2*int64(pipeCharge) + int64(len(request))
+			if cap(out.B) != 0 {
+				encoded++
+				want += carried(stub)
+			}
+			if got := pool.Reserved(); got != want {
+				t.Errorf("with a buffer of %d bytes for the reply %d are charged, want %d", cap(out.B), got, want)
+			}
+			if cap(out.B) != 0 {
+				ask(second)
+			}
+			return nil
+		}}
+	})
+	ask(first)
+	if encoded != 1 {
+		t.Errorf("the reply is written to a buffer %d times, want once", encoded)
+	}
+	for name, q := range map[string]pipe{"first": first, "second": second} {
+		if got := response(t, q.drain(), 5, 4280); !bytes.Equal(got, pattern(stub)) {
+			t.Errorf("the %s call is answered %d bytes others than sent", name, len(got))
+		}
+	}
+	if got := pool.Reserved(); got != 2*pipeCharge {
+		t.Errorf("once they are read %d bytes are charged, want the two pipes' %d", got, 2*pipeCharge)
+	}
+}
+
+// A reply with no room is never held: past the pipe's own it is a fault, and
+// where another pipe took the room while the call ran, the write is refused.
+// Either way it leaves nothing charged, and the pipe serves the next call.
+func TestAReplyWithNoRoomIsNeverHeld(t *testing.T) {
+	const small = 100
+	for _, c := range []struct {
+		name  string
+		stub  int
+		taken bool // another pipe fills the connection while the call runs
+		want  error
+	}{
+		{"past the pipe's bound", 1 << 20, false, nil},
+		{"past what the connection has left by then", 900 << 10, true, ErrLimit},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var p Pipes
+			pool := resources.NewBudget("connection", 64<<20)
+			who := Client{Pool: pool, Addr: clientAddr}
+			var others []pipe
+			for range 5 {
+				others = append(others, openOn(t, &p, who))
+			}
+			stub, before := c.stub, pool.Reserved()+pipeCharge
+			var taken int64
+			q := watching(t, &p, who, func() watched {
+				if stub == c.stub && c.taken {
+					for _, o := range others {
+						if err := fill(o, pipeRequest-stubAt); err != nil {
+							t.Errorf("another pipe's request: %v", err)
+						}
+						taken += pipeRequest - stubAt
+					}
+				}
+				return watched{stub, func(out *resources.Buf) error {
+					if stub == c.stub && cap(out.B) != 0 {
+						t.Errorf("a reply with no room is given a buffer of %d bytes", cap(out.B))
+					}
+					return nil
+				}}
+			})
+			request := call(whole, 5, 0, opEcho, nil)
+			if err := q.Write(t.Context(), as(0), request); !errors.Is(err, c.want) {
+				t.Errorf("the write: %v, want %v", err, c.want)
+			}
+			got := q.drain()
+			if c.want == nil {
+				want(t, "the call", got, fault(whole, 5, 0, 0x1C010013))
+			} else if len(got) != 0 {
+				t.Errorf("a refused write is answered %d bytes, want none", len(got))
+			}
+			if got := pool.Reserved(); got != before+taken {
+				t.Errorf("it leaves %d bytes charged, want %d", got, before+taken)
+			}
+			stub = small
+			if got := response(t, q.send(request), 5, 4280); !bytes.Equal(got, pattern(small)) {
+				t.Errorf("the call after it is answered %x", got)
+			}
+		})
+	}
+}
+
+// Whatever happens while a reply is encoded, its charge ends with its bytes: at
+// once where it fails or panics, when the write returns where the pipe closed, and
+// when it is read where only the write's context ended.
+func TestAReplysChargeEndsWithIt(t *testing.T) {
+	const stub = 64 << 10
+	for _, c := range []struct {
+		name string
+		does func(*Endpoint, context.CancelFunc) error
+		want error
+		left int64 // what is charged once the write returned
+	}{
+		{"it fails", func(*Endpoint, context.CancelFunc) error { return errTest }, errTest, pipeCharge},
+		{"it panics", func(*Endpoint, context.CancelFunc) error { panic(errTest) }, errTest, pipeCharge},
+		{"the pipe closes", func(e *Endpoint, _ context.CancelFunc) error { e.Close(); return nil }, nil, 0},
+		{"the context ends", func(_ *Endpoint, end context.CancelFunc) error { end(); return nil }, nil, pipeCharge + carried(stub)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			pool := resources.NewBudget("connection", 64<<20)
+			ctx, end := context.WithCancel(t.Context())
+			defer end()
+			var q pipe
+			q = watching(t, new(Pipes), Client{Pool: pool, Addr: clientAddr}, func() watched {
+				return watched{stub, func(out *resources.Buf) error {
+					if cap(out.B) == 0 {
+						return nil
+					}
+					return c.does(q.Endpoint, end)
+				}}
+			})
+			err := func() (err error) {
+				defer func() {
+					if r := recover(); r != nil {
+						err = r.(error)
+					}
+				}()
+				return q.Write(ctx, as(0), call(whole, 5, 0, opEcho, nil))
+			}()
+			if !errors.Is(err, c.want) {
+				t.Errorf("the write: %v, want %v", err, c.want)
+			}
+			if got := pool.Reserved(); got != c.left {
+				t.Errorf("once it returned %d bytes are charged, want %d", got, c.left)
+			}
+			q.drain()
+			q.Close()
+			if got := pool.Reserved(); got != 0 {
+				t.Errorf("the closed pipe leaves %d bytes charged, want none", got)
 			}
 		})
 	}

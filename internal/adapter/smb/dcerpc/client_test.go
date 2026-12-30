@@ -209,7 +209,7 @@ func (m *blob) EncodeWire(_ core.Version, out *resources.Buf) error {
 	w := NewWriter(out)
 	w.Count(len(m.b))
 	w.Bytes(m.b...)
-	return nil
+	return w.Err()
 }
 func (*blob) MaxWire(core.Version) int { return 0 }
 func (m *blob) IsZero() bool           { return m.b == nil }
@@ -224,8 +224,9 @@ func (m *number) DecodeWire(b []byte, _ core.Version) (int, error) {
 }
 
 func (m *number) EncodeWire(_ core.Version, out *resources.Buf) error {
-	NewWriter(out).Uint32(m.n)
-	return nil
+	w := NewWriter(out)
+	w.Uint32(m.n)
+	return w.Err()
 }
 func (*number) MaxWire(core.Version) int { return 4 }
 func (m *number) IsZero() bool           { return m.n == 0 }
@@ -234,8 +235,9 @@ func (m *number) IsZero() bool           { return m.n == 0 }
 type raw struct{ b []byte }
 
 func (m *raw) EncodeWire(_ core.Version, out *resources.Buf) error {
-	NewWriter(out).Bytes(m.b...)
-	return nil
+	w := NewWriter(out)
+	w.Bytes(m.b...)
+	return w.Err()
 }
 func (*raw) MaxWire(core.Version) int { return 0 }
 func (m *raw) IsZero() bool           { return m.b == nil }

@@ -62,7 +62,7 @@ func (m *srvGetInfoReply) EncodeWire(_ core.Version, out *resources.Buf) error {
 		}
 	}
 	w.Uint32(m.status)
-	return nil
+	return w.Err()
 }
 
 func (*srvGetInfoReply) MaxWire(core.Version) int { return 0 } // unused: the endpoint measures the encoded reply

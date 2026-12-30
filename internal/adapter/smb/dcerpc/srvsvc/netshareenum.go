@@ -114,7 +114,7 @@ func (m *shareEnumReply) EncodeWire(_ core.Version, out *resources.Buf) error {
 		w.Uint32(m.resume)
 	}
 	w.Uint32(m.status)
-	return nil
+	return w.Err()
 }
 
 func (*shareEnumReply) MaxWire(core.Version) int { return 0 } // unused: boundShareEnum bounds the reply
@@ -166,14 +166,12 @@ func (s service) shareEnumAll(ctx context.Context, r *core.Request, q shareEnumR
 // client that resumes with the same length always moves on. Overturned by a
 // client that needs the length held to.
 func fitting(shares []vfs.ShareInfo, q shareEnumRequest) int {
-	var entry resources.Buf
 	used := 0
 	for i, sh := range shares {
-		entry.B = entry.B[:0]
-		w := dcerpc.NewWriter(&entry)
+		w := dcerpc.NewWriter(new(resources.Buf)) // which counts
 		writeFields(w, q.level, sh)
 		writeStrings(w, q.level, sh)
-		used += (len(entry.B) + ndrLong - 1) &^ (ndrLong - 1)
+		used += (w.Len() + ndrLong - 1) &^ (ndrLong - 1)
 		if used > q.room-enumEnvelope || i > 0 && int64(used) > int64(q.preferred) {
 			return i
 		}

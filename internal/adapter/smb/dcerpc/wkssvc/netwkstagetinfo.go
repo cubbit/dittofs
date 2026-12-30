@@ -65,7 +65,7 @@ func (m *wkstaGetInfoReply) EncodeWire(_ core.Version, out *resources.Buf) error
 		w.String(m.names.Domain)
 	}
 	w.Uint32(m.status)
-	return nil
+	return w.Err()
 }
 
 func (*wkstaGetInfoReply) MaxWire(core.Version) int { return 0 } // unused: the endpoint measures the encoded reply

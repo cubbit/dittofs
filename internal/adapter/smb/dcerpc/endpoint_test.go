@@ -712,8 +712,8 @@ func TestStatedLengthsAllocateNothing(t *testing.T) {
 	}
 }
 
-// Of the answers refused for want of room, only the first may copy the replies
-// held before them: the rest cost what they take themselves.
+// An answer refused for want of room copies none of the replies held before it:
+// each costs what its PDU takes.
 func TestRefusedRepliesCopyNothingHeld(t *testing.T) {
 	const bound1M, pdus = 1 << 20, 4096
 	full := func() pipe {
@@ -722,15 +722,15 @@ func TestRefusedRepliesCopyNothingHeld(t *testing.T) {
 		if err := p.Write(t.Context(), as(0), bytes.Repeat(unknown, bound1M/faultSize)); err != nil {
 			t.Fatal(err)
 		}
-		p.out = slices.Clip(p.out) // no room to spare, as replies of some sizes leave it
+		p.out = slices.Clip(p.out) // no room to spare
 		return p
 	}
 	n, err := allocs(full, bytes.Repeat(pdu(typeAuth3, whole, 5, nil), pdus))
 	if !errors.Is(err, ErrLimit) {
 		t.Fatalf("PDUs with no room for their answers: %v, want %v", err, ErrLimit)
 	}
-	if n > 4*bound1M {
-		t.Errorf("%d refused answers beside %d bytes held allocate %d, want at most %d", pdus, bound1M, n, 4*bound1M)
+	if n > bound1M {
+		t.Errorf("%d refused answers beside %d bytes held allocate %d, want at most %d", pdus, bound1M, n, bound1M)
 	}
 }
 

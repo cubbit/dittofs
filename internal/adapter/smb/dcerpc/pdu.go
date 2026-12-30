@@ -274,7 +274,7 @@ type ack struct {
 	results []result
 }
 
-func appendAck(out *resources.Buf, ptype uint8, callID uint32, a ack) {
+func appendAck(out *resources.Buf, ptype uint8, callID uint32, a ack) error {
 	address := 0
 	if a.address != "" {
 		address = len(a.address) + 1 // its null
@@ -302,21 +302,23 @@ func appendAck(out *resources.Buf, ptype uint8, callID uint32, a ack) {
 		w.Uint16(r.transfer.major)
 		w.Uint16(r.transfer.minor)
 	}
+	return w.Err()
 }
 
 // appendBindNak appends the refusal of a bind, with the one version served
 // (C706 12.6.4.5), padded as Samba pads it.
-func appendBindNak(out *resources.Buf, callID uint32, reason uint16) {
+func appendBindNak(out *resources.Buf, callID uint32, reason uint16) error {
 	w := NewWriter(out)
 	writeHeader(w, ptypeBindNak, flagFirst|flagLast, bindNakLen, callID)
 	w.Uint16(reason)
 	w.Bytes(1, rpcVersion, rpcVersionMinor)
 	w.Bytes(make([]byte, bindNakPadding)...)
+	return w.Err()
 }
 
 // appendFault appends a fault (C706 12.6.4.7), flagged as one whose call never
 // ran unless ran.
-func appendFault(out *resources.Buf, callID uint32, context uint16, status uint32, ran bool) {
+func appendFault(out *resources.Buf, callID uint32, context uint16, status uint32, ran bool) error {
 	flags := uint8(flagFirst | flagLast)
 	if !ran {
 		flags |= flagDidNotExecute
@@ -328,27 +330,37 @@ func appendFault(out *resources.Buf, callID uint32, context uint16, status uint3
 	w.Bytes(0, 0) // cancel_count, reserved
 	w.Uint32(status)
 	w.Uint32(0)
+	return w.Err()
 }
 
-// appendResponse appends stub as a call's response (C706 12.6.4.10), in as
-// many fragments of at most frag bytes as it takes, one if it is empty.
-func appendResponse(out *resources.Buf, callID uint32, context uint16, stub []byte, frag int) {
-	flags := uint8(flagFirst)
+// responseSize is the bytes of the response that carries a stub of n bytes in
+// fragments of at most frag, one if it is empty.
+func responseSize(n, frag int) int {
+	full := frag - responseLen
+	return n + max(1, (n+full-1)/full)*responseLen
+}
+
+// frameResponse makes b, of responseSize bytes, a call's response (C706
+// 12.6.4.10) in fragments of at most frag bytes. The stub is b's last n bytes,
+// and each part of it moves to its place, never past where it lay, so no other
+// buffer is needed.
+func frameResponse(b []byte, callID uint32, context uint16, n, frag int) {
+	stub, flags := b[len(b)-n:], uint8(flagFirst)
 	for {
-		part := stub[:min(len(stub), frag-responseLen)]
-		if len(part) == len(stub) {
+		part := min(len(stub), frag-responseLen)
+		if part == len(stub) {
 			flags |= flagLast
 		}
-		w := NewWriter(out)
-		writeHeader(w, ptypeResponse, flags, responseLen+len(part), callID)
+		w := NewWriter(&resources.Buf{B: b[:0:responseLen]})
+		writeHeader(w, ptypeResponse, flags, responseLen+part, callID)
 		w.Uint32(uint32(len(stub))) //nolint:gosec // alloc_hint, what is left of a reply held to maxReply
 		w.Uint16(context)
 		w.Bytes(0, 0) // cancel_count, reserved
-		w.Bytes(part...)
+		copy(b[responseLen:], stub[:part])
 		if flags&flagLast != 0 {
 			return
 		}
-		stub, flags = stub[len(part):], 0
+		b, stub, flags = b[responseLen+part:], stub[part:], 0
 	}
 }
 
