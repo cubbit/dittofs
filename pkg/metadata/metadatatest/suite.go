@@ -64,6 +64,8 @@ func Run(t *testing.T, open Opener) {
 		{"CreateUnderFileInheritEntries", testCreateUnderFileInheritEntries},
 		{"CreatePastTheEntryLimit", testCreatePastTheEntryLimit},
 		{"Xattrs", testXattrs},
+		{"XattrSizes", testXattrSizes},
+		{"XattrValues", testXattrValues},
 		{"XattrBounds", testXattrBounds},
 		{"XattrsOfAGoneFile", testXattrsOfAGoneFile},
 		{"ChangeXattrs", testChangeXattrs},

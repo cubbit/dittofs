@@ -454,12 +454,12 @@ internal/adapter/smb/
 - **Track:** C. **Depends on:** T8.1, T8.2, T8.3a, T8.3d, T8.4a, E7's `FileId` lookup.
 - **Covers:** R9 to R20, R29, R30, R59.
 - **Deliverables:** the file and file system classes of `ops/queryinfo.go`: `GetAttr`, `StatFS`,
-  `Quota`, `Streams`, `Xattrs` and `DeletePending` calls, `Quota` answering for the caller when its
-  principal is zero (RFC 17 §5.6; `ErrInvalid` today), the attribute mapping, the class
+  `Quota`, `Streams`, `XattrSizes`, `XattrValues` and `DeletePending` calls, `Quota` answering for
+  the caller when its principal is zero (RFC 17 §5.6; `ErrInvalid` today), the attribute mapping, the class
   access table checked against the open's `Access`, and
   §16.3's golden file of attribute bits, times and ids.
 - **Acceptance criteria:**
-  - Each class makes only the read-only calls Appendix G names for it, `All`'s `Xattrs` and the
+  - Each class makes only the read-only calls Appendix G names for it, `All`'s `XattrSizes` and the
     `Quota` of `FsSize` and `FsFullSize` among them.
   - `Access`, alone and in `All`, is the open's `Access` with no service call.
   - `NormalizedName` and `All` spell names through T8.1.

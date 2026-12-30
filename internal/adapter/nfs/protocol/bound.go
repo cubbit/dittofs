@@ -21,6 +21,7 @@ type BackChannel struct {
 	Flavour uint32
 	Cred    []byte
 	Slots   uint32 // the callbacks in flight at once, at most maxBackSlots
+	MaxOps  uint32 // the operations of one callback the client takes
 
 	clk Clock // the sessions' clock: the 35 s callback deadline reads it
 

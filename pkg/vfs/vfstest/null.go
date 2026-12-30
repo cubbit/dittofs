@@ -152,6 +152,14 @@ func (Null) Xattrs(ctx context.Context, c vfs.Call, h vfs.Handle) ([]vfs.Xattr, 
 	return nil, nil
 }
 
+func (Null) XattrSizes(ctx context.Context, c vfs.Call, h vfs.Handle, after []byte, room int) ([]vfs.XattrSize, bool, error) {
+	return nil, false, nil
+}
+
+func (Null) XattrValues(ctx context.Context, c vfs.Call, h vfs.Handle, want []vfs.XattrSize) ([]vfs.Xattr, error) {
+	return nil, nil
+}
+
 func (Null) SetXattr(ctx context.Context, c vfs.Call, t vfs.Target, x vfs.Xattr, m vfs.XattrMode) (vfs.WCC, error) {
 	return vfs.WCC{}, nil
 }

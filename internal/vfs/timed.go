@@ -291,6 +291,18 @@ func (tm timed) Xattrs(ctx context.Context, c vfs.Call, h vfs.Handle) (_ []vfs.X
 	return tm.fs.Xattrs(ctx, c, h)
 }
 
+func (tm timed) XattrSizes(ctx context.Context, c vfs.Call, h vfs.Handle, after []byte, room int) (_ []vfs.XattrSize, _ bool, err error) {
+	err = errNoReturn // still set only if the call never returns
+	defer tm.fs.observe(ctx, vfs.OpXattrSizes, tm.fs.clock.Elapsed(), &err)
+	return tm.fs.XattrSizes(ctx, c, h, after, room)
+}
+
+func (tm timed) XattrValues(ctx context.Context, c vfs.Call, h vfs.Handle, want []vfs.XattrSize) (_ []vfs.Xattr, err error) {
+	err = errNoReturn // still set only if the call never returns
+	defer tm.fs.observe(ctx, vfs.OpXattrValues, tm.fs.clock.Elapsed(), &err)
+	return tm.fs.XattrValues(ctx, c, h, want)
+}
+
 func (tm timed) SetXattr(ctx context.Context, c vfs.Call, t vfs.Target, x vfs.Xattr, m vfs.XattrMode) (_ vfs.WCC, err error) {
 	err = errNoReturn // still set only if the call never returns
 	defer tm.fs.observe(ctx, vfs.OpSetXattr, tm.fs.clock.Elapsed(), &err)

@@ -572,6 +572,40 @@ func TestXattrBounds(t *testing.T) {
 	}
 }
 
+// RFC 7 §2.7: a list of xattrs without their values, and the values of those
+// listed, are for whoever may read them, as Xattrs is; a pseudo directory holds
+// none, and a file the store does not hold is stale.
+func TestXattrsListedWithoutTheirValues(t *testing.T) {
+	s := newAttrs(t)
+	ctx := t.Context()
+	alice, bob := proven(s.alice.Principal, inLab), proven(s.bob.Principal, inLab)
+	h := s.file(t, "f", s.alice.Principal, 0o600)
+	s.must(t, errOf(s.SetXattr(ctx, alice, vfs.Target{H: h}, vfs.Xattr{Name: []byte("k"), Value: []byte("value")}, vfs.XattrEither)))
+	pseudo, _, err := s.Root(ctx, vfs.Call{}, vfs.ShareRef{})
+	s.must(t, err)
+	for _, c := range []struct {
+		name string
+		call vfs.Call
+		h    vfs.Handle
+		held int
+		want error
+	}{
+		{"the owner", alice, h, 1, nil},
+		{"one the file grants nothing", bob, h, 0, vfs.ErrAccess},
+		{"the pseudo-root", bob, pseudo, 0, nil},
+		{"a file that is gone", alice, entity.NewHandle(s.share, entity.NewFileID()), 0, vfs.ErrStale},
+	} {
+		sizes, more, err := s.XattrSizes(ctx, c.call, c.h, nil, 100)
+		if !errors.Is(err, c.want) || more || len(sizes) != c.held || c.held > 0 && (string(sizes[0].Name) != "k" || sizes[0].Size != 5) {
+			t.Errorf("%s: XattrSizes answered %v, %v, %v; want %d, %v", c.name, sizes, more, err, c.held, c.want)
+		}
+		xs, err := s.XattrValues(ctx, c.call, c.h, []vfs.XattrSize{{Name: []byte("k"), Size: 5}})
+		if !errors.Is(err, c.want) || len(xs) != c.held || c.held > 0 && string(xs[0].Value) != "value" {
+			t.Errorf("%s: XattrValues answered %v, %v; want %d, %v", c.name, xs, err, c.held, c.want)
+		}
+	}
+}
+
 // xattrsPerFile is RFC 13's bound on a file's xattrs.
 const xattrsPerFile = 1024
 
@@ -647,6 +681,8 @@ func TestEveryAttributesCallIsAdmitted(t *testing.T) {
 		"GetACL":        func() error { _, err := s.GetACL(ctx, c, vfs.Target{H: h}, vfs.ACLAccess); return err },
 		"SetACL":        func() error { _, err := s.SetACL(ctx, c, tg, entity.ACLFromMode(0o600, false)); return err },
 		"Xattrs":        func() error { _, err := s.Xattrs(ctx, c, h); return err },
+		"XattrSizes":    func() error { _, _, err := s.XattrSizes(ctx, c, h, nil, 0); return err },
+		"XattrValues":   func() error { _, err := s.XattrValues(ctx, c, h, nil); return err },
 		"SetXattr":      func() error { _, err := s.SetXattr(ctx, c, tg, entity.Xattr{Name: []byte("a")}, 0); return err },
 		"RemoveXattr":   func() error { _, err := s.RemoveXattr(ctx, c, tg, []byte("a")); return err },
 		"ChangeXattrs": func() error {

@@ -16,6 +16,7 @@ import (
 	"github.com/cubbit/dittofs/internal/node/content"
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/engine"
+	"github.com/cubbit/dittofs/pkg/health/monitor"
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
@@ -237,6 +238,7 @@ type Fixture struct {
 	block                uint64                          // the engine's version block; zero is its default
 	free                 func(dir string) (int64, error) // the engine's free-space read; nil asks the filesystem
 	heapSlack            uint64                          // the live heap growth the test may leave; 0 is prof's default
+	dogs                 *watchdogs                      // the running engine's loops, which Liveness reads
 	svc                  Service                         // the service running now, built by compose
 	serving              bool                            // svc was started and is not yet stopped
 }
@@ -1415,12 +1417,18 @@ func (f *Fixture) startOrErr() error {
 	}
 
 	f.crashed = new(atomic.Bool)
+	// New ones for each engine: a crashed process closes no loop.
+	f.dogs = &watchdogs{
+		clock: f.Clock,
+		dogs:  map[string]*monitor.Watchdog{},
+	}
 	opens, d, err := content.Compose(content.Params{
 		Node:             f.Node,
 		Devices:          f.devices(),
 		JournalPerDevice: f.perDevice,
 		Store:            f.FS.Store,
 		Clock:            f.Clock,
+		Watch:            f.dogs.loop,
 		Logger:           f.logger,
 		Journal:          append(f.journalOptions(), journal.WithSettings(f.settings)),
 	})

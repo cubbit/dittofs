@@ -221,12 +221,37 @@ func TestLoopbackNoDelegOnASmallBackChannel(t *testing.T) {
 			cl := n.conn(plainUID, 1)
 			id, seq := cl.exchangeID("small", 1)
 			cl.id = id
-			cl.createSessionBack(seq, fewOps, tc.ops)
+			cl.createSessionBack(seq, fewOps, tc.ops, flagConnBackChan)
 
 			typ, _, _ := cl.openOffered(n.mem.Store.Root, "f", "o", shareAccessRead)
 			if typ != tc.want {
 				t.Errorf("an OPEN for read on a back channel of %s offered delegation type %d, "+
 					"want %d", tc.name, typ, tc.want)
+			}
+		})
+	}
+}
+
+// A recall goes over the back channel bound last, whichever session the OPEN
+// came on, so the operations that channel takes decide the offer.
+func TestLoopbackDelegGoesByTheChannelARecallTakes(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		first, last uint32 // the operations each session's back channel takes
+		want        uint32
+	}{{"the last takes one", 2, 1, delegateNone}, {"the last takes two", 1, 2, delegateRead}} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := newCallbackNode(t)
+			n.file("f", nil)
+
+			first, last := n.conn(plainUID, 1), n.conn(plainUID, 1)
+			id, seq := first.exchangeID("two channels", 1)
+			first.id, last.id = id, id
+			first.createSessionBack(seq, fewOps, tc.first, flagConnBackChan)
+			last.createSessionBack(first.next, fewOps, tc.last, flagConnBackChan)
+
+			if typ, _, _ := first.openOffered(n.mem.Store.Root, "f", "o", shareAccessRead); typ != tc.want {
+				t.Errorf("an OPEN for read on the first session was offered delegation type %d, want %d", typ, tc.want)
 			}
 		})
 	}

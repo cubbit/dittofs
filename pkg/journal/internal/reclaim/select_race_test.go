@@ -297,7 +297,8 @@ func TestPinRefusedOnceClaimRecorded(t *testing.T) {
 }
 
 // TestPinBeforeClaimRefused pins claim's own pin read: a pin landing after a
-// segment passed Select's filter and before its claim is refused by the claim.
+// segment passed Select's filter and before its claim is refused by the claim,
+// and is not reported as a claim another path holds.
 func TestPinBeforeClaimRefused(t *testing.T) {
 	f := newSelFixture(t)
 	a := f.sealedSeg(t, map[core.ShareTag]int64{selTag: 100})
@@ -311,11 +312,15 @@ func TestPinBeforeClaimRefused(t *testing.T) {
 			pinnedB = pins.Pin(b)
 		}
 	})
-	got := ids(s.Select(Scope{}, 10))
+	cands, refused := s.selectSkipping(Scope{}, 10, nil)
+	got := ids(cands)
 	if !pinnedB {
 		t.Fatalf("Pin(%d) before its claim = false, want true", b)
 	}
 	if slices.Contains(got, b) {
 		t.Fatalf("Select = %v, want %d left out: it was pinned before its claim", got, b)
+	}
+	if refused {
+		t.Error("refused = true, want false: the set granted the claim and the pin gave it back")
 	}
 }

@@ -288,6 +288,11 @@ func (d *Durability) useCopy(st *stream, c Corruption, cp copyEntry) (CorruptOut
 			// so the held record no longer keeps its segment blocked.
 			d.unpin(st, cp.loc.Segment, c.Seq)
 		}
+		if moved > 0 {
+			// The copy's segment reads as held only from here, after the
+			// hold's claim was reported.
+			st.s.Set().ReportRepointed(cp.loc.Segment)
+		}
 		switch {
 		case err != nil:
 			// The copy verified, so the read is served from it all the same;

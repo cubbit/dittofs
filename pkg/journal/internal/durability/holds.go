@@ -96,6 +96,28 @@ func (st *stream) pinLocked(h *segHold, seq core.Seq, on bool) {
 	st.d.countUnproduced(c.Record.Segment, -1)
 }
 
+// HoldsCopy reports whether a held copy's claim stands on seg: the claim a
+// corrupt record's re-append from its copy keeps until the record lands. A
+// hold still owed its claim answers false, for another path has it.
+func (d *Durability) HoldsCopy(seg core.SegmentID) bool {
+	d.mu.Lock()
+	streams := make([]*stream, 0, len(d.made))
+	for _, st := range d.made {
+		streams = append(streams, st)
+	}
+	d.mu.Unlock()
+	for _, st := range streams {
+		st.mu.Lock()
+		h := st.holds[seg]
+		claimed := h != nil && h.claimed
+		st.mu.Unlock()
+		if claimed {
+			return true
+		}
+	}
+	return false
+}
+
 // unpin records that the index no longer names the corrupt place of the
 // record seq held on copy segment seg. It takes mu.
 func (d *Durability) unpin(st *stream, seg core.SegmentID, seq core.Seq) {
@@ -155,7 +177,7 @@ func (d *Durability) holdCopy(st *stream, c ownedCopy) (v holdVerdict, added boo
 	if h == nil {
 		h = &segHold{records: map[core.Seq]ownedCopy{}}
 		switch {
-		case set.Claim(seg):
+		case set.ClaimHold(seg):
 			h.claimed = true
 		case segmentGone(set, seg):
 			st.mu.Unlock()
@@ -319,7 +341,7 @@ func (d *Durability) retryHold(st *stream, set *segment.Set, seg core.SegmentID)
 	gone := false
 	if h.owed {
 		switch {
-		case set.Claim(seg):
+		case set.ClaimHold(seg):
 			h.claimed, h.owed = true, false
 		case segmentGone(set, seg):
 			gone = true
@@ -416,6 +438,9 @@ func (d *Durability) moveHeld(st *stream, seg core.SegmentID, h *segHold, c owne
 			return
 		}
 		d.unpin(st, seg, c.Seq)
+		// The copy's segment reads as held only from here, after the hold's
+		// claim was reported.
+		st.s.Set().ReportRepointed(seg)
 	}
 	unlock()
 	if d.isReadOnly() {

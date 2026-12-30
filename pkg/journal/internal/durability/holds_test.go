@@ -739,6 +739,16 @@ func TestUnholdReturnsSegmentToPriorResolvedState(t *testing.T) {
 			if h := cr.holdOf(seg); !h.claimed {
 				t.Fatalf("hold = %+v, want the hold to hold the segment's claim", h)
 			}
+			// Taking the claim is reported, so a waiter parked on an earlier
+			// holder sees the hold.
+			select {
+			case got := <-released:
+				if got != seg {
+					t.Fatalf("the claim observer named segment %d as the hold took its claim, want %d", got, seg)
+				}
+			default:
+				t.Fatal("holdCopy took the claim without reporting it to the claim observer")
+			}
 			if withheld {
 				cr.d.resolve(st, &window{id: 1 << 40, seg: seg})
 				if h := cr.holdOf(seg); !h.withheld {
@@ -768,6 +778,46 @@ func TestUnholdReturnsSegmentToPriorResolvedState(t *testing.T) {
 				}
 			}
 			cr.noResolved(t)
+		})
+	}
+}
+
+// A hold's repoint is reported to the claim observer once the index names the
+// copy, whether the read makes it or the worker does for a claim it was owed:
+// the report of the claim alone comes before the copy's segment reads as held.
+func TestARepointToAHeldCopyIsReported(t *testing.T) {
+	for _, owed := range []bool{false, true} {
+		name := "by the read"
+		if owed {
+			name = "by the worker, the claim owed"
+		}
+		t.Run(name, func(t *testing.T) {
+			prof.Watch(t, prof.Options{})
+			l := newLanding(true)
+			cr := newCorruptRig(t, l.install)
+			t.Cleanup(l.close)
+			r := cr.reappend(t, file(1), 0, "aaaa")
+			cr.register(r)
+			seg := r.orig.Segment
+			var repointed atomic.Bool
+			cr.set.OnClaimRelease(func(id core.SegmentID) {
+				if id == seg && cr.ix.Names(r.c.File, copyAt(r)) {
+					repointed.Store(true)
+				}
+			})
+			if owed && !cr.set.Claim(seg) {
+				t.Fatal("the repack could not claim the segment")
+			}
+			cr.useCopy(t, r)
+			if owed {
+				cr.set.Release(seg)
+			}
+			// The re-append double holds the worker, so nothing has moved the
+			// index off the copy or let the claim go.
+			l.nextTicking(t, cr)
+			if !repointed.Load() {
+				t.Fatal("no report came once the index named the copy")
+			}
 		})
 	}
 }
