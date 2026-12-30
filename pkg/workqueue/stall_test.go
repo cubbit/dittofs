@@ -25,6 +25,8 @@ const (
 	shortRun = 20 * time.Second
 	// longRun is one no run of a test of the 5-minute stall reaches twice.
 	longRun = 10 * time.Minute
+	// heartbeat is the longest the dispatcher waits before it reports again.
+	heartbeat = 30 * time.Second
 )
 
 // watched is a lifecycle whose loop is on a real watchdog and whose runs go on

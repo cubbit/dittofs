@@ -457,14 +457,25 @@ func TestLiveWithATenantStuckAtItsBound(t *testing.T) {
 	})
 }
 
-// Posts that keep waking the dispatcher keep it live, though its heartbeat never
-// comes: each wait begins with a report.
+// Posts that keep waking the dispatcher keep it live by themselves: the pass of
+// each post reports idle once. A heartbeat's pass that finds a post waiting is
+// that post's pass, so a dispatcher that reported only on the heartbeat's own
+// passes would go silent under posts.
 func TestLiveUnderPostsOfLaterWork(t *testing.T) {
-	inBubble(t, runs(1, longRun), func(_ *testing.T, r *watched) {
+	inBubble(t, runs(1, longRun), func(t *testing.T, r *watched) {
 		r.start(tenantA)
+		synctest.Wait()
 
 		for i := range byte(30) {
+			before := r.loop.reports.Load()
+
 			r.post(key(tenantA, i), time.Hour)
+			synctest.Wait()
+
+			if got := r.loop.reports.Load() - before; got != 1 {
+				t.Errorf("post %d: reports by its pass = %d, want 1", i, got)
+			}
+
 			r.advance(10 * time.Second)
 			r.wantLive("10 s after a post", true)
 		}

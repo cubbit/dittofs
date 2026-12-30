@@ -157,7 +157,8 @@ type Scheduler struct {
 
 	returned bool // a run has returned since the last pass
 
-	dueAt time.Duration // the due time the dispatcher's wait was set for; 0: none
+	dueAt   time.Duration // the next due time the last pass saw; 0: none
+	armedAt time.Duration // when the last wait the dispatcher set ends
 
 	wake   chan struct{} // one slot: something to look at since the last pass
 	exited chan struct{} // closed when the dispatcher returns
