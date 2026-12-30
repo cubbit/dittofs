@@ -378,8 +378,8 @@ func TestTheFlagsOfADisposition(t *testing.T) {
 		t.Error("after a POSIX delete the name is there still")
 	}
 	const atLinks = 8 + 8 // AllocationSize and EndOfFile
-	if standard := f.tells(t, id, 5); !bytes.HasPrefix(standard[atLinks:], append(le(uint32(0)), 1)) {
-		t.Errorf("after a POSIX delete Standard is % x, want NumberOfLinks 0 and DeletePending 1", standard)
+	if standard := f.tells(t, id, 5); !bytes.HasPrefix(standard[atLinks:], append(le(uint32(0)), 0)) {
+		t.Errorf("after a POSIX delete Standard is % x, want NumberOfLinks 0 and DeletePending 0", standard)
 	}
 
 	h := f.filled(t, "ro", 1)

@@ -41,7 +41,7 @@ func TestAProfileContainerKeepsEveryAnsweredWrite(t *testing.T) {
 	prof.Watch(t, prof.Options{HeapSlack: 256 << 20})
 	seed := rand.Uint64()
 	t.Logf("seed %d", seed)
-	n := buildAvailable(t)
+	n := buildAvailable(t, nil)
 	c := &container{n: n, f: n.file(t, "profile.vhdx"), rnd: rand.New(rand.NewPCG(seed, 0)), last: make([]uint64, pieces), adrift: map[int]uint64{}}
 	c.opens(t, 0, smbKept(1, true))
 	open := n.recorded(t, c.f).ID
@@ -143,8 +143,10 @@ func (c *container) fills(t *testing.T) {
 			}
 			sent = append(sent, c.o.writes(t, uint64(at)*containerPiece, b, false))
 		}
-		for _, s := range sent {
-			s.atOnce(t, "a WRITE that fills the container", smbOK)
+		for _, s := range sent { // held for a while where the journal is behind
+			if f := s.answered(t); f.err != nil || f.status != smbOK {
+				t.Fatalf("a WRITE that fills the container was answered %v, want STATUS_SUCCESS", f)
+			}
 		}
 	}
 }

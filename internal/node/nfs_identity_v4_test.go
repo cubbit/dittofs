@@ -507,8 +507,9 @@ func TestNFSv4ClaimedRoot(t *testing.T) {
 }
 
 // openCreate4 is OPEN4args creating name in the directory PUTFH names as
-// an unchecked regular file (RFC 8881 section 18.16.1), CLAIM_NULL.
-func openCreate4(clientID uint64, owner, name string) []byte {
+// an unchecked regular file (RFC 8881 section 18.16.1), CLAIM_NULL, of
+// size if one is given.
+func openCreate4(clientID uint64, owner, name string, size ...uint64) []byte {
 	var w nfswire.Writer
 	w.Uint32(op4Open)
 	w.Uint32(0) // seqid: a new owner's first open
@@ -518,8 +519,15 @@ func openCreate4(clientID uint64, owner, name string) []byte {
 	w.String(owner)
 	w.Uint32(1) // OPEN4_CREATE
 	w.Uint32(0) // UNCHECKED4
-	w.Uint32(0) // the creation attribute set's bitmap: none
-	w.Uint32(0) // its attribute list: empty
+	if len(size) > 0 {
+		w.Uint32(1)      // the creation attribute set's bitmap: one word
+		w.Uint32(1 << 4) // FATTR4_SIZE
+		w.Uint32(xdrHyperW)
+		w.Uint64(size[0])
+	} else {
+		w.Uint32(0) // the bitmap: none
+		w.Uint32(0) // its attribute list: empty
+	}
 	w.Uint32(0) // CLAIM_NULL
 	w.String(name)
 	return w.Bytes()

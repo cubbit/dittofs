@@ -139,7 +139,7 @@ func contend(t *testing.T) *contest {
 	c.lending = lendOver(t, d, svc)
 	c.words.Callbacks = c.handlers.Clients.Callbacks
 	c.handlers.Clients.Callbacks = c.words
-	c.holder = c.holds(t, signedIn(t, c.at))
+	c.holder = c.holds(t, adminOn(t, c.at))
 	c.file, c.other = file(t, svc), elsewhere(t, svc)
 	c.reopens(t)
 	res, err := svc.Open(t.Context(), c.other, vfs.OpenRequest{H: c.file, Disposition: vfs.OpenExisting, Access: vfs.ReadData | vfs.WriteData})

@@ -618,7 +618,7 @@ func TestAPageIsChargedBeforeItIsRead(t *testing.T) {
 		t.Errorf("a probe for one name: status %#x with %d bytes charged, want the entry and none", uint32(status), refusing.Reserved())
 	}
 
-	m := &metered{Service: f.Mem, budget: resources.NewWaitBudget("reply", 1<<20)}
+	m := &metered{Service: f.calls, budget: resources.NewWaitBudget("reply", 1<<20)}
 	f.table = Table(&Handlers{VFS: m, Replies: m.budget})
 	f.reopens(t)
 	status, es := f.asks(t, search{class: ofIDBoth, room: 6000, pattern: "a*"})

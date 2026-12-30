@@ -46,22 +46,32 @@ func createShare(t testing.TB, h *nodetest.Harness, name string, store [16]byte)
 func createShares(t testing.TB, h *nodetest.Harness, store [16]byte, names ...string) []entity.Share {
 	t.Helper()
 	shares := make([]entity.Share, len(names))
+	for i, name := range names {
+		shares[i].Name = name
+	}
+	return putShares(t, h, store, shares)
+}
+
+// putShares is createShares for shares that differ from a new one in more than their names.
+func putShares(t testing.TB, h *nodetest.Harness, store [16]byte, shares []entity.Share) []entity.Share {
+	t.Helper()
 	err := h.Store().ControlPlane().Write(t.Context(), entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
-		for i, name := range names {
+		for i := range shares {
 			ns := entity.Namespace{ID: entity.NewNamespaceID(), Store: store}
 			if _, err := tx.PutNamespace(ns, 0); err != nil {
 				return err
 			}
-			shares[i] = entity.Share{ID: entity.NewShareID(), Name: name, Path: "/" + name, Root: entity.NewFileID(),
-				Namespaces: []entity.NamespaceGen{{Generation: 1, Namespace: ns.ID}}}
-			if _, err := tx.PutShare(shares[i], 0); err != nil {
+			sh := &shares[i]
+			sh.ID, sh.Path, sh.Root = entity.NewShareID(), "/"+sh.Name, entity.NewFileID()
+			sh.Namespaces = []entity.NamespaceGen{{Generation: 1, Namespace: ns.ID}}
+			if _, err := tx.PutShare(*sh, 0); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("create shares %v: %v", names, err)
+		t.Fatalf("create shares %+v: %v", shares, err)
 	}
 	for i, sh := range shares {
 		if shares[i], _, err = h.Store().ShareIndex().Share(t.Context(), sh.ID); err != nil {

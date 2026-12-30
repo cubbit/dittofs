@@ -25,18 +25,20 @@ import (
 // offset below is written from MS-SMB2 and MS-ERREF, sharing no table with the server
 // it checks.
 const (
-	smbTreeConnect = 0x0003
-	smbCreate      = 0x0005
-	smbClose       = 0x0006
-	smbFlush       = 0x0007
-	smbWrite       = 0x0009
-	smbLock        = 0x000A
-	smbIoctl       = 0x000B
-	smbEcho        = 0x000D
-	smbOplockBreak = 0x0012
+	smbTreeConnect    = 0x0003
+	smbTreeDisconnect = 0x0004
+	smbCreate         = 0x0005
+	smbClose          = 0x0006
+	smbFlush          = 0x0007
+	smbWrite          = 0x0009
+	smbLock           = 0x000A
+	smbIoctl          = 0x000B
+	smbEcho           = 0x000D
+	smbOplockBreak    = 0x0012
 
 	smbOK                    = 0
 	smbPending               = 0x00000103
+	smbNotifyCleanup         = 0x0000010B
 	smbInvalidParameter      = 0xC000000D
 	smbAccessDenied          = 0xC0000022
 	smbNameNotFound          = 0xC0000034
@@ -44,6 +46,7 @@ const (
 	smbFileLockConflict      = 0xC0000054
 	smbLockNotGranted        = 0xC0000055
 	smbDiskFull              = 0xC000007F
+	smbNetworkNameDeleted    = 0xC00000C9
 	smbInsufficientResources = 0xC000009A
 	smbIODeviceError         = 0xC0000185
 	smbFileNotAvailable      = 0xC0000467
@@ -70,6 +73,10 @@ func smbStatus(st uint32) string {
 		return "STATUS_FILE_LOCK_CONFLICT"
 	case smbDiskFull:
 		return "STATUS_DISK_FULL"
+	case smbNotifyCleanup:
+		return "STATUS_NOTIFY_CLEANUP"
+	case smbNetworkNameDeleted:
+		return "STATUS_NETWORK_NAME_DELETED"
 	case smbInsufficientResources:
 		return "STATUS_INSUFFICIENT_RESOURCES"
 	case smbIODeviceError:
@@ -428,12 +435,17 @@ type smbSent struct {
 	f       smbFinal      // the reading goroutine's
 }
 
+// smbSlow is how long a request runs before the server says it still does (RFC 20 §4.6). One
+// that is held is told so at once.
+const smbSlow = time.Second
+
 // smbFinal is how a request ended.
 type smbFinal struct {
 	status   uint32
 	credits  uint16 // what its final reply grants
 	body     []byte // the reply's
 	interims int    // the interim replies before it
+	slow     bool   // the first of those is the one a request gets that takes long, and no hold's
 	err      error
 }
 
@@ -478,7 +490,7 @@ func (o *smbOpen) sends(t *testing.T, cmd, charge uint16, body []byte) *smbSent 
 		t.Fatalf("command %#x pays %d credits: the client holds %d, its connection ended with %v", cmd, charge, held, broken)
 	}
 	if first {
-		go c.reads(t.Context())
+		go c.reads(context.WithoutCancel(t.Context())) // which may be a subtest's: the connection's end ends it
 	}
 	if err := o.Send(msg); err != nil {
 		t.Fatalf("send command %#x: %v", cmd, err)
@@ -493,7 +505,7 @@ func (c *smbConn) balance() int {
 	return c.credits
 }
 
-// reads hands each reply to its request until ctx or the connection ends, or a reply is no
+// reads hands each reply to its request until the connection ends, or a reply is no
 // request's, which ends every request still on its way.
 func (c *smbConn) reads(ctx context.Context) {
 	for {
@@ -525,6 +537,7 @@ func (c *smbConn) takesLocked(m smbclient.Message) error {
 	c.credits += int(m.Credits)
 	if m.Status == smbPending {
 		if s.f.interims++; s.f.interims == 1 {
+			s.f.slow = time.Since(s.at) >= smbSlow
 			s.granted = m.Credits
 			close(s.pending)
 		}

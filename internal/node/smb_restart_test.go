@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
+	"github.com/cubbit/dittofs/internal/node/nodetest"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -29,15 +30,16 @@ const (
 	smbWriteThrough  = 0x2 // CreateOptions, and the bit of FileModeInformation
 	smbDeleteOnClose = 0x1000
 
-	smbFileAccess = 8  // FileAccessInformation (MS-FSCC 2.4.1)
+	smbBasicInfo  = 4  // FileBasicInformation (MS-FSCC 2.4.7)
+	smbFileAccess = 8  // FileAccessInformation (2.4.1)
 	smbFileMode   = 16 // FileModeInformation (2.4.26)
 )
 
-// buildAvailable is an smbNode whose share is continuously available, so that its opens may
-// be persistent.
-func buildAvailable(t *testing.T) *smbNode {
+// buildAvailable is an smbNode under rows whose share is continuously available, so that its
+// opens may be persistent.
+func buildAvailable(t *testing.T, rows map[string]string, opts ...nodetest.Option) *smbNode {
 	t.Helper()
-	n := buildSMBNode(t, nil, nil)
+	n := buildSMBNode(t, rows, nil, opts...)
 	cp := n.h.Store().ControlPlane()
 	pol, err := cp.ExportPolicy(t.Context(), n.sh.ID)
 	if err != nil {
@@ -103,7 +105,7 @@ func (n *smbNode) recorded(t *testing.T, f vfs.CreateResult) entity.OpenRecord {
 func TestAPersistentOpenIsAsLeftOnceTheNodeIsBack(t *testing.T) {
 	adaptertest.CheckLeaks(t, nil)
 	const second = 100 // where the second lock is
-	n := buildAvailable(t)
+	n := buildAvailable(t, nil)
 	f := n.file(t, "disk")
 	body := func(kept smbContext) []byte {
 		return smbAsking(smbSharing("disk", smbShareRead), smbLeaseLevel, kept, smbLease("disk"))
@@ -135,18 +137,19 @@ func TestAPersistentOpenIsAsLeftOnceTheNodeIsBack(t *testing.T) {
 	}
 	back.keeps(t, "disk", smbRead|smbHandle)
 	reader := other.named(reads.ends(t, leased, smbOK, 0).body)
-	for _, r := range []struct {
-		off    uint64
-		status uint32
-	}{{0, smbLockNotGranted}, {second, smbLockNotGranted}, {second / 2, smbOK}} {
-		reader.sends(t, smbLock, 1, smbLockBody(reader.id, 0, r.off, smbExclusive|smbFailNow)).atOnce(t, "a second client's LOCK beside the two", r.status)
-	}
 	writes := other.sends(t, smbCreate, 1, smbOpenBody("disk"))
 	if left := back.broken(t, "disk"); left != smbRead {
 		t.Errorf("a writer's CREATE leaves the lease %#x, want reads", left)
 	}
 	back.keeps(t, "disk", smbRead)
 	writes.ends(t, leased, smbSharingViolation, 0)
+	// The first LOCK takes the last of the lease, which no client acknowledges.
+	for _, r := range []struct {
+		off    uint64
+		status uint32
+	}{{0, smbLockNotGranted}, {second, smbLockNotGranted}, {second / 2, smbOK}} {
+		reader.sends(t, smbLock, 1, smbLockBody(reader.id, 0, r.off, smbExclusive|smbFailNow)).atOnce(t, "a second client's LOCK beside the two", r.status)
+	}
 }
 
 // "§6.5 replay", its LOCK step: the node is lost before a client reads the reply to a LOCK of
@@ -156,7 +159,7 @@ func TestAPersistentOpenIsAsLeftOnceTheNodeIsBack(t *testing.T) {
 func TestALockSentAgainOnceTheNodeIsBackIsHeldOnce(t *testing.T) {
 	adaptertest.CheckLeaks(t, nil)
 	const sent, next = 1<<4 | 1, 1<<4 | 2 // numbers 1 and 2 of the first place (MS-SMB2 2.2.26)
-	n := buildAvailable(t)
+	n := buildAvailable(t, nil)
 	n.file(t, "f")
 	body := func(kept smbContext) []byte { return smbAsking(smbOpenBody("f"), 0, kept) }
 	lost := n.machine(t, 1, 16).signedIn(t).on(t, n.sh).also(t, body(smbKept(1, true)))
@@ -179,8 +182,11 @@ func TestALockSentAgainOnceTheNodeIsBackIsHeldOnce(t *testing.T) {
 // Catches a mark kept in memory only, and a file left behind when nobody closes its last open.
 func TestADeleteOnCloseOpenOfARevokedClientDeletesItsFile(t *testing.T) {
 	adaptertest.CheckLeaks(t, nil)
-	n := buildAvailable(t)
+	n := buildAvailable(t, nil)
 	n.file(t, "temporary")
+	if _, err := n.h.Node().Service().SetAttr(t.Context(), rootCall(), vfs.Target{H: n.root}, vfs.AttrChange{Attrs: entity.Attrs{}.WithMode(0o777)}); err != nil {
+		t.Fatalf("let every caller delete in the share's root: %v", err)
+	}
 	body := asked(smbOpenBody("temporary"), smbReadAndDelete, smbDeleteOnClose)
 	n.machine(t, 1, 16).signedIn(t).on(t, n.sh).also(t, smbAsking(body, 0, smbKept(1, true)))
 	n.crash(t)
@@ -215,7 +221,7 @@ func TestADeleteOnCloseOpenOfARevokedClientDeletesItsFile(t *testing.T) {
 // reconnect: the durable opens of a machine are taken back by the same user on another one.
 // The lock is the opens' new client's to let go; an open is write-through as its CREATE or a
 // SET_INFO left it, so its WRITE outlives the node; and it may do what its CREATE was granted,
-// though the file's mode has been narrowed since. Catches a lock left with the old client, a
+// though the file has been read-only since. Catches a lock left with the old client, a
 // mode kept on the session's side, and the caller's rights of now given for the open's.
 func TestADurableOpenMovesWithItsLockItsModeAndItsAccess(t *testing.T) {
 	adaptertest.CheckLeaks(t, nil)
@@ -244,10 +250,10 @@ func TestADurableOpenMovesWithItsLockItsModeAndItsAccess(t *testing.T) {
 	locked := files[0]
 	granted := locked.open.queries(t, smbFileAccess)
 	locked.open.does(t, smbLock, smbLockBody(locked.open.id, 0, 0, smbExclusive|smbFailNow))
-	narrow := vfs.AttrChange{Attrs: entity.Attrs{}.WithMode(0o600)}
-	if _, err := n.h.Node().Service().SetAttr(t.Context(), rootCall(), vfs.Target{H: locked.of.Handle}, narrow); err != nil {
-		t.Fatalf("narrow the file's mode: %v", err)
-	}
+	const attributesAt, readOnly = 32, 1
+	info := make([]byte, 40)
+	info[attributesAt] = readOnly
+	locked.open.does(t, smbSetInfo, smbSetInfoBody(locked.open.id, smbBasicInfo, info))
 
 	moved := n.machine(t, 2, 16).after(t, lost.ID).on(t, n.sh)
 	for i := range files {
@@ -263,7 +269,7 @@ func TestADurableOpenMovesWithItsLockItsModeAndItsAccess(t *testing.T) {
 		t.Errorf("the open's access is %#x once taken back, want the %#x its CREATE was granted", got, granted)
 	}
 	stranger := n.machine(t, 3, 16).signedIn(t).on(t, n.sh)
-	stranger.sends(t, smbCreate, 1, smbOpenBody(locked.name)).atOnce(t, "a CREATE since the mode was narrowed", smbAccessDenied)
+	stranger.sends(t, smbCreate, 1, smbOpenBody(locked.name)).atOnce(t, "a CREATE of the file that is read-only now", smbAccessDenied)
 
 	data := []byte("written through an open that moved")
 	for _, f := range files {

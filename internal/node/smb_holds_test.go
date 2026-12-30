@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -82,13 +84,13 @@ func (s *smbSent) answered(t *testing.T) smbFinal {
 	return smbFinal{}
 }
 
-// atOnce has s, which is what, answered status with no interim reply before.
+// atOnce has s, which is what, answered status without being held.
 func (s *smbSent) atOnce(t *testing.T, what string, status uint32) {
 	t.Helper()
 	select {
 	case f := <-s.final:
-		if f.err != nil || f.status != status || f.interims != 0 {
-			t.Errorf("%s was answered %v, want %s after 0 interim replies", what, f, smbStatus(status))
+		if f.err != nil || f.status != status || f.interims != 0 && !f.slow {
+			t.Errorf("%s was answered %v, want %s without being held", what, f, smbStatus(status))
 		}
 	case <-time.After(durBackstop):
 		t.Errorf("%s got no final reply in %v, want %s", what, durBackstop, smbStatus(status))
@@ -589,4 +591,114 @@ func TestAMultiSessionHostsWritesOutliveAFreezeAndAStall(t *testing.T) {
 	if got := n.series(t, "adapter_hold_refusals_total"); got != 0 {
 		t.Errorf("%v of the host's holds were refused, want none", got)
 	}
+}
+
+// "§6.3, §16.5 grace": the node is lost under a persistent open, and while it waits for that
+// open's client another machine asks for a file nobody held. The CREATE is held past
+// recall_timeout and succeeds once the grace is over; where the grace never lets it through, it
+// is STATUS_FILE_NOT_AVAILABLE no sooner than 35 s after the grace's end. Catches a CREATE
+// refused for the grace at once or at recall_timeout, and one never run again.
+//
+// ponytail: these rows wait out the bounds on the host's clock too, about 55 s, beside each
+// other.
+func TestACreateWaitsOutTheNodesGrace(t *testing.T) {
+	adaptertest.CheckLeaks(t, nil)
+	const lease, pastGrace, what = 20 * time.Second, 35 * time.Second, "a node's grace"
+	for name, over := range map[string]bool{"over": true, "outlasting its CREATE": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rows := holdRows(10 * time.Minute)
+			rows["open_state.lease"] = fmt.Sprintf("%q", lease)
+			n := buildAvailable(t, rows, nodetest.StartAt(time.Now()))
+			n.file(t, "held")
+			n.file(t, "free")
+			n.machine(t, 1, 16).signedIn(t).on(t, n.sh).also(t, smbAsking(smbOpenBody("held"), 0, smbKept(1, true)))
+			n.crash(t)
+			end := n.h.Clock().Now().Add(lease)
+
+			create := n.machine(t, 2, 16).signedIn(t).on(t, n.sh).sends(t, smbCreate, 1, smbOpenBody("free"))
+			create.waits(t, what)
+			create.outlives(t, what, holdRecall+time.Second)
+			if !over {
+				create.ends(t, what, smbFileNotAvailable, end.Add(pastGrace).Sub(create.at))
+				return
+			}
+			n.h.Clock().Advance(lease)
+			create.ends(t, what+", now over", smbOK, 0)
+		})
+	}
+}
+
+// "§16.5 share removal": an operator deletes a share, through the API, under a client's tree
+// with a CHANGE_NOTIFY and a LOCK that wait and a WRITE that a freeze holds. The notification
+// ends STATUS_NOTIFY_CLEANUP, the other two and whatever the tree is asked next
+// STATUS_NETWORK_NAME_DELETED, and the connection's tree of another share goes on. Catches a
+// removal that never reaches SMB, which leaves a request waiting for good, and one that takes
+// more than its share's trees.
+func TestAShareRemovedEndsWhatWaitsOnIt(t *testing.T) {
+	adaptertest.CheckLeaks(t, nil)
+	const unlocked = 1 << 20 // past the range the two clients lock
+	n := buildSMBNode(t, holdRows(10*time.Minute), nil, nodetest.AdminPassword(adminPassword))
+	gone := n.beside(t, "gone")
+	n.file(t, "kept")
+	gone.file(t, "f")
+	if _, err := n.h.Node().Service().Create(t.Context(), rootCall(), gone.root, []byte("d"), vfs.CreateArgs{Kind: vfs.CreateDir, Attrs: entity.Attrs{}.WithMode(0o777)}); err != nil {
+		t.Fatalf("make the directory: %v", err)
+	}
+	holder := n.machine(t, 2, 16).open(t, gone.sh, "f")
+	holder.does(t, smbLock, smbLockBody(holder.id, 0, 0, smbExclusive|smbFailNow))
+	client := n.machine(t, 1, 16).signedIn(t)
+	tree, kept := client.on(t, gone.sh), client.on(t, n.sh).also(t, smbOpenBody("kept"))
+	file, dir := tree.also(t, smbOpenBody("f")), tree.also(t, smbCreateBody("d", smbReadOnly, smbExisting, smbDirectory))
+
+	notify, lock := dir.watches(t), file.locks(t, smbExclusive)
+	lock.waits(t, "another client's lock")
+	gone.freezes(t)
+	write := file.writes(t, unlocked, []byte("held"), false)
+	write.waits(t, "a frozen share")
+
+	gone.deletes(t)
+	for _, w := range []struct {
+		*smbSent
+		status uint32
+	}{{notify, smbNotifyCleanup}, {lock, smbNetworkNameDeleted}, {write, smbNetworkNameDeleted}} {
+		if f := n.retried(t, w.smbSent); f.err != nil || f.status != w.status || f.interims != 1 {
+			t.Errorf("the %s that waited on the removed share ended with %v, want %s after 1 interim reply", w.name, f, smbStatus(w.status))
+		}
+	}
+	tree.sends(t, smbTreeDisconnect, 1, []byte{4, 0, 0, 0}).atOnce(t, "a request on the removed share's tree", smbNetworkNameDeleted)
+	kept.writes(t, 0, []byte("kept"), false).atOnce(t, "a WRITE to the connection's other share", smbOK)
+}
+
+// deletes has the administrator delete n's share over the API, which answers once the node
+// applied it. The removal itself goes on after it, on the node's clock.
+func (n *smbNode) deletes(t *testing.T) {
+	t.Helper()
+	sh, _, err := n.h.Store().ShareIndex().Share(t.Context(), n.sh.ID)
+	if err != nil {
+		t.Fatalf("read share %s: %v", n.sh.Name, err)
+	}
+	addr, _ := n.h.Node().Addrs()
+	api := &authNode{h: n.h, addr: addr}
+	token := api.tokens(t, "admin", adminPassword).Access
+	answers := make(chan authReply, 1)
+	go func() {
+		r, err := api.try(t.Context(), http.MethodDelete, "/api/v1/shares/"+sh.ID.String(), token, nil,
+			"Idempotency-Key", "delete-"+sh.Name, "If-Match", strconv.Quote(strconv.FormatUint(sh.Generation, 10)))
+		if err != nil {
+			r.body = []byte(err.Error())
+		}
+		answers <- r
+	}()
+	for end := time.Now().Add(durBackstop); time.Now().Before(end); n.h.Clock().Advance(time.Second) {
+		select {
+		case r := <-answers:
+			if r.status != http.StatusAccepted {
+				t.Fatalf("DELETE of share %s: answered %d %s, want 202", sh.Name, r.status, r.body)
+			}
+			return
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	t.Fatalf("DELETE of share %s got no answer in %v", sh.Name, durBackstop)
 }

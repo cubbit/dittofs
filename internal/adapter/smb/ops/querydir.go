@@ -160,7 +160,7 @@ func queryDirectoryBound(_ *core.Request, a *queryDirectoryRequest, _ int) (int,
 // ends. Keep how far it read once such a directory is seen.
 func (h *Handlers) queryDirectory(ctx context.Context, r *core.Request, a queryDirectoryRequest) (queryInfoResponse, error) {
 	s := r.State.(*protocol.State)
-	o, err := openOf(s, wire.FileID{Persistent: a.Persistent, Volatile: a.Volatile})
+	o, err := openOf(r, wire.FileID{Persistent: a.Persistent, Volatile: a.Volatile})
 	if err != nil {
 		return queryInfoResponse{}, err
 	}

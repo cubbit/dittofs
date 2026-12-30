@@ -122,7 +122,7 @@ func watch(t *testing.T) *watched {
 	w.lending = lendOver(t, d, svc)
 	w.words.Callbacks = w.handlers.Clients.Callbacks
 	w.handlers.Clients.Callbacks = w.words
-	w.holder = w.holds(t, signedIn(t, w.at))
+	w.holder = w.holds(t, adminOn(t, w.at))
 	w.dir = w.makes(t, svc.Store.Root, "d", vfs.CreateDir)
 	w.ref, w.id = w.lists(t, w.dir)
 	return w

@@ -1,6 +1,7 @@
 package node_test
 
 import (
+	"bytes"
 	"fmt"
 	"testing"
 	"time"
@@ -123,14 +124,14 @@ func TestALostSyncWindowFailsOneFlushOfAnOpenTakenBack(t *testing.T) {
 // open given back over WRITEs the node lost, and one lost with its connection.
 func TestADurableOpenGoesWithTheNodeAndNotWithItsConnection(t *testing.T) {
 	n := buildDurable(t)
-	f := n.file(t, "f")
+	n.file(t, "f")
 	data := []byte("unstable bytes no FLUSH followed")
 	lost := n.durable(t, "f")
 	lost.writes(t, 0, data, false).atOnce(t, "the unstable WRITE", smbOK)
 	back := n.takesBack(t, lost, "f")
-	n.has(t, f.Handle, 0, data, "the WRITE before the connection was lost")
+	back.has(t, data, "the WRITE before the connection was lost")
 	back.writes(t, uint64(len(data)), data, false).atOnce(t, "an unstable WRITE through the open taken back", smbOK)
-	n.has(t, f.Handle, 0, append(data, data...), "the WRITEs on either side of the lost connection")
+	back.has(t, append(data, data...), "the WRITEs on either side of the lost connection")
 
 	n.crash(t)
 	on := n.machine(t, 1, 16).after(t, back.ID).on(t, n.sh)
@@ -142,7 +143,7 @@ func TestADurableOpenGoesWithTheNodeAndNotWithItsConnection(t *testing.T) {
 // WRITE through it outlives the node. Catches one that stops writing through.
 func TestAPersistentOpenStaysWriteThrough(t *testing.T) {
 	adaptertest.CheckLeaks(t, nil)
-	n := buildAvailable(t)
+	n := buildAvailable(t, nil)
 	f := n.file(t, "f")
 	o := n.machine(t, 1, 16).signedIn(t).on(t, n.sh).also(t, smbAsking(smbOpenBody("f"), 0, smbKept(1, true)))
 	for _, when := range []string{"as its CREATE made it", "once a SET_INFO clears it"} {
@@ -155,6 +156,15 @@ func TestAPersistentOpenStaysWriteThrough(t *testing.T) {
 	o.writes(t, 0, data, false).atOnce(t, "the unstable WRITE", smbOK)
 	n.crash(t)
 	n.has(t, f.Handle, 0, data, "the WRITE through the persistent open")
+}
+
+// has checks that o's file starts with want, by a READ through o: one through another open would
+// take o's oplock back, and with it what keeps o once its connection is lost.
+func (o *smbOpen) has(t *testing.T, want []byte, what string) {
+	t.Helper()
+	if f := o.reads(t, 0, len(want)).answered(t); f.err != nil || f.status != smbOK || !bytes.Equal(smbDataRead(f.body), want) {
+		t.Errorf("%s: a READ was answered %v with %q, want %q", what, f, smbDataRead(f.body), want)
+	}
 }
 
 // durable is a durable open of the file at path in n's share, under a batch oplock, on a

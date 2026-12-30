@@ -627,18 +627,23 @@ func buildDurNode(t *testing.T, prepare func(h *nodetest.Harness), extra []journ
 // and write, squashing nobody.
 func openShare(t testing.TB, h *nodetest.Harness, name string) entity.Share {
 	t.Helper()
-	sh := createShare(t, h, name, storeA)
+	return opened(t, h, createShare(t, h, name, storeA))
+}
+
+// opened is sh once everyone may read and write it, squashing nobody.
+func opened(t testing.TB, h *nodetest.Harness, sh entity.Share) entity.Share {
+	t.Helper()
 	cp := h.Store().ControlPlane()
 	if _, err := cp.SetGrant(t.Context(), entity.ShareGrant{Share: sh.ID, Principal: entity.Everyone, Access: entity.AccessReadWrite}, 0); err != nil {
-		t.Fatalf("grant everyone the share %s: %v", name, err)
+		t.Fatalf("grant everyone the share %s: %v", sh.Name, err)
 	}
 	pol, err := cp.ExportPolicy(t.Context(), sh.ID)
 	if err != nil {
-		t.Fatalf("read the share %s's export policy: %v", name, err)
+		t.Fatalf("read the share %s's export policy: %v", sh.Name, err)
 	}
 	pol.Squash = entity.SquashNone
 	if _, err := cp.PutExportPolicy(t.Context(), pol, pol.Version); err != nil {
-		t.Fatalf("write the share %s's export policy: %v", name, err)
+		t.Fatalf("write the share %s's export policy: %v", sh.Name, err)
 	}
 	return sh
 }
