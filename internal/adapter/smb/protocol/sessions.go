@@ -233,8 +233,8 @@ func (c *ConnSessions) Start() (*Session, error) {
 //
 // An error ends the session: ErrTooManySessions and gss.ErrTooManyExchanges are
 // no room for one, and any other is a sign-in that failed. core.ErrNoSession alone
-// ends none: no sign-in of that session waits here for a leg. One whose next leg
-// does not come in time is ended too.
+// ends none: no sign-in of that session waits here for a leg. One whose mechanism
+// panics is ended too, and one whose next leg does not come in time.
 func (c *ConnSessions) SignIn(ctx context.Context, session uint64, newMech func() gss.Mechanism, in []byte) (s *Session, out []byte, done *gss.Context, err error) {
 	first := session == 0
 	if first {
@@ -248,17 +248,25 @@ func (c *ConnSessions) SignIn(ctx context.Context, session uint64, newMech func(
 		}
 		s, newMech = h.setup.session, nil
 	}
-	out, done, err = c.signIns.Step(ctx, gss.Key(binary.BigEndian.AppendUint64(nil, s.ID)), newMech, in)
+	id, ends := s.ID, true
+	// Deferred, so that a mechanism that panics leaves no session.
+	defer func() {
+		if ends {
+			_ = c.r.End(ctx, id, false) // one in setup has nothing at the service, so this waits for nothing
+		}
+	}()
+	out, done, err = c.signIns.Step(ctx, gss.Key(binary.BigEndian.AppendUint64(nil, id)), newMech, in)
 	switch {
 	case !first && errors.Is(err, gss.ErrNoExchange):
+		ends = false
 		return nil, nil, nil, core.ErrNoSession
 	case err == nil && done != nil && done.Proof != vfs.ProofNone && len(done.Keys.Session) == 0:
 		err = errNoKey
 	}
 	if err != nil {
-		_ = c.r.End(ctx, s.ID, false) // one in setup has nothing at the service, so this waits for nothing
 		return nil, nil, nil, err
 	}
+	ends = false
 	return s, out, done, nil
 }
 

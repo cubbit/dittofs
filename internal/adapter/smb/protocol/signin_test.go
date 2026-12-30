@@ -150,6 +150,57 @@ func TestASignInWithNoKeyFails(t *testing.T) {
 	}
 }
 
+// panics is a mechanism whose leg after the first legs panics.
+type panics struct {
+	gss.Mechanism
+	legs int
+}
+
+func (m *panics) Step(ctx context.Context, in []byte) ([]byte, bool, error) {
+	if m.legs == 0 {
+		panic("a leg")
+	}
+	m.legs--
+	return m.Mechanism.Step(ctx, in)
+}
+
+// A leg whose mechanism panics ends its session, whichever leg it is. Catches a
+// session ended only where the leg returns.
+func TestASignInThatPanicsLeavesNoSession(t *testing.T) {
+	for legs := range 2 {
+		room := resources.NewBudget("connection", 1<<20)
+		c := NewRegistry(new(atomic.Uint64), func() uint64 { return 0 }, room, func(context.Context, *Session, bool) {}).Connect(netip.Addr{}, func(string) {})
+		init, newMech := anonymous()
+		tok, _, err := init.Step(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var id uint64
+		for leg := range legs + 1 {
+			func() {
+				defer func() {
+					if got := recover() != nil; got != (leg == legs) {
+						t.Fatalf("leg %d panicked: %v, want leg %d alone to", leg, got, legs)
+					}
+				}()
+				s, out, _, err := c.SignIn(t.Context(), id, func() gss.Mechanism { return &panics{newMech(), legs} }, tok)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if id = s.ID; id == 0 {
+					t.Fatal("a session of ID 0")
+				}
+				if tok, _, err = init.Step(t.Context(), out); err != nil {
+					t.Fatal(err)
+				}
+			}()
+		}
+		if got := room.Reserved(); got != 0 || len(c.r.byID) != 0 {
+			t.Errorf("after leg %d panicked there are %d sessions, with %d bytes charged; want none", legs, len(c.r.byID), got)
+		}
+	}
+}
+
 // A leg more than its sign-in takes is refused and changes nothing, before the
 // session is set up and after: the handler looks at the session before it asks, so
 // of two last legs sent at once, one comes here late. Catches one that begins

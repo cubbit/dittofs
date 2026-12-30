@@ -643,8 +643,7 @@ func TestARelatedRequestRunsOnTheSessionBeforeIt(t *testing.T) {
 	d, _ := withPassword(t)
 	a, calls := calling(t, d)
 	c := on311(t, a)
-	init := gsstest.NTLM("", "", "")
-	init.Edit = noResponse
+	init := bare()
 	tok, _, err := init.Step(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -659,10 +658,16 @@ func TestARelatedRequestRunsOnTheSessionBeforeIt(t *testing.T) {
 	leg := c.asks(cmdSessionSetup, 0, uint32(64+len(body)), body...) //nolint:gosec // a test's message, of a few hundred bytes
 	then := c.asks(cmdEcho, flagRelated, 0, 4, 0, 0, 0)
 	copy(then[40:48], bytes.Repeat([]byte{0xff}, 8))
+	c.hash = c.hash.Add(leg)
+	c.by = protocol.NewSessionKey(init.Context().Keys.Session).Signer(c.n, c.hash)
+	c.by.Sign(then)
 	send(t, c, slices.Concat(leg, then))
 	rs := recv(t, c)
 	if len(rs) != 2 || rs[0].status != 0 || rs[1].status != 0 || rs[1].session != c.session {
 		t.Fatalf("an ECHO behind the last leg was answered %+v, want two successes on session %d", rs, c.session)
+	}
+	if !signed(c.by, rs[0]) || !signed(c.by, rs[1]) {
+		t.Error("the last leg's reply or the ECHO's is not signed with the session's key")
 	}
 	if got := (<-calls).Session.ID; got != c.session {
 		t.Errorf("the ECHO ran on session %d, want %d", got, c.session)
