@@ -87,7 +87,8 @@ func (x *ioctlAnswer) IsZero() bool { return x.Need == 0 && x.ioctlResponse.IsZe
 type ioctls map[uint32]ioctl.Row
 
 // run hands an IOCTL to its control code, once the checks MS-SMB2 3.3.5.15 has
-// of every code pass, in its order: Flags, the FileId, the sizes, the credits.
+// of every code pass, in its order: Flags, the FileId, the sizes, the credits. The
+// FileId is looked up before Flags is judged, for the chain's file alone (openOf).
 // An input that does not lie in the message, or is past 8 MiB, never decodes.
 // A control code's own checks come after them, one of which closes the
 // connection (RFC 22 §10).
@@ -146,6 +147,7 @@ func openNamed(s *protocol.State, n ioctl.Names, id wire.FileID) (protocol.Open,
 		return openOf(s, id)
 	}
 	if !id.AllOnes() {
+		_, _ = openOf(s, id) // the chain's file all the same
 		return protocol.Open{}, fmt.Errorf("%w: it is about no open and names one", core.ErrDecode)
 	}
 	return protocol.Open{}, nil

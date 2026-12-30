@@ -67,7 +67,8 @@ func TestAChainOfEchoesIsAnswered(t *testing.T) {
 
 // A CANCEL alone or in a chain is answered nothing, and the ECHOs around it run:
 // a related one after it starts from no request, so it runs too, where one after
-// a member that failed is answered that failure (MS-SMB2 3.3.5.2.7.2, 3.3.5.16).
+// a TREE_CONNECT that failed is answered that failure (MS-SMB2 3.3.5.2.7.2,
+// 3.3.5.16, RFC 22 §16.5).
 // Catches a CANCEL that ends its chain, or that a related member takes for a
 // failure.
 func TestAnEchoRunsAfterACancel(t *testing.T) {
@@ -88,9 +89,9 @@ func TestAnEchoRunsAfterACancel(t *testing.T) {
 			seen[r.id] = true
 		}
 	}
-	send(t, c, slices.Concat(request(cmdUnserved, 0, 64, 4), echoing(5, flagRelated, 0)))
-	if rs := recv(t, c); len(rs) != 2 || rs[0].status != statusNotSupported || rs[1].status != statusNotSupported {
-		t.Errorf("an ECHO related to a command that failed was answered %+v; want both STATUS_NOT_SUPPORTED", rs)
+	send(t, c, slices.Concat(request(cmdTreeConnect, 0, 64, 4), echoing(5, flagRelated, 0)))
+	if rs := recv(t, c); len(rs) != 2 || rs[0].status != statusSessionDeleted || rs[1].status != statusSessionDeleted {
+		t.Errorf("an ECHO related to a TREE_CONNECT with no session was answered %+v; want both STATUS_USER_SESSION_DELETED", rs)
 	}
 	if err := srv.Stop(t.Context()); err != nil {
 		t.Fatal(err)
