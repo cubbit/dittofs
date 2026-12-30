@@ -132,24 +132,37 @@ func TestRFC1C_ReleaseRecordLost(t *testing.T) {
 	// The extent the release drops is its segment's last held one, so the
 	// segment is sealed first and the release record lands in the stream's
 	// next one. Release returns once the record is written, never durable, so
-	// the crash below cuts the first sync that could make it durable; the hold
-	// is on any segment, since release records never go to a sealed one.
+	// the crash below cuts the first sync that could make it durable.
+	//
+	// The clock that seals the segment also fires the stream's sync timer,
+	// whose worker may run only after Release and then sync the release record
+	// itself. So the hold stands before Release, on every sync of every
+	// segment: whichever sync comes first, no release record is durable at the
+	// crash. The seal is waited for to its last step, so its own syncs are not
+	// the ones held.
 	seg := segmentOf(t, f, id, 0)
-	sealNow(t, f, seg)
+	sealTrimmed(t, f, seg)
 	name := segmentName(seg)
+	hold := f.Seam.Hold(t, kit.OpSync, "*.seg")
 
-	err := h.Release(t.Context(), id, []journal.Extent{e})
+	err := within(t, f, "the Release with every segment sync held", func() error {
+		return h.Release(t.Context(), id, []journal.Extent{e})
+	})
 	stub(t, "Release", err)
 	if err != nil {
 		t.Fatalf("release the last held extent: %v", err)
 	}
 
-	hold := f.Seam.HoldFirst(t, kit.OpSync, "*.seg")
 	done := make(chan error, 1)
 	go func() {
 		done <- func() error { _, err := h.Sync(t.Context(), id); return err }()
 	}()
-	<-hold.Reached()
+	select {
+	case <-hold.Reached():
+	case err := <-done:
+		stub(t, "Sync", err)
+		t.Fatalf("Sync returned (%v) without reaching a segment sync, want it held before the release record is durable", err)
+	}
 	crashHeld(t, f, hold)
 	synced := <-done
 	stub(t, "Sync", synced)
