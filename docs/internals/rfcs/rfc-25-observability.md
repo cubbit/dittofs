@@ -835,7 +835,7 @@ table below applies to it (§4.3).
 | `identity` | event | the principal ID, the flavour and whether authenticated, as [RFC 18](rfc-18-identity.md) resolved them — not a uid alone, which two principals may share |
 | `op`, `file`, `name` | event | the operation, the FileID, and the name acted on for a namespace operation |
 | `want`, `allowed`, `selected_by` | event | the rights asked, the decision, and `policy` or `entry` |
-| logon fields | event | the outcome (success, or the authenticator's error, `throttled` when the attempt was refused unchecked, `anonymous` or `guest` for a session set up with no credential, `refused` for one refused after its sign-in), the flavour, the principal name as presented and, on success or `refused`, the principal ID, and for a folded setup's summary the count it stands for (RFC 18 §3.6); with `client` and `protocol` above. Never a response, ticket, hash or key |
+| logon fields | event | the outcome (success, or the authenticator's error, `throttled` when the attempt was refused unchecked, `anonymous` or `guest` for a session set up with no credential, `refused` for one refused after its sign-in), the flavour, the principal name (as presented, or for `refused` as its sign-in answered it) and, on success or `refused`, the principal ID, and for a folded setup's summary the count it stands for (RFC 18 §3.6); with `client` and `protocol` above. Never a response, ticket, hash or key |
 | quota fields | event | scope (`user`, `group`, `project`, `share`), subject, resource (`bytes`, `files`), kind, used, soft, hard, grace end, and for a hard refusal the writer's identity and the count coalesced (§4.4) |
 
 - A name is written as UTF-8 when it is valid UTF-8, and otherwise as base64 under

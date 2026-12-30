@@ -7,8 +7,8 @@ or when the share itself must stay under a size.
 You manage quotas on a running node with `dfsctl quota` (or the management API). No
 config file key sets them.
 
-> **On this version:** quotas act on what NFS clients write. SMB serves no file
-> operation yet. The commands below need a share
+> **On this version:** quotas act on what NFS clients write. SMB is not ready
+> for use yet. The commands below need a share
 > (see [Getting Started](getting-started.md#once-shares-can-be-created)).
 
 ## What a quota limits
