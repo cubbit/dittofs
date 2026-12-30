@@ -43,7 +43,8 @@ with a fixed backoff, is moved onto the removal source and deleted.
 **At the end of the epic:**
 
 - each open journal has one `*workqueue.Scheduler`, its watchdog loop taken through `Deps.Watch` and
-  closed once `Stop` has returned nil, every shard bound on the journal one tenant of each source;
+  closed once `Stop` has returned nil and the age tick under way has ended, every shard bound on the
+  journal one tenant of each source;
 - a write posts `Dirty` without waiting; a timer per journal posts every due file oldest first; a
   `Pressure` state lowers the offload backoff cap of put-healthy shards;
 - the offload source rebuilds from the journal's dirty files and hands each batch to its `Run`, whose
@@ -148,7 +149,7 @@ the scheduler itself guarantees is epic 13's, held by its tests; a row here stat
 | R3 | A tenant's backoff runs from `offload.retry_min` to `offload.retry_max`, and a change of either reaches every tenant through `SetTenant` without a restart | MUST | RFC 8 §6.1.1, §8.1; RFC 13 Appendix B | T14.1, T14.5 |
 | R4 | The queue's tenants are rebuilt at start step 6, and its dispatch, the age tick and the removal rescan start at step 7; a share bound to a running engine gains its tenants at once, and an instance first built after step 7 is started where it is built | MUST | RFC 8 §2.5 steps 6 and 7, §2.6, §6.1 | T14.1, T14.3, T14.7 |
 | R5 | `Close` stops the work queue first, with the scheduler's `Stop`, then cancels and joins the age tick and the rescan; a join past its bound leaves what it depends on open and is reported | MUST | RFC 8 §2.5 stop steps 2, 3 and 5 | T14.1, T14.3, T14.7 |
-| R6 | Each instance turns the watchdog loop the node gives it, named for its journal, and the engine closes that loop only once the instance's `Stop` has returned with every run joined | MUST | RFC 8 §2.6 (as amended here), §6.1.1; RFC 25 §3.5 | T14.1 |
+| R6 | Each instance turns the watchdog loop the node gives it, named for its journal, and the engine closes that loop only once the instance's `Stop` has returned with every run joined and the journal's age tick under way has ended | MUST | RFC 8 §2.6 (as amended here), §6.1.1; RFC 25 §3.5 | T14.1, T14.3 |
 | R7 | The queue holds no state a restart needs: every event is a hint about state the journal, the intents and the records hold durably | MUST NOT | RFC 8 §6.1, §6.1.1, §3.3 | T14.2, T14.5, T14.10 |
 
 **Keys, sources and limits**
@@ -231,8 +232,9 @@ the scheduler itself guarantees is epic 13's, held by its tests; a row here stat
   content wiring passes `func(n string) engine.Loop { return wd.Loop(n) }`, which `*health.Loop`
   satisfies as it is. Each journal's instance takes `Watch("engine.sched." + dir)`, `dir` the
   journal's directory, and `Close` closes it once that instance's `Stop` has returned with every run
-  joined; a `Stop` that timed out leaves it open: a run that returns late still turns it, and with
-  none returning liveness fails within the watchdog's 60 s of the last report. `New` refuses a nil
+  joined and the journal's age tick under way has ended; a `Stop` that timed out leaves it open: a
+  run that returns late still turns it, and with none returning liveness fails within the watchdog's
+  60 s of the last report. `New` refuses a nil
   `Watch`, as it does `Clock` and `Tracer`. **This pull request amends RFC 8
   §2.6's `Deps` sketch** to the declared member. Changing it later touches the node's wiring and the
   fixture only. No marker. Prior art: RFC 20's adapters take `Watch func(loop string) Loop` with the
@@ -456,8 +458,8 @@ docs/internals/rfcs/rfc-8-engine.md  this pull request: §2.6's Watch and Loop (
   binding `Drop` has marked dropped, which `Drop` does under that lock before its `CancelTenant`
   (D3), since `SetTenant` adds back a tenant it does not hold and runs its `Rebuild`; epic 16's D13
   then routes the offload tenants' writes through `retune`. `Close` calls `Stop` within the stop bound,
-  then the loop's `Close`, and from T14.5 the owner's release, a failed join reported and the journal
-  and loop left open. `JournalStats.Work` and `WorkLimits` filled from `Stats(src)` and the registered
+  then the loop's `Close`, from T14.3 once the age tick under way has ended, and from T14.5 the owner's
+  release, a failed join reported and the journal and loop left open. `JournalStats.Work` and `WorkLimits` filled from `Stats(src)` and the registered
   limits, tenants converted to shards.
   `internal/node/node.go` builds its watchdog before `content.Compose`, and `content.Params` carries
   it into `Deps.Watch`; the fixture, `enginetest/unit.go`, `engine_test.go`'s `fullDeps`, the `Deps`
@@ -524,14 +526,14 @@ docs/internals/rfcs/rfc-8-engine.md  this pull request: §2.6's Watch and Loop (
 - **Track:** A. **Depends on:** T14.2. Epic 15's `offloadDue`, which its T15.1 ships first: a zero
   oldest write counts as due, and `Dirty`'s bytes are the staged-bytes count on the engine's file
   state (its D15).
-- **Covers:** R4, R5, R13, R14, R15, R16, R17, R18, R19, R28, R37, R40, R41, R42.
+- **Covers:** R4, R5, R6, R13, R14, R15, R16, R17, R18, R19, R28, R37, R40, R41, R42.
 - **Deliverables:** `Write` posts `Dirty(file)` after staging, before acknowledging: the handler
   calls `offloadDue` over the file's journal statistics and posts the file's offload key when it is
   due, never waiting. The age tick, one timer per journal on the injected clock at the period of D4
   with its `decision:`, calls `offloadDue` with the journal's fresh statistics (every file's oldest
   dirty write from `DirtyFiles`) and posts the due files oldest first per shard until the shard's post
-  is refused; it starts at step 7 and `Close` cancels and joins it. `QueueEvents` counts `dirty` and
-  `age_tick`. The engine's one post function, with D11's seam, timing each `Post` on the engine's
+  is refused; it starts at step 7 and `Close` cancels and joins it, the journal's watchdog loop left
+  open until the tick under way has ended (R6). `QueueEvents` counts `dirty` and `age_tick`. The engine's one post function, with D11's seam, timing each `Post` on the engine's
   clock into `Stats.WorkQueueLockWaits`, since every post waits on the scheduler's lock, a write's
   `Dirty` and each tick's posts included (R40, epic 13's hand-off). A `Bind` or an `Apply` that
   lowers the smallest `MaxAge` re-arms the tick (D4). The key's construction, (shard, kind,

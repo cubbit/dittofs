@@ -177,7 +177,7 @@ rules (R21, R22, R23, R24, R36, R37) amend it.
 | R34 | A `StopTenant` result acts as `CancelTenant` for its item's tenant | MUST | §6.1.1 | T13.5 |
 | R35 | `WaitTenant` returns once every run of the tenant in flight at the call has returned | MUST | §6.1.1, §2.3 | T13.5 |
 | R36 | `Stop` refuses dispatch, cancels every run and joins them; the dispatcher raises no new 5-minute stall and turns the loop at each run's return until the last one | MUST | §6.1.1 (as amended), §2.5 | T13.1, T13.4 |
-| R37 | `Stop` is bounded by its ctx: a run that ignores its cancel leaves `Stop` returning the ctx's error at its end, with nothing dispatched after the call; the scheduler repeats `Idle` at least every 30 s until a `Stop` returns that error, and from then only a late run's return turns the loop | MUST | §6.1.1 (as amended), §2.5 | T13.1, T13.4 |
+| R37 | `Stop` is bounded by its ctx: a run that ignores its cancel leaves `Stop` returning the ctx's error at its end, with nothing dispatched after the call; the scheduler repeats `Idle` at least every 30 s until its last run has returned or a `Stop` returns that error, and from then only a late run's return turns the loop | MUST | §6.1.1 (as amended), §2.5 | T13.1, T13.4 |
 | R38 | `Stats` reports, per source and tenant, the entries pending, in backoff and running, the runs in flight, the overdue runs, the age of the oldest entry due and not dispatched, the items dropped and expired, and the time the last run returned, a cancelled tenant's row kept while a run of it is in flight (D15): the `engine_queue_*` and `engine_work_*` series the library owns | MUST | §6.1.1 (as amended), §14 | T13.1, T13.3, T13.4, T13.5 |
 
 ## 4. Decisions this epic takes
@@ -585,8 +585,8 @@ docs/internals/rfcs/rfc-8-engine.md   this pull request: §6.1.1's Stats gains R
   wait, which is the latest of the entry's due time, its tenant's last resume and the end of its
   tenant's `Rebuild` (R21, D7, D10), set on the tenant with that entry; the stop mode, in which the
   dispatcher dispatches nothing, turns the loop at each return until the last run's, and repeats
-  `Idle` only until a `Stop` returns its ctx's error (R36, R37), with `TestStopBoundedByCtx` changed
-  to expect it.
+  `Idle` only until the last run has returned or a `Stop` returns its ctx's error (R36, R37), with
+  `TestStopBoundedByCtx` changed to expect it.
   In `dispatch.go`, `Turn` from the dispatcher after each dispatch and each run's return it handles,
   `Turn` and `Idle` withheld by R23's rule as D14 reads it, with its `decision:`, `Idle` alone
   repeated before `Start` (R23), and the 30-second heartbeat that reports only (D6), with its
