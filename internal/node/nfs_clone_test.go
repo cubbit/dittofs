@@ -229,10 +229,10 @@ func compound4(ops ...[]byte) nfsclient.Call {
 	return nfsclient.Call{Prog: progNFS, Vers: nfsV4, Proc: procCompound, Cred: rootSys, Args: args}
 }
 
-// result4 reads a COMPOUND's reply: its status and, when NFS4_OK, a reader at
-// its last operation's result past that result's status. The operations
-// before the last are SEQUENCE, PUTFH and SAVEFH alone, whose results it
-// skips.
+// result4 reads a COMPOUND's reply: its status and a reader at its last
+// operation's result past that result's status, the refused operation's where
+// one was refused. The operations before the last are SEQUENCE, PUTFH and
+// SAVEFH alone, whose results it skips.
 func result4(t *testing.T, body []byte, what string) (uint32, *nfswire.Reader) {
 	t.Helper()
 	r := nfswire.NewReader(body)
@@ -247,7 +247,7 @@ func result4(t *testing.T, body []byte, what string) (uint32, *nfswire.Reader) {
 	if err != nil {
 		t.Fatalf("%s: the result count: %v", what, err)
 	}
-	if status != nfsOK {
+	if status != nfsOK && n == 0 {
 		return status, nil
 	}
 	for i := range n {

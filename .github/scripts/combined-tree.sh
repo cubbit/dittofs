@@ -250,7 +250,7 @@ cmd_run() {
     # The large clones stay out: they need more disk than a hosted runner's
     # scratch mount has, and they have a nightly cell of their own.
     # shellcheck disable=SC2086 # patterns is a deliberate list of package paths
-    if go vet $patterns && go test -count=1 -timeout=10m -skip='^TestNFSCloneLarge' $patterns; then
+    if go vet $patterns && go test -count=1 -timeout=10m -skip='^Test(NFS|SMB)CloneLarge' $patterns; then
       summary "- ok        $label -- $patterns"
     else
       broken=$((broken + 1))

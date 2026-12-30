@@ -254,7 +254,7 @@ suites:
       # measured on this cell's first nights. host:dedicated places the cell on
       # the team's test box, since disk:12 alone is under a hosted runner's disk.
       node-clone:
-        cmd: go test -timeout=30m -run ^TestNFSCloneLarge ./internal/node/
+        cmd: go test -timeout=30m -run ^Test(NFS|SMB)CloneLarge ./internal/node/
         tier: nightly
         needs: [disk:12, host:dedicated]
       # The carver's allocation counts, which skip under -race: every test named TestAllocs under

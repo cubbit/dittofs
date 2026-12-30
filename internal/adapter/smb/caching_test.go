@@ -62,7 +62,12 @@ func (c *client) leases(t *testing.T, tree, access uint32, state byte, v2 bool) 
 	if v2 {
 		data = append(append(data, make([]byte, 16)...), 5, 0, 0, 0)
 	}
-	r := c.asks(t, cmdCreate, tree, creates("f", access, data))
+	return grantedLease(t, c.asks(t, cmdCreate, tree, creates("f", access, data)), key)
+}
+
+// grantedLease is the state of the lease key that r, a CREATE's reply, grants.
+func grantedLease(t *testing.T, r reply, key vfs.LeaseKey) byte {
+	t.Helper()
 	if r.Status != 0 || r.Body[2] != oplockLease {
 		t.Fatalf("a CREATE that asks a lease was answered %+v, want a success with one", r)
 	}

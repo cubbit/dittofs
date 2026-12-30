@@ -805,8 +805,8 @@ func TestSignInAuditSeriesAndSecrets(t *testing.T) {
 	}
 }
 
-// seriesValue is the value of the counter name with labels, in their
-// order, from reg; zero when it holds none.
+// seriesValue is the value of the counter or gauge name with labels, in
+// their order, from reg; zero when it holds none.
 func seriesValue(t *testing.T, reg *prometheus.Registry, name string, labels []string) float64 {
 	t.Helper()
 	mfs, err := reg.Gather()
@@ -823,7 +823,7 @@ func seriesValue(t *testing.T, reg *prometheus.Registry, name string, labels []s
 				vs = append(vs, l.GetValue())
 			}
 			if slices.Equal(vs, labels) {
-				return m.GetCounter().GetValue()
+				return m.GetCounter().GetValue() + m.GetGauge().GetValue() // the one it is not reads 0
 			}
 		}
 	}

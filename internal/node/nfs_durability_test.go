@@ -597,11 +597,18 @@ var durRoot = nfsclient.AuthSys(0, 0)
 func newDurNode(t *testing.T, extra []journal.Option, opts ...nodetest.Option) *durNode {
 	t.Helper()
 	adaptertest.CheckLeaks(t, nil)
+	return buildDurNode(t, func(h *nodetest.Harness) { putSettings(t, h, adapterRows("adapters.nfs", true, 0)) }, extra, opts...)
+}
+
+// buildDurNode is newDurNode without the leak check, for a test that builds more
+// than one node, serving what prepare sets up before the node starts.
+func buildDurNode(t *testing.T, prepare func(h *nodetest.Harness), extra []journal.Option, opts ...nodetest.Option) *durNode {
+	t.Helper()
 	h := nodetest.New(t, append(opts, nodetest.Faults(), nodetest.WithNew(func(cfg node.Config) (*node.Node, error) {
 		cfg.Journal = append(cfg.Journal, extra...)
 		return node.New(cfg)
 	}))...)
-	putSettings(t, h, adapterRows("adapters.nfs", true, 0))
+	prepare(h)
 	configure(t, h, storeA)
 	sh := openShare(t, h, "durable")
 	started(t, h)
@@ -1106,6 +1113,34 @@ func TestAStableOverwriteSurvivesACrash(t *testing.T) {
 // user's a file its user owns, the project's a file in the project's tree.
 func TestAQuotaIsAnsweredAtOnce(t *testing.T) {
 	n := newDurNode(t, nil)
+	n.pastEachQuota(t, func(q quotaRow) {
+		want := uint32(nfsNoSpc)
+		if q.user {
+			want = nfsDQuot
+		}
+		for _, cl := range clients {
+			c := cl.dial(t, n, "quota")
+			st, _, err := c.write(durWithin(t), q.fh, 0, []byte("past the quota"), unstable)
+			if err != nil || st != want {
+				t.Errorf("WRITE over %s past %s: %s, %v; want %s at once", cl.name, q.scope, statusName(st), err, statusName(want))
+			}
+		}
+	})
+}
+
+// quotaRow is a quota, and an empty file it charges.
+type quotaRow struct {
+	scope string
+	user  bool   // a user's, else a project's or the share's
+	path  string // the file's, from the share's root, by '/'
+	fh    []byte
+}
+
+// pastEachQuota sets a user's, a project's and the share's own quota, each to 4 bytes
+// and each in its turn, the share's last since it charges every file, and has try write
+// past it.
+func (n *durNode) pastEachQuota(t *testing.T, try func(q quotaRow)) {
+	t.Helper()
 	ctx := t.Context()
 	fs := n.h.Node().Service()
 	cp := n.h.Store().ControlPlane()
@@ -1129,28 +1164,19 @@ func TestAQuotaIsAnsweredAtOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create the file in the tree: %v", err)
 	}
-	const limit = 4 // bytes: what each quota allows, below every write here
 	for _, q := range []struct {
-		scope string
+		quotaRow
 		quota entity.Quota
-		fh    []byte
-		want  uint32
 	}{
-		{"a user quota", entity.Quota{Principal: owner.Principal}, owned.Handle, nfsDQuot},
-		{"a project quota", entity.Quota{Project: project}, inTree.Handle, nfsNoSpc},
-		{"a share-wide quota", entity.Quota{}, n.file(t, "shared").Handle, nfsNoSpc},
+		{quotaRow{scope: "a user quota", user: true, path: "owned", fh: owned.Handle}, entity.Quota{Principal: owner.Principal}},
+		{quotaRow{scope: "a project quota", path: "tree/in-tree", fh: inTree.Handle}, entity.Quota{Project: project}},
+		{quotaRow{scope: "a share-wide quota", path: "shared", fh: n.file(t, "shared").Handle}, entity.Quota{}},
 	} {
-		q.quota.Hard = entity.Limit{Bytes: limit}
+		q.quota.Hard = entity.Limit{Bytes: 4}
 		if _, err := cp.SetQuota(ctx, n.sh.ID, q.quota, 0); err != nil {
 			t.Fatalf("set %s: %v", q.scope, err)
 		}
-		for _, cl := range clients {
-			c := cl.dial(t, n, "quota")
-			st, _, err := c.write(durWithin(t), q.fh, 0, []byte("past the quota"), unstable)
-			if err != nil || st != q.want {
-				t.Errorf("WRITE over %s past %s: %s, %v; want %s at once", cl.name, q.scope, statusName(st), err, statusName(q.want))
-			}
-		}
+		try(q.quotaRow)
 	}
 }
 
