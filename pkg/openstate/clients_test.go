@@ -612,6 +612,47 @@ func confirmsPastItsLease(t *testing.T, swept bool) {
 	}
 }
 
+// A client whose confirm keeps its ID can let its lease end under that ID again:
+// each end raises a ClientEnded of its own, and grants the lock a waiter was held
+// back from.
+func TestEachLeaseEndUnderAKeptIDIsRaisedAndServesWaiters(t *testing.T) {
+	f0 := newFixture(t)
+	f := unstarted(t, f0.fs, f0.clock)
+	f.serveWith(f.sink) // no lease timer: this test's own sweep is the only one
+	f.Table.order = f.order.order
+	if err := f.Recovery().ServeShard(ctx, f.fs.Share.ID, in(1).Shard, instances.Add(1)); err != nil {
+		t.Fatal(err)
+	}
+	c := nfs("host-a", 1, entity.NewUser())
+	c.Recovery = entity.RecoverRefusal
+	who, h, all := f.caller(t, c), f.host(t, "h", 1), x(0, 10)
+	for end := 1; end <= 2; end++ {
+		file := in(1)
+		f.mustOpen(t, who, file, OpenRequest{Access: wr})
+		f.mustLock(t, who, file, LockReq{Owner: owner(who, "a"), Ranges: []LockRange{all}})
+		if res := f.mustLock(t, h, file, LockReq{Owner: owner(h, "h"), Ranges: []LockRange{all}, Wait: WaitCallback}); !res.Waiting {
+			t.Fatalf("the lock behind the client's, before end %d: %+v, want Waiting", end, res)
+		}
+		f.clock.advance(leasePeriod - time.Second)
+		p, err := f.Propose(ctx, c, addr)
+		if err != nil || p.Client != who.Client {
+			t.Fatalf("proposal %d: %d, %v; want the client's ID %d", end, p.Client, err, who.Client)
+		}
+		f.clock.advance(2 * time.Second)
+		f.sweep(ctx)
+		f.timer.Wait() // the sweep serves waiters on a goroutine of its own
+		if got := granted(t, f.sink.takeWaits()); !slices.Equal(got, []string{"h"}) {
+			t.Errorf("waiters granted at end %d: %v, want h", end, got)
+		}
+		if e := f.sink.endedOf(who.Client); len(e) != end {
+			t.Errorf("ClientEnded raised %d times after %d lease ends, want one for each", len(e), end)
+		}
+		if got, _, err := f.Connect(ctx, c, &p); err != nil || got != who.Client {
+			t.Fatalf("confirm %d: %d, %v; want %d", end, got, err, who.Client)
+		}
+	}
+}
+
 // A confirm that came before the lease ended is in time, though the lease ends
 // while it runs: the client keeps its ID, its state and its marks, and no end is
 // raised.

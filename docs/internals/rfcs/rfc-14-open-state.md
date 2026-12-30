@@ -1153,7 +1153,7 @@ period later, and a lease sweep at most: its confirm keeps the ID (RFC 7530
 §16.34.5), under which it starts over, and changes nothing until the service has
 told the client's old callbacks of that end (`ClientEnded`'s `told`), so nothing
 dropped for the ended lease is what the confirm brings. A confirm that comes
-before the lease ends renews it, and the client keeps what it holds. A record whose proposal
+before the lease ends leaves the client what it holds. A record whose proposal
 goes unconfirmed then ends as any lapsed one, with no shard left to name. The
 proposal does not renew the lease, so every other call finds it ended, and a
 proposal made after its end names a new ID. A status client, which hears its
@@ -1927,7 +1927,9 @@ that node's state. The lease owner deletes an expired record only once every
 primary its `Shards` names has acknowledged; a primary that missed the fan-out
 applies it when it next hears from the lease owner or, at its next start, when
 it finds the record ended. A record kept for its client's own confirm (§2.9) is
-not written ended: it loses its shard marks instead. On one node the table has already released
+not written ended: it loses its shard marks instead, and that confirm waits for every
+primary they named to acknowledge as well as for the callbacks, since an end applied
+later would release what the client takes under the same ID. On one node the table has already released
 everything, and `ClientEnded` still runs, so `Revoked` and the metrics are the
 same in both shapes.
 

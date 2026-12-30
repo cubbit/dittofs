@@ -25,7 +25,9 @@ type Callbacks interface {
 	// Notify delivers the changes watch w matched.
 	Notify(ctx context.Context, w WatchID, changes []Change) error
 	// Revoked is state ended without the client asking: the adapter answers
-	// what it holds pending on it.
+	// what it holds pending on it. For an ended lease it returns only once
+	// what it kept for the client is dropped, as a confirm that keeps the
+	// client's ID waits for it.
 	Revoked(ctx context.Context, what Revocation)
 	// LockWaitOver ends a lock wait, granted or not. An error is no answer by
 	// the deadline, and a grant is then sent again; refused is the client

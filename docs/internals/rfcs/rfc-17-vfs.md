@@ -1305,7 +1305,7 @@ whatever the caller may do to the file (RFC 8881 §9.1.2).
 type Callbacks interface {
 	RecallGrant(ctx context.Context, s SessionRef, openers []Principal, g CachingGrant, h Handle, to GrantKind) (sent bool, err error) // NFS CB_RECALL on the client's back channel, s zero, openers nil, h the grant's file, which CB_RECALL names and the service mints from g's File and Share, since no adapter mints a handle (§4.4); SMB ignores h; SMB lease or oplock break on s, a session holding one of g's opens, which the service picked and the adapter only delivers to; s zero and openers given: every open of g is disconnected, and the adapter sends on one of its own sessions of the client signed in now as one of openers, or on none; sent: whether it sent
 	Notify(ctx context.Context, w WatchID, changes []Change) error      // SMB CHANGE_NOTIFY, NFS directory notifications
-	Revoked(ctx context.Context, what Revocation)                       // state ended without the client asking: the adapter answers what it holds pending on it
+	Revoked(ctx context.Context, what Revocation)                       // state ended without the client asking: the adapter answers what it holds pending on it, and for an ended lease returns only once what it kept for the client is dropped, as a confirm that keeps the client's ID waits for it (RFC 14 §2.9)
 	LockWaitOver(ctx context.Context, w LockWaiter, granted bool) (refused bool, err error) // NLM_GRANTED, SMB lock completion (granted); NFSv4.1 CB_NOTIFY_LOCK, optional; refused: the NLM host refused the grant, and the primary releases the lock
 	RecallAny(ctx context.Context, keep int) error // NFSv4.1 CB_RECALL_ANY for read and write delegations; nil and no call for SMB and NFSv4.0 (RFC 14 §5.5)
 }
