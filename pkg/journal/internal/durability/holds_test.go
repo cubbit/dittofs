@@ -712,7 +712,9 @@ func TestReadOnlyCopyStaysPut(t *testing.T) {
 // TestUnholdReturnsSegmentToPriorResolvedState covers a hold taken back
 // because the repoint moved nothing: the claim is released, and the segment
 // is announced resolved only when a resolution was withheld while it was
-// held, never for one already announced.
+// held, never for one already announced. The file's domain is held from the
+// hold to its end, as a read holds it, so the worker the hold wakes cannot
+// repoint the record in between and report that to the claim observer too.
 func TestUnholdReturnsSegmentToPriorResolvedState(t *testing.T) {
 	for _, withheld := range []bool{false, true} {
 		name := "already resolved"
@@ -731,8 +733,14 @@ func TestUnholdReturnsSegmentToPriorResolvedState(t *testing.T) {
 			cr.set.OnClaimRelease(func(id core.SegmentID) { released <- id })
 
 			unlock := cr.domains.Lock(f)
+			defer unlock()
+			// The index stops naming the corrupt record, as a later move of it
+			// would leave it, so no repoint moves anything.
+			elsewhere := index.RecordAt{Segment: 999, Offset: 0}
+			if moved, _, err := cr.ix.RepointRecord(f, r.c.Record, elsewhere); err != nil || moved == 0 {
+				t.Fatalf("RepointRecord = %d, %v, want the record moved", moved, err)
+			}
 			v, added := cr.d.holdCopy(st, oc)
-			unlock()
 			if v != holdRepoint || !added {
 				t.Fatalf("holdCopy = %v, %v, want a repoint and the record added", v, added)
 			}
@@ -757,9 +765,7 @@ func TestUnholdReturnsSegmentToPriorResolvedState(t *testing.T) {
 			}
 			cr.noResolved(t)
 
-			unlock = cr.domains.Lock(f)
 			cr.d.unholdCopy(st, oc)
-			unlock()
 			if h := cr.holdOf(seg); h.held {
 				t.Fatalf("hold after unhold = %+v, want none", h)
 			}
