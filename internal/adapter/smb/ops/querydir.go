@@ -156,8 +156,8 @@ func queryDirectoryBound(_ *core.Request, a *queryDirectoryRequest, _ int) (int,
 
 // queryDirectory answers QUERY_DIRECTORY (MS-SMB2 3.3.5.18): the entries of an
 // open directory that match the enumeration's pattern, from where its last query
-// ended, as many whole ones as the client's buffer takes. A query that is
-// refused leaves the enumeration where it was.
+// ended, as many whole ones as the client's buffer takes, up to mostKept. A query
+// that is refused leaves the enumeration where it was.
 //
 // decision: a buffer that takes an entry's fixed part and not the whole of the
 // first one is STATUS_INFO_LENGTH_MISMATCH, as Samba answers it. MS-FSA
@@ -258,6 +258,15 @@ const (
 	nameCopies = 3
 )
 
+// mostKept is what the entries an answer keeps are charged by the time it reads no
+// more of them, though the client's buffer takes more: as much as the longest
+// answer is long.
+//
+// decision: a listing in more answers costs its client a query each, which it sends
+// after every answer until one says there is no more. Overturned by a client that
+// takes room left in its buffer for the listing's end.
+const mostKept = maxTransfer
+
 // keep adds es, which the client's buffer takes, to the answer. Their files become
 // its own: a page's are one block, which any of them would hold whole.
 func (l *lister) keep(es []vfs.DirEntry) {
@@ -296,10 +305,10 @@ const (
 const entryAlign = align8
 
 // list is the entries from scan on that answer a query, each under the name SMB
-// shows: as many as fit in room bytes, or with single the first of them; and how
-// far the enumeration then is. A first entry that does not fit is errInfoRoom. A
-// page that fails after others were read ends the answer with theirs: the next
-// query starts at it.
+// shows: as many as fit in room bytes, up to mostKept, or with single the first of
+// them; and how far the enumeration then is. A first entry that does not fit is
+// errInfoRoom. A page that fails after others were read ends the answer with
+// theirs: the next query starts at it.
 func (l *lister) list(ctx context.Context, scan protocol.Scan, room int, single bool) ([]vfs.DirEntry, protocol.Scan, error) {
 	most := min(max(room/l.class.fixed, leastPage), mostPage)
 	if single {
@@ -336,7 +345,7 @@ func (l *lister) list(ctx context.Context, scan protocol.Scan, room int, single 
 			break
 		}
 		scan.After, scan.Done = p.Next, p.EOF
-		if single && n > 0 {
+		if single && n > 0 || l.held >= mostKept {
 			break
 		}
 	}
