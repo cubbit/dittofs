@@ -5,11 +5,13 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net"
+	"net/netip"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
+	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
 	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
@@ -194,6 +196,53 @@ func TestAParkedReadIsAnsweredAPart(t *testing.T) {
 	}
 	if !bytes.Equal(got, whole) {
 		t.Error("the READs of a reply differ from the reply")
+	}
+}
+
+// A transceive of a null or guest session is answered what the small reply buffer
+// holds, however much it asks, and the READs after it the rest (RFC 22 §5.2). The
+// reply pool has no room for a larger buffer, so one that reserves more is not
+// answered.
+func TestAKeylessTransceiveIsAnsweredAPart(t *testing.T) {
+	const small, large = 4 << 10, 64 << 10
+	c, mem, b := piping(t)
+	for i := range 200 {
+		mem.AddShare(t, fmt.Sprintf("share-%d", i), fmt.Sprintf("/share-%d", i))
+	}
+	whole := output(c.ask(control(pipeTransceive, c.bound(), large, listShares(t))))
+	if len(whole) <= 2*small {
+		t.Fatalf("a signed-in session is answered %d bytes, want more than %d", len(whole), 2*small)
+	}
+	ids := map[protocol.SessionKind]fileID{protocol.SessionGuest: c.pipe(), protocol.SessionNull: c.pipe()}
+	pool := resources.NewBufPool(b.Reply).Ceiling()
+	rest, err := b.Reply.Reserve(t.Context(), netip.Addr{}, pool-large) // a CREATE too needs more than is left
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rest.Release()
+	for kind, id := range ids {
+		h := *c.held.Load()
+		s := *h.Session // the server may be reading the one before
+		s.Kind, h.Session = kind, &s
+		c.held.Store(&h)
+		if r := c.ask(control(pipeTransceive, id, large, bind(t))); r.status != statusOK {
+			t.Fatalf("kind %d: a bind is answered %#x", kind, r.status)
+		}
+		r := c.ask(control(pipeTransceive, id, large, listShares(t)))
+		got := output(r)
+		if r.status != statusOverflow || len(got) < small/2 || len(got) >= small {
+			t.Fatalf("kind %d: the transceive is answered %#x with %d bytes, want STATUS_BUFFER_OVERFLOW and most of %d", kind, r.status, len(got), small)
+		}
+		for len(got) < len(whole) {
+			r := c.ask(reading(id, small/2))
+			if r.status != statusOK || len(data(r)) == 0 {
+				t.Fatalf("kind %d: a READ after %d of %d bytes is answered %#x with %d", kind, len(got), len(whole), r.status, len(data(r)))
+			}
+			got = append(got, data(r)...)
+		}
+		if !bytes.Equal(got, whole) {
+			t.Errorf("kind %d: the parts differ from what a signed-in session is answered at once", kind)
+		}
 	}
 }
 
