@@ -644,15 +644,38 @@ func TestAQueryThatEndsAsItReads(t *testing.T) {
 	}
 }
 
+// A query whose pattern matches nothing reads no page once its time is out,
+// however many its directory has left: it ends by its call's deadline (RFC 24 §2.6).
+func TestAQueryOutOfTimeReadsNoMore(t *testing.T) {
+	var names []string
+	for i := range leastPage + 1 {
+		names = append(names, fmt.Sprintf("a%03d", i))
+	}
+	synctest.Test(t, func(t *testing.T) {
+		f := newDirectory(t, memory.New, names...)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		e := &ending{Service: f.Mem, end: func() { <-ctx.Done() }}
+		h := &Handlers{VFS: e, Replies: resources.NewWaitBudget("reply", 1<<20)}
+		_, err := h.queryDirectory(ctx, &core.Request{Call: f.call, State: f.state, Version: 0x0311},
+			queryDirectoryRequest{Class: ofNames, Flags: singleEntry, Persistent: f.id.Persistent, Volatile: f.id.Volatile, OutputBufferLength: 4096, Pattern: "z*"})
+		if !errors.Is(err, context.DeadlineExceeded) || e.reads != 1 {
+			t.Errorf("the query answers %v after %d pages, want its deadline's end after the page it was at", err, e.reads)
+		}
+	})
+}
+
 // ending ends the request as its directory is read, with the page or with none.
 type ending struct {
 	vfs.Service
 	end   func()
 	fails bool
+	reads int
 }
 
 func (e *ending) ReadDir(ctx context.Context, c vfs.Call, dir vfs.Handle, after vfs.Cursor, most int, want vfs.EntryFields) (vfs.Page, error) {
 	p, err := e.Service.ReadDir(ctx, c, dir, after, most, want)
+	e.reads++
 	e.end()
 	if e.fails {
 		return vfs.Page{}, ctx.Err()

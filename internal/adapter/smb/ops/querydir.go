@@ -345,8 +345,12 @@ func (l *lister) list(ctx context.Context, scan protocol.Scan, room int, single 
 
 // readDir is one page of the directory as the service answers it, charged with
 // what the answer keeps already, before it is read. One with no room leaves what
-// is kept charged as it was.
+// is kept charged as it was. It fails once ctx has ended, which the service need
+// not notice: a pattern that matches little reads page after page.
 func (l *lister) readDir(ctx context.Context, after vfs.Cursor, most int) (vfs.Page, error) {
+	if err := ctx.Err(); err != nil {
+		return vfs.Page{}, err
+	}
 	charge, err := l.h.chargeBeside(ctx, l.call, l.held+int64(most)*entryCost)
 	if err != nil {
 		return vfs.Page{}, err
