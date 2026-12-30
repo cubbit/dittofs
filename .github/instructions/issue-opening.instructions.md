@@ -41,6 +41,8 @@ Every defect carries `bug`, and at most one of the two labels that say how it sh
 
 - A flake that a recent change introduced is `flaky`, not `regression`: the label says how
   the defect shows, and the body's `Introduced by` says where it came from.
+- `shipped-bug` goes on top of these, whichever of the three rows applies, when the bug is in
+  a release (below).
 - Add the area's or the RFC's label the area's other issues carry (`nfs`, `smb`,
   `rfc-1-journal`, …). Never `milestone`, `roadmap` or `epic`: a defect is a loose issue,
   not a container.
@@ -48,6 +50,34 @@ Every defect carries `bug`, and at most one of the two labels that say how it sh
   `tech-debt`, `documentation`, `performance`, `security`. A security finding that must
   not be public yet is a draft item on the project board, never an issue
   ([`priorities.md`](../../docs/internals/priorities.md)).
+
+### Bugs in a release
+
+Add `shipped-bug` to a `bug` when a release holds the defect and its users can reach it. A
+release is a tag `vX.Y.Z` or `vX.Y.Z-rcN`: a release candidate counts. The label says where
+the defect got to, not how it shows, so it goes with `flaky` or `regression` too.
+
+Both must hold:
+
+- **The release has the faulty code.** Reproduce the defect on the tag, or read the code
+  there. The commit that introduced it, when known, finds the tags that hold it.
+- **A user of that release can reach it.** These are not shipped bugs:
+  - a defect of a test, the harness, CI or a development tool. A `flaky` issue is a shipped
+    bug only when the cause is a race in the shipped code;
+  - a defect in code the release carries but does not offer, such as a feature behind a flag
+    or one its changelog section says is not available yet. SMB is in `v1.0.0-rc1`'s code but
+    not in its scope, so an SMB defect there is no shipped bug of that release.
+
+```bash
+git fetch --tags origin
+git tag --contains <sha> 'v*'         # the candidates: a later release may have replaced the code
+git show <tag>:<file>                 # the code as that release has it
+git show <tag>:CHANGELOG.md           # what that release offers, and what it says it does not
+```
+
+A `shipped-bug` issue names its releases in its body, in the lines "Body" gives below. When
+an open bug turns out to be in a release, add the label and the lines then. When neither the
+tag's code nor a run on it has been checked, leave the label off and say so in the body.
 
 ## Title
 
@@ -103,6 +133,24 @@ Introduced by: #<PR> | unknown
 `git bisect` between the two finds `Introduced by` when a test or a script shows the
 defect. Then what used to happen, what happens now, and how to see it.
 
+A `shipped-bug`, of any kind, has these lines too, after its kind's own fields, or first in
+the body of a plain `bug`:
+
+```text
+Verified in version: v1.0.0-rc1
+Introduced by commit: 123abc4
+```
+
+- `Verified in version` is required: the release's tag, exactly, and nothing else on the
+  line. One line per release checked, never a list or a range. The burn-up counts the bug in
+  each release named, and in none when no line matches
+  `^Verified in version: (v[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?)$`.
+- `Introduced by commit` is optional: the commit's SHA on `develop`, matching
+  `^Introduced by commit: ([0-9a-f]{7,40})$`. Leave the line out when it is not known. It
+  does not replace the `Introduced by` of a `flaky` or a `regression`, which names the pull
+  request.
+- Write them as plain lines, with no list mark, quote, bold or code block around them.
+
 A plain `bug`: what happens, what should happen, and how to make it happen, with the
 version or the commit.
 
@@ -156,6 +204,7 @@ that already has a priority keeps it, and a pinned item is left alone.
 The board needs a token with the `project` scope; `gh auth refresh -s project` adds it.
 
 ```bash
+# --label: bug, then flaky or regression, shipped-bug and the area's, each when it applies
 url=$(gh issue create -R cubbit/dittofs --title "..." --label bug,flaky,<area> \
   --assignee <login> --body-file <file>)
 project=$(gh project view 20 --owner cubbit --format json --jq .id)
