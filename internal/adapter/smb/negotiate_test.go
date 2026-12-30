@@ -6,8 +6,10 @@ import (
 	"encoding/hex"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
 	"github.com/cubbit/dittofs/internal/adapter/gss"
@@ -72,7 +74,7 @@ func negotiated(t *testing.T, c net.Conn, msg []byte) reply {
 
 // A client of each dialect is answered it over the wire, with its contexts on
 // 3.1.1 alone, and the command after it runs on the same connection. A client
-// is held to the operator's range.
+// is held to the operator's range, the one its connection was accepted with.
 func TestNegotiateOverTheWire(t *testing.T) {
 	d := newDeps(t)
 	adaptertest.CheckLeaks(t, d.Budgets)
@@ -107,6 +109,33 @@ func TestNegotiateOverTheWire(t *testing.T) {
 	}
 	if r := negotiated(t, dial(t, start(t, srv)), captured(t, "samba-session-negotiate311-request")); revision(r) != 0x0300 || contexts(r) != 0 {
 		t.Errorf("a 3.1.1 client of a server that ends at 3.0 was answered %#x with %d contexts, want 0x300 and none", revision(r), contexts(r))
+	}
+
+	// A range lowered while the server serves holds the clients accepted after
+	// it. One accepted before keeps the range it came to, though it negotiates
+	// only now (RFC 20 section 3.6).
+	live, a := serve(t, d)
+	before := dial(t, a)
+	for end := time.Now().Add(10 * time.Second); len(slices.Collect(live.Connections())) == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the server lists no connection 10 s after a client's dial")
+		}
+	}
+	if err := live.Reconfigure(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		accepted string
+		conn     net.Conn
+		revision uint16
+		contexts uint16
+	}{
+		{"after", dial(t, a), 0x0300, 0},
+		{"before", before, 0x0311, 3},
+	} {
+		if r := negotiated(t, c.conn, captured(t, "samba-session-negotiate311-request")); revision(r) != c.revision || contexts(r) != c.contexts {
+			t.Errorf("a 3.1.1 client accepted %s the range ended at 3.0 was answered %#x with %d contexts, want %#x and %d", c.accepted, revision(r), contexts(r), c.revision, c.contexts)
+		}
 	}
 }
 
