@@ -103,7 +103,7 @@ func (f *cfix) wantRefs(file entity.FileID, from int64, want []entity.ChunkRef) 
 }
 
 func onEveryBackend(t *testing.T, run func(*testing.T, contentFixOpener)) {
-	for _, b := range locationBackends {
+	for _, b := range contentBackends {
 		t.Run(b.name, func(t *testing.T) {
 			run(t, b.open)
 		})

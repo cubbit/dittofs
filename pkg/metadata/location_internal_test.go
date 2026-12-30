@@ -17,9 +17,9 @@ import (
 // wrapped by wrap when that is set.
 type contentFixOpener func(t testing.TB, wrap func(kv.KV) kv.KV) *cfix
 
-// locationBackends are the backends the location tests run over here:
+// contentBackends are the backends the content tests run over here:
 // Badger in memory and on disk. The foundationdb build adds FoundationDB.
-type locationBackend struct {
+type contentBackend struct {
 	name string
 	open contentFixOpener
 }
@@ -31,7 +31,7 @@ const (
 	joinReads        = 3
 )
 
-var locationBackends = []locationBackend{
+var contentBackends = []contentBackend{
 	{"memory", newContentFix},
 	{"disk", func(t testing.TB, wrap func(kv.KV) kv.KV) *cfix {
 		return newContentFixWith(t, badgerkv.Options{Dir: t.TempDir()}, wrap)
@@ -39,13 +39,13 @@ var locationBackends = []locationBackend{
 }
 
 func TestCoveringLocation(t *testing.T) {
-	for _, b := range locationBackends {
+	for _, b := range contentBackends {
 		t.Run(b.name, func(t *testing.T) { testCoveringLocation(t, b.open) })
 	}
 }
 
 func TestCoveringLocationCost(t *testing.T) {
-	for _, b := range locationBackends {
+	for _, b := range contentBackends {
 		t.Run(b.name, func(t *testing.T) { testCoveringLocationCost(t, b.open) })
 	}
 }
@@ -77,7 +77,7 @@ func TestCoveringLocationNoChunkFree(t *testing.T) {
 }
 
 func TestCoveringLocationTwoBlocks(t *testing.T) {
-	for _, b := range locationBackends {
+	for _, b := range contentBackends {
 		t.Run(b.name, func(t *testing.T) { testCoveringLocationTwoBlocks(t, b.open) })
 	}
 }
@@ -294,6 +294,7 @@ func testCoveringLocation(t *testing.T, open contentFixOpener) {
 	// like any other, with those encodings. A decoder that refused the
 	// record's version fails in f.block, before the check.
 	encoded, eName, d := f.file(mib), f.name(), chunk(4)
+	f.recordKeys(census(), "current")
 	if _, err := f.tryCommitEncoded(eName, encoded, census(), carry(d), ref(0, mib, d, 1, 1)); err != nil {
 		t.Fatal(err)
 	}

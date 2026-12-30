@@ -55,22 +55,22 @@ var (
 
 // failCommit fails the commit before it reaches the store.
 func failCommit(context.Context, offload.Store, entity.BlockCommit) (entity.CommitResult, error) {
-	return nil, errCommit
+	return entity.CommitResult{}, errCommit
 }
 
 // loseCommitReply applies the commit and loses its reply.
 func loseCommitReply(ctx context.Context, s offload.Store, bc entity.BlockCommit) (entity.CommitResult, error) {
 	if _, err := s.Commit(ctx, bc); err != nil {
-		return nil, err
+		return entity.CommitResult{}, err
 	}
-	return nil, errCommitLost
+	return entity.CommitResult{}, errCommitLost
 }
 
 // abandonFirst abandons the block's intent, as another abandonment landing
 // between the put and the commit would, and then commits.
 func abandonFirst(ctx context.Context, s offload.Store, bc entity.BlockCommit) (entity.CommitResult, error) {
 	if err := s.Abandon(ctx, bc.Namespace, []entity.BlockName{bc.Name}); err != nil {
-		return nil, err
+		return entity.CommitResult{}, err
 	}
 	return s.Commit(ctx, bc)
 }
@@ -636,7 +636,7 @@ type cancelOnCommit struct {
 
 func (s cancelOnCommit) Commit(ctx context.Context, _ entity.BlockCommit) (entity.CommitResult, error) {
 	s.cancel()
-	return nil, ctx.Err()
+	return entity.CommitResult{}, ctx.Err()
 }
 
 func (s cancelOnCommit) Abandon(ctx context.Context, ns entity.NamespaceID, names []entity.BlockName) error {
@@ -770,7 +770,7 @@ type hangingAbandon struct {
 }
 
 func (hangingAbandon) Commit(context.Context, entity.BlockCommit) (entity.CommitResult, error) {
-	return nil, errCommit
+	return entity.CommitResult{}, errCommit
 }
 
 func (h hangingAbandon) Abandon(ctx context.Context, _ entity.NamespaceID, _ []entity.BlockName) error {

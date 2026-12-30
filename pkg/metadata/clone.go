@@ -372,7 +372,7 @@ func adopt(tx kv.Txn, share entity.ShareID, file entity.FileID, f *entity.File, 
 		if deltas[c.NSGen] == nil {
 			deltas[c.NSGen] = counts{}
 		}
-		if _, err := replaceRefs(tx, ns, share, c, deltas[c.NSGen], ms); err != nil {
+		if _, err := replaceRefs(tx, ns, share, c, deltas[c.NSGen], ms, nil); err != nil {
 			return err
 		}
 	}

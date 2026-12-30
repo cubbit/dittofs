@@ -2731,7 +2731,8 @@ plans every chunk it is given as carried. In the first release:
   ([RFC 6 §3.5](rfc-6-block-metadata.md#3.5%20Operations%20that%20make%20holes)). No pass references a chunk it did not carry. The commit
   still finds a chunk record that already exists for a carried hash — the same
   bytes carried by an earlier block or another file — and counts on it, or
-  repoints it when its block is retired or deleted ([RFC 6 §7.2](rfc-6-block-metadata.md#7.2%20Adoption%20is%20conditional%20on%20existence)); no
+  repoints it when its block is retired or deleted ([RFC 6 §7.2](rfc-6-block-metadata.md#7.2%20Adoption%20is%20conditional%20on%20existence)), or live with a key
+  record destroyed or missing ([§10.4](#10.4%20Nothing%20but%20dirty%20content%20makes%20an%20extent%20unevictable)); no
   answer it relies on came from a lookup, so none can be wrong.
 
 Nothing in the first release may close re-adding it off: chunks stay
@@ -3932,11 +3933,19 @@ material from Mint to Commit or Abandon ([RFC 5 §3.1](rfc-5-transforms.md#3.1%2
 transaction **MUST** read with conflict tracking ([RFC 6 §5.4](rfc-6-block-metadata.md#5.4%20Reads%20that%20gate%20a%20commit)) the key record of each material
 the attempt pinned, and the material IDs it reads are the ones the block's
 `encodings` name, never a list the caller passes. It refuses to commit if any
-record is marked destroyed. The destroy writes that record, so a destroy that
+record is marked destroyed, and as inconsistent if one is missing. The destroy writes that record, so a destroy that
 commits first refuses the commit, and a destroy ordered after the commit finds
 the block committed and clears its extents' offloaded bits as above. The engine
 then abandons a refused attempt and offers its extents again under current
-material.
+material. The commit reads the same way the key records of the older blocks its
+refs would read: a carried chunk whose record names a live block whose
+`encodings` name a record marked destroyed or missing is repointed to the new
+block, a ref of a chunk it does not carry whose block reads so is refused whole,
+and a ref it would keep as already committed whose block reads so is
+replaced at the ref's own `newest` and refused below it
+([RFC 6 §4.4](rfc-6-block-metadata.md#4.4%20Commits%20for%20one%20file%20apply%20in%20order)), so a re-offer never lands
+refs that read a body no key can decrypt. Its result names the materials of
+every block its refs read, which Mark checks.
 
 A destroyed master key is covered the same way: the provider marks every key
 record whose wrap names it destroyed before it reports the destroy

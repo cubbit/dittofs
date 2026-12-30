@@ -142,7 +142,7 @@ func (f *dropFix) offload(chunks ...chunkOf) entity.BlockName {
 
 	for file, n := range want {
 		var got int64
-		for _, x := range done[file] {
+		for _, x := range done.Files[file] {
 			got += x.Length
 		}
 

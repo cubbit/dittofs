@@ -34,6 +34,10 @@ const (
 	// replaces, the store's Budget().Replaced: a row sizes K by it before
 	// it has a store, and checks the K it gets.
 	budgetReplaced = 7
+	// floorSpare is the keys K's floor holds past a chunk with one replaced
+	// ref, its block and its file: the store's charge for a repointed
+	// chunk's old block, which a plan does not spend.
+	floorSpare = 2
 )
 
 // allOfIt is a Through above every version the journal issues: the capture
@@ -320,8 +324,8 @@ func zeroRecords(t *testing.T, f *enginetest.Fixture, id entity.FileID, refs ...
 	}
 	res, err := f.FS.Store.Content().Commit(t.Context(), metadata.BlockCommit{Namespace: f.Share.Namespace,
 		Files: []metadata.FileCommit{{Share: f.Share.ID, File: id, Refs: refs}}})
-	if err != nil || len(res[id]) == 0 {
-		t.Fatalf("commit %d zero records: %v, applied %v", len(refs), err, res[id])
+	if err != nil || len(res.Files[id]) == 0 {
+		t.Fatalf("commit %d zero records: %v, applied %v", len(refs), err, res.Files[id])
 	}
 }
 
@@ -345,8 +349,8 @@ func zeroRefsAt(t *testing.T, f *enginetest.Fixture, id entity.FileID, v entity.
 		}
 		res, err := f.FS.Store.Content().Commit(t.Context(), metadata.BlockCommit{Namespace: f.Share.Namespace,
 			Files: []metadata.FileCommit{{Share: f.Share.ID, File: id, Refs: refs}}})
-		if err != nil || len(res[id]) == 0 {
-			t.Fatalf("commit %d zero refs from %d: %v, applied %v", n, es[0].Offset, err, res[id])
+		if err != nil || len(res.Files[id]) == 0 {
+			t.Fatalf("commit %d zero refs from %d: %v, applied %v", n, es[0].Offset, err, res.Files[id])
 		}
 		es = es[n:]
 	}
@@ -582,8 +586,8 @@ func TestCarveEndsARunOnlyWhereAWindowPassesK(t *testing.T) {
 		{"refs farther apart than Max", enginetest.FloorEntries, 1, []int64{0, 2 * maxChunk, 4 * maxChunk}, 1, 0},
 		{"two refs spanning Max", enginetest.FloorEntries, 1, []int64{0, maxChunk - 1}, 2, at + maxChunk - 1},
 		{"two refs spanning one byte past Max", enginetest.FloorEntries, 1, []int64{0, maxChunk}, 1, 0},
-		{"three adjacent refs, two a chunk", enginetest.FloorEntries + budgetReplaced, 2, []int64{0, 1, 2}, 2, at + 2},
-		{"three adjacent refs, one key short of two a chunk", enginetest.FloorEntries + budgetReplaced - 1, 1, []int64{0, 1, 2}, 3, at + 1},
+		{"three adjacent refs, two a chunk", enginetest.FloorEntries + budgetReplaced - floorSpare, 2, []int64{0, 1, 2}, 2, at + 2},
+		{"three adjacent refs, one key short of two a chunk", enginetest.FloorEntries + budgetReplaced - floorSpare - 1, 1, []int64{0, 1, 2}, 3, at + 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			size := at + c.refs[len(c.refs)-1] + maxChunk

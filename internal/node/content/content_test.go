@@ -621,8 +621,8 @@ func TestComposeLogsALostCarryToTheEnginesLogger(t *testing.T) {
 	}
 	if res, err := fs.Store.Content().Commit(ctx, metadata.BlockCommit{Namespace: ns, Name: block, Size: n,
 		Chunks: []metadata.ChunkAt{{Hash: chunk, Length: n}},
-		Files:  []metadata.FileCommit{{Share: share, File: src.ID, Refs: []entity.ChunkRef{{Length: n, Chunk: chunk, Oldest: v, Newest: v}}}}}); err != nil || len(res[src.ID]) == 0 {
-		t.Fatalf("Commit the source's ref: offloaded %v, %v; want its extent", res[src.ID], err)
+		Files:  []metadata.FileCommit{{Share: share, File: src.ID, Refs: []entity.ChunkRef{{Length: n, Chunk: chunk, Oldest: v, Newest: v}}}}}); err != nil || len(res.Files[src.ID]) == 0 {
+		t.Fatalf("Commit the source's ref: offloaded %v, %v; want its extent", res.Files[src.ID], err)
 	}
 	if err := db.Update(ctx, func(tx kv.Txn) error { return tx.Delete(keys.ID(keys.ID([]byte{keys.KindB}, ns[:]), block[:])) }); err != nil {
 		t.Fatalf("drop the block's record: %v", err)

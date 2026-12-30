@@ -131,10 +131,10 @@ func zeroRef(
 	}
 
 	whole := []entity.Extent{c.Extent()}
-	if !slices.Equal(done[c.File], whole) {
+	if !slices.Equal(done.Files[c.File], whole) {
 		return fmt.Errorf(
 			"metadatatest: the ref of file %v at %d was not replaced whole: %v, want %v",
-			c.File, c.Offset, done[c.File], whole,
+			c.File, c.Offset, done.Files[c.File], whole,
 		)
 	}
 

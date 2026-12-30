@@ -926,6 +926,46 @@ func TestADestroyedMasterKeyMarksItsRecords(t *testing.T) {
 	}
 }
 
+// RFC 8 §10.4, RFC 5 Appendix B.2, R45: a block whose encodings name a data
+// key wrapped under a master key the provider found destroyed is refused at
+// its commit, on the metadata store over Badger, from the record the
+// provider's marking wrote; before the marking the same block commits. A
+// commit that asked the provider, or read a list of its own, lands.
+func TestACommitUnderADestroyedMasterKeyIsRefused(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	db := openBadger(t, t.TempDir())
+	if err := metadata.Init(ctx, db, uuid.New()); err != nil {
+		t.Fatalf("metadata.Init: %v", err)
+	}
+	st, err := metadata.Open(ctx, db)
+	if err != nil {
+		t.Fatalf("metadata.Open: %v", err)
+	}
+	d := newDestroyRig(t, st.KeyRecords())
+	g := d.run(t, d.p)
+	ns := d.nss[0]
+	commit := func(last byte) error {
+		name := entity.BlockName{0: 0xB1, 31: last}
+		if err := st.Content().Intend(ctx, ns, name, entity.Intent{Domain: entity.DomainShard}); err != nil {
+			return err
+		}
+		_, err := st.Content().Commit(ctx, entity.BlockCommit{Namespace: ns, Name: name,
+			Encodings: []entity.Encoding{{Transform: 2, Version: 1, Applied: true, Material: []entity.MaterialRef{{Kind: keys.KindDataKey, ID: d.data[ns]}}}}})
+		return err
+	}
+	if err := commit(1); err != nil {
+		t.Fatalf("control: commit under the data key before the marking: %v", err)
+	}
+
+	d.cue.answer(d.a.id, keys.ErrMaterialDestroyed)
+	g.period()
+	if err := commit(2); !errors.Is(err, metadata.ErrCommitUnderDestroyedMaterial) {
+		t.Errorf("commit under a data key its destroyed master key wrapped = %v, want ErrCommitUnderDestroyedMaterial", err)
+	}
+}
+
 // countedUpdates is a pass-through view that counts the Update calls reaching the
 // real one: a marking's commit is the call this row requires not to happen.
 type countedUpdates struct {

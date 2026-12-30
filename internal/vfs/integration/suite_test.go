@@ -94,7 +94,7 @@ func carveRun(t *testing.T, c *composition, id entity.FileID, off, n int64) {
 			Refs:  []entity.ChunkRef{{Offset: off, Length: n, Chunk: chunk, Oldest: v, Newest: v}},
 		}},
 	})
-	if err != nil || len(res[id]) != 1 {
+	if err != nil || len(res.Files[id]) != 1 {
 		t.Fatalf("commit the chunk's ref: %v, %v; want the file's run recorded", res, err)
 	}
 }

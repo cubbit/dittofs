@@ -421,7 +421,7 @@ func (c fencedContent) Intend(ctx context.Context, ns entity.NamespaceID, name e
 func (c fencedContent) Commit(ctx context.Context, bc entity.BlockCommit) (entity.CommitResult, error) {
 	c.f.begin()
 	res, err := c.Content.Commit(ctx, bc)
-	c.f.endUnlessWritten(ctx, err, bc.Name != (entity.BlockName{}) || len(res) > 0)
+	c.f.endUnlessWritten(ctx, err, bc.Name != (entity.BlockName{}) || len(res.Files) > 0)
 	return res, err
 }
 

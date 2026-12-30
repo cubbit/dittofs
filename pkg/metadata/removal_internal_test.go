@@ -239,7 +239,7 @@ func TestOffloadAfterTruncate(t *testing.T) {
 	f.exist(file, write(1, 0, 4*mib))
 	f.remove(file, truncate(2, mib))
 	_, res := f.commit(file, carry(d), ref(0, 4*mib, d, 1, 1))
-	if got := res[file]; len(got) != 1 || got[0] != entity.ExtentOf(0, mib) {
+	if got := res.Files[file]; len(got) != 1 || got[0] != entity.ExtentOf(0, mib) {
 		t.Errorf("reported offloaded %v", got)
 	}
 	f.exist(file, grow(3, 4*mib))
