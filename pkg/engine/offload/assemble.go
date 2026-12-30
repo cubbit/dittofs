@@ -130,9 +130,8 @@ func (a *assembly) take(pl carver.BlockPlan) error {
 	a.taking(pl)
 	err := a.land(pl)
 	a.failed.add(pl, err)
-	// A put the pass's end cut in the syncer's queue ends the pass with it:
-	// every later state would fail on the ended context, and that failure is
-	// the same wait's, which no file's count takes.
+	// A queued put's cut ends the pass, plans an Add closed after it
+	// included, which stay Dirty: see account's decision.
 	if errors.Is(err, errQueued) {
 		return err
 	}

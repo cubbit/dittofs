@@ -143,7 +143,9 @@ type CarverStats struct {
 	HeldBytes   int64 // carver_held_bytes_total: bytes left uncut at an artificial end
 	Stretches   int64 // carver_stretches_total: Cut calls
 	// ReaderErrors and EmitErrors are carver_errors_total by source; an
-	// error Cut makes itself, such as a short buffer, counts as the reader's.
+	// error Cut makes itself, such as a short buffer, counts as the reader's,
+	// and a put the pass's end cut in the syncer's queue, which ends the
+	// carve, counts as the emit's.
 	ReaderErrors, EmitErrors int64
 	// UpToMin and UpToTarget are carver_chunk_size_bytes' buckets at Min and
 	// Target: the chunks of at most that many bytes. Its bucket at Max is

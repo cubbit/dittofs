@@ -44,7 +44,9 @@ func Run(ctx context.Context, d Deps, p Pass) []workqueue.Result {
 
 // firstErr is the first file's error of rs that is no throttled put's, nil
 // when none has one: the span's error for a pass that failed no state of its
-// own. A store's backpressure is no failed pass (RFC 8 §6.3 O6).
+// own. A store's backpressure is no failed pass (RFC 8 §6.3 O6). A pass its
+// end cut while a put queued ends its span with that cut, errQueued: the
+// pass itself failed to finish, whatever its files' counts.
 func firstErr(rs []workqueue.Result) error {
 	for _, r := range rs {
 		if r.Err != nil && r.Outcome != workqueue.Throttled {
