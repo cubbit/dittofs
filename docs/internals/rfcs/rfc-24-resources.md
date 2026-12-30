@@ -576,9 +576,10 @@ the reverse:
    transfers, in the engine's own order.
 
 Waits are entered only at the connection's flow control (step 2), the receive
-pool, the connection's status wait (step 4), the reply pool and the engine's
-waits (step 8), and, for a write on an SMB named pipe, at that pipe's turn and
-then at the one the connection's null and guest sessions share
+pool, the connection's status wait (step 4), the reply pool, the engine's
+waits (step 8), an SMB open's listing, by the third exemption below, and, for a
+write on an SMB named pipe, at that pipe's turn and then at the one the
+connection's null and guest sessions share
 ([RFC 22 §5.2](rfc-22-smb.md#5.2%20IPC%24%20and%20the%20RPC%20services)): the write that runs waits for no other
 request, so no cycle runs through either. Every other pool refuses
 at once, so it adds no edge to a wait graph, and **MAY** be charged at any
@@ -619,7 +620,9 @@ ends by its call's deadline, so no cycle runs through that wait. Each wait ends:
   connection's reader has not read, a `CANCEL` or a lease-break
   acknowledgement, while the reader waits for the status wait. The 30 s close
   breaks it, so no such cycle holds;
-- the engine's waits at the call's deadline.
+- the engine's waits at the call's deadline;
+- the wait for an open's listing once the query that has it ends, or at the
+  waiting call's own deadline.
 
 So no wait is unbounded, and the cycles a wait can close, through a
 connection's status wait or a park's interim, end at their 30 s.
@@ -1684,7 +1687,7 @@ once cannot fill a pool.
 | R1 | The process memory limit is learned once at start, the lowest of the runtime's soft limit, the container's and the host's memory, and the runtime is told fifteen sixteenths of it. | Start in a container limited to 512 MiB with no runtime limit set: assert *L* is 512 MiB, source `container`, and the runtime's soft limit reads 480 MiB, fifteen sixteenths of it. Set the runtime limit to 256 MiB: assert it wins, source `runtime`, and the runtime's soft limit reads 240 MiB. Set the runtime limit to 1 GiB in a 512 MiB container: assert *L* is 512 MiB, source `container`. |
 | R2 | The pools' ceilings — each pool's larger of its fraction of *L* and its floor — sum to at most three quarters of *L*, and during grace one sixteenth more (§4.6); where they sum to more, the node raises a health condition naming that sum. | *Daily.* In a 2 GiB container, for an hour: 200 NFS clients writing 1 MiB, the `builds` remote stalled, an SMB share frozen every five minutes, 10⁵ opens, a metadata walk of 10⁷ entries. Assert the process is never killed, resident memory stays under *L*, every pool stays within its ceiling, every request is answered or retried, and the goroutine count stays within §6.1's bounds. Revert the receive pool's reservation to a no-op — 200 clients at 64 requests of 1 MiB is 12.5 GiB against a 2 GiB *L* — and assert the run fails on resident memory. |
 | R3 | Memory held on behalf of a request, a connection, a session, open state or a held call is reserved from its pool before it is held, and released on every path; a size-bounded owner stays within the figure it was handed (§7). | Every pipeline test ends asserting every budget's reserved bytes are zero ([RFC 20 §6.8](rfc-20-adapters.md#6.8%20Buffer%20pools%2C%20in%20code)); a fuzz of the frame stage with random cancellations and panics asserts the same. |
-| R4 | No wait is entered while holding a reservation later in §2.6's order, nor a reply wait while the request holds a reply reservation, but for §2.6's two exemptions; a refusing pool may be charged anywhere. | Fill the reply pool with replies to a client that stops reading, and the receive pool with writes waiting on a stalled journal: assert both drain once the write deadline closes the stalled client, and no reservation waits past its deadline. |
+| R4 | No wait is entered while holding a reservation later in §2.6's order, nor a reply wait while the request holds a reply reservation, but for §2.6's three exemptions; a refusing pool may be charged anywhere. | Fill the reply pool with replies to a client that stops reading, and the receive pool with writes waiting on a stalled journal: assert both drain once the write deadline closes the stalled client, and no reservation waits past its deadline. |
 | R5 | No queue, wait list or table that grows with load is unbounded; each has a row in §5.1 or in the RFC it cites. | Under constant write load, stop the remote for ten minutes: assert every pool's reserved bytes and every counted queue's length stay within their bound at every sample. Insert an unbounded queue at offload's posting in a test build: assert it is caught by its own length gauge, not by a heap slope. Remove 10⁶ files with the remote stopped: assert the engine's scheduler holds at most its total, `engine_work_items_dropped_total` rises, and every removal completes once the remote returns. |
 | R6 | At the receive ceiling the socket is not read; no request is read that cannot be reserved, and a record in several fragments is reserved at its protocol's largest class before its first fragment is read. | An RPC record in three fragments whose first is 1 KiB: assert the receive pool is charged the transfer class before the first fragment is read, and a fragment past the cap closes the connection with the reservation released. A fuzz over record marks and fragment sequences asserts no reservation leaks and the cap holds. |
 | R7 | No client key is granted bytes of the receive or reply pool that take it past three quarters while another key waits; waiting keys are granted in turns. | A unit property test of `Budget`: for random waiters of random classes over N keys, with random releases, a visit grants a key no more bytes than its deficit holds; a waiting key below the cap whose head fits the free bytes is granted before any other key is visited twice; and no key past three quarters is granted while another waits. As a smoke test, one address with 16 connections at their caps of 1 MiB writes and 20 other addresses sending `GETATTR`: assert each other address is served, and the busy address is granted nothing further while above three quarters of the receive pool. |

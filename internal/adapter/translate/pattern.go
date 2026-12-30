@@ -28,7 +28,7 @@ const maxPattern = 255
 type Pattern struct {
 	fold vfs.FoldRule
 	text []rune // folded
-	all  bool   // every name matches
+	all  bool   // every name matches, as MS-FSA has it for "*" and for "*.*"
 	// at and next are the places of text a match has reached, one past its end
 	// included, before and after a character of the name.
 	at, next []bool
@@ -48,7 +48,7 @@ func NewPattern(s string, fold vfs.FoldRule) (*Pattern, error) {
 	if !utf8.ValidString(s) || holdsReserved([]byte(literal)) || strings.ContainsAny(literal, "/\x00") || len(utf16.Encode([]rune(s))) > maxPattern {
 		return nil, &vfs.InvalidError{Cause: vfs.BadName}
 	}
-	p := &Pattern{fold: fold, text: []rune(string(fold.Fold([]byte(s)))), all: s == "*"}
+	p := &Pattern{fold: fold, text: []rune(string(fold.Fold([]byte(s)))), all: s == "*" || s == "*.*"}
 	p.at, p.next = make([]bool, len(p.text)+1), make([]bool, len(p.text)+1)
 	return p, nil
 }
