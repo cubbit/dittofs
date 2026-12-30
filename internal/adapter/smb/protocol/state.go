@@ -238,6 +238,17 @@ type Session struct {
 // widens it.
 func (s *Session) Ref() vfs.SessionRef { return vfs.SessionRef{NodeEpoch: s.Epoch, ID: s.ID} }
 
+// call is a call made as the session, from the client at from, on a request that
+// came protected as p (RFC 22 §16.1).
+func (s *Session) call(from netip.Addr, p vfs.Protection) (vfs.Call, error) {
+	id, err := gss.Identity(s.Proof, from)
+	if err != nil {
+		return vfs.Call{}, err
+	}
+	id.Protection = p
+	return vfs.Call{Identity: id, Session: s.Ref(), Client: s.Client, Caps: vfs.SMBCaps}, nil
+}
+
 // Name is what a client record of the session's own is named: node, the one it is
 // on, the epoch and the ID, which no other session shares (RFC 22 §4.4). It is
 // longer than a machine's name, so neither is taken for the other.
@@ -273,14 +284,16 @@ type Tree struct {
 // Open is one entry of a session's table of opens: the FileId it was
 // answered, the ID of the tree it was made or reconnected on, the service's
 // open, the access that open was granted, with MAXIMUM_ALLOWED and the generic
-// rights resolved, whether it was made with FILE_WRITE_THROUGH, which makes every
-// WRITE on it stable (RFC 22 §9.4), and whether its LOCKs are told from their
-// replays, as those of a durable v2 or persistent open are (RFC 22 §6.5). A named
-// pipe has no service open: its Ref is zero.
+// rights resolved, its oplock, zero with none or under a lease, whether it was made
+// with FILE_WRITE_THROUGH, which makes every WRITE on it stable (RFC 22 §9.4), and
+// whether its LOCKs are told from their replays, as those of a durable v2 or
+// persistent open are (RFC 22 §6.5). A named pipe has no service open: its Ref is
+// zero.
 type Open struct {
 	ID           wire.FileID
 	Tree         uint32
 	Ref          vfs.OpenRef
+	Oplock       vfs.GrantID
 	Access       vfs.Access
 	WriteThrough bool
 	LockReplay   bool
@@ -312,8 +325,8 @@ func (o Open) Release() {
 // (RFC 20 §2.2), and the set of the session's connected trees. Its zero value
 // is an empty table. It is safe for concurrent use, and its lock is held for
 // the table's own work and Change's function, never across a service call (RFC
-// 20 §6.9). Trees.Add takes
-// it under the session's Trees lock, so nothing here may call into Trees.
+// 20 §6.9). Trees takes it under its own lock, so nothing here may call into
+// Trees.
 //
 // decision: one table serves the whole session, and an entry carries its tree,
 // so another tree's FileId is told from its own by a comparison and a copy may
@@ -406,11 +419,28 @@ func (f *FileIDs) Get(tree uint32, id wire.FileID) (Open, bool) {
 }
 
 // GetAcrossTrees finds id's open on any tree of the session, comparing both
-// halves of id, for the source of a copy or clone alone.
+// halves of id, for the source of a copy or clone and the acknowledgement of an
+// oplock's break alone.
 func (f *FileIDs) GetAcrossTrees(id wire.FileID) (Open, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.find(id)
+}
+
+// oplocked is the FileId of the open whose oplock g is: false for one not in the
+// table.
+//
+// ponytail: it walks every open of the session. Index the opens by oplock when a
+// profile shows a break holding the lock.
+func (f *FileIDs) oplocked(g vfs.GrantID) (wire.FileID, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, o := range f.opens {
+		if o.Oplock == g {
+			return o.ID, true
+		}
+	}
+	return wire.FileID{}, false
 }
 
 // Change has change alter the entry Get finds, and reports whether there was

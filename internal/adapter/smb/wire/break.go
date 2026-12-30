@@ -15,6 +15,7 @@ const (
 	OplockLevelNone      OplockLevel = 0x00
 	OplockLevelII        OplockLevel = 0x01
 	OplockLevelExclusive OplockLevel = 0x08 // a batch oplock's without its handle caching
+	OplockLevelLease     OplockLevel = 0xFF // no oplock's: a CREATE's that asks for a lease
 )
 
 // LeaseState is the caching a lease holds, a set of bits, none of them for no

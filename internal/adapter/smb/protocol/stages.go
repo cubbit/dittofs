@@ -10,7 +10,6 @@ import (
 	"net/netip"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
-	"github.com/cubbit/dittofs/internal/adapter/gss"
 	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
 	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
@@ -357,22 +356,17 @@ func (s *State) settle(v *header) error {
 // came (RFC 22 §16.1). It is built anew for each request, from the session the
 // request runs under.
 func (s *State) call(v *header, from netip.Addr) (vfs.Call, error) {
-	c := vfs.Call{Caps: vfs.SMBCaps}
 	if s.Session == nil {
-		return c, nil
+		return vfs.Call{Caps: vfs.SMBCaps}, nil
 	}
-	var err error
-	if c.Identity, err = gss.Identity(s.Session.Proof, from); err != nil {
-		return vfs.Call{}, err
-	}
+	p := vfs.ProtectionNone
 	switch {
 	case v.sealed:
-		c.Identity.Protection = vfs.ProtectionPrivacy
+		p = vfs.ProtectionPrivacy
 	case v.signer != nil:
-		c.Identity.Protection = vfs.ProtectionIntegrity
+		p = vfs.ProtectionIntegrity
 	}
-	c.Session, c.Client = s.Session.Ref(), s.Session.Client
-	return c, nil
+	return s.Session.call(from, p)
 }
 
 // stateOf is prev's State; nil with no prev, or with one no router of SMB

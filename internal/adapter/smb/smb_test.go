@@ -25,8 +25,6 @@ import (
 	"github.com/cubbit/dittofs/pkg/adapter/settings"
 	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/resources"
-	"github.com/cubbit/dittofs/pkg/vfs"
-	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
 )
 
@@ -39,7 +37,7 @@ const (
 	cmdTreeDisconnect      = 0x0004
 	cmdCancel              = 0x000C
 	cmdEcho                = 0x000D
-	cmdUnserved            = 0x0012 // OPLOCK_BREAK, a command the table has no row for yet
+	cmdUnserved            = 0x000F // CHANGE_NOTIFY, a command the table has no row for yet
 	flagServerToRedir      = 0x00000001
 	flagAsyncCommand       = 0x00000002
 	flagRelated            = 0x00000004
@@ -394,13 +392,13 @@ func handled(d adapter.Deps) (*ops.Handlers, *protocol.Registry) {
 	epoch := func() uint64 { return nodeEpoch }
 	clients := &ops.Clients{
 		VFS: d.VFS, Node: d.Server.Node, Epoch: epoch, Retry: d.Retry,
-		Callbacks: func() (vfs.Callbacks, func(vfs.ClientID)) { return &vfstest.Callbacks{}, func(vfs.ClientID) {} },
-		Stopped:   func() bool { return false },
-		Room:      d.Budgets.Connection,
-		Log:       slog.New(slog.DiscardHandler),
+		Stopped: func() bool { return false },
+		Room:    d.Budgets.Connection,
+		Log:     slog.New(slog.DiscardHandler),
 	}
-	return &ops.Handlers{VFS: d.VFS, Clients: clients, Now: time.Now},
-		protocol.NewRegistry(new(atomic.Uint64), epoch, d.Budgets.Connection, clients.End)
+	sessions := protocol.NewRegistry(new(atomic.Uint64), epoch, d.Budgets.Connection, clients.End)
+	clients.Callbacks = smb.NewCallbacks(sessions)
+	return &ops.Handlers{VFS: d.VFS, Clients: clients, Now: time.Now}, sessions
 }
 
 func failedEcho(context.Context, *core.Request, echoRequest) (echoResponse, error) {

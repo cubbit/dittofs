@@ -8,7 +8,6 @@ import (
 	"runtime"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -37,7 +36,6 @@ type records struct {
 	handed  []func(context.Context) error // what was handed to the node's retrier
 	epoch   uint64
 	stopped bool
-	told    atomic.Uint64 // the client the callbacks were last told they are of
 }
 
 func newRecords(t *testing.T) *records {
@@ -47,13 +45,11 @@ func newRecords(t *testing.T) *records {
 	r.faults = vfstest.Faults(r.svc)
 	r.Clients = &Clients{
 		VFS: r.faults, Node: node16, Epoch: func() uint64 { return r.epoch },
-		Callbacks: func() (vfs.Callbacks, func(vfs.ClientID)) {
-			return &vfstest.Callbacks{}, func(id vfs.ClientID) { r.told.Store(uint64(id)) }
-		},
-		Retry:   func(call func(context.Context) error) { r.handed = append(r.handed, call) },
-		Stopped: func() bool { return r.stopped },
-		Room:    resources.NewBudget("connection", 4*recordCost),
-		Log:     slog.New(slog.DiscardHandler),
+		Callbacks: &vfstest.Callbacks{},
+		Retry:     func(call func(context.Context) error) { r.handed = append(r.handed, call) },
+		Stopped:   func() bool { return r.stopped },
+		Room:      resources.NewBudget("connection", 4*recordCost),
+		Log:       slog.New(slog.DiscardHandler),
 	}
 	return r
 }
@@ -135,9 +131,6 @@ func TestAMachinesSessionsShareItsRecord(t *testing.T) {
 	id := r.joined(t, a, machine)
 	if other := r.joined(t, b, machine); other != id || r.connects() != 1 {
 		t.Fatalf("a second user of the machine joined client %d by Connect %d, want client %d and one Connect", other, r.connects(), id)
-	}
-	if told := vfs.ClientID(r.told.Load()); told != id {
-		t.Errorf("the machine's callbacks were told they are client %d's, want %d", told, id)
 	}
 	rec, _ := r.record(t, machine[:])
 	if rec.ID != id || rec.Recovery != vfs.RecoverReconnect || rec.Owner != (vfs.Principal{}) || rec.Boot != [8]byte{} || len(rec.Adapter) != 0 {

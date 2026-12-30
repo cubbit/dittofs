@@ -29,6 +29,7 @@ func Table(h *Handlers) *core.OpTable {
 		core.Row(wire.CommandLock, "LOCK", core.NeedsTree, h.lock, core.Hooks[wire.LockRequest]{Role: lockRole}),
 		core.Row(wire.CommandQueryInfo, "QUERY_INFO", core.NeedsTree, h.queryInfo, core.Hooks[queryInfoRequest]{Bound: queryInfoBound}),
 		core.Row(wire.CommandIoctl, "IOCTL", core.NeedsTree, codes.run, core.Hooks[ioctlRequest]{Bound: codes.bound}),
+		core.Row(wire.CommandOplockBreak, "OPLOCK_BREAK", core.NeedsTree, h.oplockBreak),
 		core.Row(wire.CommandLogoff, "LOGOFF", core.NeedsNegotiated, h.logoff), // a session in setup is ended too
 		core.Row(wire.CommandEcho, "ECHO", core.NeedsNegotiated, h.echo),
 	}

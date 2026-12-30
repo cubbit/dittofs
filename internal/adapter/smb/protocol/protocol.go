@@ -43,7 +43,7 @@ func (p *Protocol) NewConn(c *core.Conn) core.Stages {
 		show, client = c.SetSession, c.Remote()
 	}
 	conn, sessions := NewConn(s.Dialects), p.sessions.Connect(client, show)
-	conn.Sessions = sessions
+	conn.Sessions, sessions.conn = sessions, c
 	return core.Stages{
 		Header:     headerStage{conn},
 		Security:   security{conn},

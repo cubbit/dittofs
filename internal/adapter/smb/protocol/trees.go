@@ -9,6 +9,7 @@ import (
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/pkg/resources"
+	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
 // maxTrees is the most trees a session holds at once, IPC$ included (RFC 22
@@ -37,7 +38,7 @@ var ErrTooManyTrees = errors.New("smb: no room for another tree in the session")
 // Trees is one session's table of tree connects, by tree ID. Every Session a
 // re-authentication publishes carries the same one. It is safe for concurrent
 // use, and its lock is held for the lookup only, never across a service call
-// (RFC 20 §6.9). Add takes the FileId table's lock under it, never the reverse.
+// (RFC 20 §6.9). The FileId table's lock is taken under it, never the reverse.
 type Trees struct {
 	pool   *resources.Budget
 	client netip.Addr // what its trees are charged for
@@ -113,6 +114,31 @@ func (t *Trees) Remove(id uint32) bool {
 		c.cost.Release()
 	}
 	return ok
+}
+
+// endShare ends every tree of share, with the FileIds of its opens, which have
+// ended at the service. It ends none, and is true, where the share moved and one of
+// them is continuously available: its client has to connect again.
+func (t *Trees) endShare(share vfs.ShareID, moved bool) (reconnect bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var of []uint32
+	for id, c := range t.trees {
+		switch {
+		case c.tree.Share != share:
+		case moved && c.tree.Available:
+			return true
+		default:
+			of = append(of, id)
+		}
+	}
+	for _, id := range of {
+		c := t.trees[id]
+		delete(t.trees, id)
+		c.cost.Release()
+		t.files.RemoveTree(id)
+	}
+	return false
 }
 
 // RemoveAll ends every tree with its session, giving each one's cost back; Add

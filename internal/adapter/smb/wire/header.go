@@ -11,6 +11,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 
 	"github.com/cubbit/dittofs/pkg/resources"
 )
@@ -230,6 +231,22 @@ func AppendAsyncReply(out []byte, req *Header, status uint32, credits uint16, as
 	binary.LittleEndian.PutUint64(r[offAsyncID:], asyncID)
 
 	return out
+}
+
+// AppendBreak appends to out the header of an oplock or a lease break, which no
+// request asked for, and returns it: a response whose message ID is all ones, that
+// grants no credits and names no tree, under session, 0 for a lease's (MS-SMB2
+// 3.3.4.6, 3.3.4.7).
+func AppendBreak(out []byte, session uint64) []byte {
+	var h Header
+	binary.LittleEndian.PutUint32(h[offProtocolID:], ProtocolSMB2)
+	binary.LittleEndian.PutUint16(h[offStructureSize:], HeaderLen)
+	binary.LittleEndian.PutUint16(h[offCommand:], CommandOplockBreak)
+	binary.LittleEndian.PutUint32(h[offFlags:], FlagServerToRedir)
+	binary.LittleEndian.PutUint64(h[offMessageID:], math.MaxUint64)
+	h.SetSessionID(session)
+
+	return append(out, h[:]...)
 }
 
 // AppendError appends to out the SMB2 ERROR response's body with no error
