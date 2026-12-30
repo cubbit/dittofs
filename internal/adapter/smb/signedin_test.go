@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"net"
+	"net/netip"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -61,7 +62,7 @@ func signIn(t *testing.T, mem *memory.Service, b *resources.Budgets) *signedIn {
 	t.Helper()
 	c := &signedIn{t: t, Faults: vfstest.Faults(mem), call: mem.Admin(), Files: &protocol.FileIDs{}}
 	d := adapter.Deps{VFS: c.Faults, Budgets: b}
-	c.session = &protocol.Session{ID: 1, Kind: protocol.SessionAuthenticated, Trees: protocol.NewTrees(b.Connection, c.Files)}
+	c.session = &protocol.Session{ID: 1, Kind: protocol.SessionAuthenticated, Trees: protocol.NewTrees(b.Connection, netip.Addr{}, c.Files)}
 	t.Cleanup(c.session.Trees.RemoveAll)
 	c.call.Caps, c.call.Session = vfs.SMBCaps, vfs.SessionRef{ID: 1}
 	info := vfs.ClientInfo{Name: []byte("pc"), Boot: [8]byte{1}}
@@ -73,7 +74,7 @@ func signIn(t *testing.T, mem *memory.Service, b *resources.Budgets) *signedIn {
 		t.Fatal(err)
 	}
 	table := ops.Table(&ops.Handlers{VFS: d.VFS, Now: time.Now, Reads: protocol.NewReadPool()})
-	c.srv, err = core.NewServer(d, loopback(), core.Listener{Services: []string{"smb"}, Network: "tcp", Protocol: signedInProtocol{connected{protocol.New(table)}, c}})
+	c.srv, err = core.NewServer(d, loopback(), core.Listener{Services: []string{"smb"}, Network: "tcp", Protocol: signedInProtocol{connected{protocol.New(table, noSessions())}, c}})
 	if err != nil {
 		t.Fatal(err)
 	}

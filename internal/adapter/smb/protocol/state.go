@@ -3,6 +3,7 @@ package protocol
 import (
 	"encoding/binary"
 	"fmt"
+	"net/netip"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -191,10 +192,22 @@ const (
 // State holds it: a re-authentication publishes a new one, which carries the
 // same Trees.
 type Session struct {
-	ID    uint64
+	ID    uint64 // from 1, and never given out twice in a process
+	Epoch uint64 // the node epoch it was started under, whatever the node's is since
+	// Addr is the client's address on the connection the session was started on.
+	// What it holds is charged for this address, whatever connection it is used on.
+	Addr  netip.Addr
 	Kind  SessionKind
 	Trees *Trees
 }
+
+// Ref names the session to the service, apart from one of the same ID that an
+// earlier process of the node gave out (RFC 22 §4.3).
+//
+// decision: the node is zero, as open state counts a single node, whose ID of 16
+// bytes a SessionRef's Node does not hold. Overturned by a second node, which
+// widens it.
+func (s *Session) Ref() vfs.SessionRef { return vfs.SessionRef{NodeEpoch: s.Epoch, ID: s.ID} }
 
 // Tree is one tree connect: its ID, its share's ID, the share's root handle,
 // the marks the adapter enforces on every request on it, and what of the
@@ -271,7 +284,8 @@ func (o Open) Release() {
 // name a source on another tree. Overturned if a mutex profile shows a
 // session's requests waiting for it.
 type FileIDs struct {
-	pool *resources.Budget // NewTrees sets it; a table with none charges nothing
+	pool   *resources.Budget // NewTrees sets it; a table with none charges nothing
+	client netip.Addr        // whom pool is charged for, set with it
 
 	mu    sync.Mutex
 	last  uint64 // the volatile half issued last; 0 before the first
@@ -284,15 +298,11 @@ type FileIDs struct {
 // client chooses it, up to 64 KiB of UTF-16, which is up to 96 KiB of the UTF-8
 // it is kept and charged as. A pool with no room is a vfs.Delay of
 // DelayResources, so a CREATE is refused before it opens anything.
-//
-// ponytail: a path is charged to the pool alone, as a tree is, and not to its
-// client's address, which the table does not know. Charge it through the pool's
-// ReserveFor once a session is set up with its address.
 func (f *FileIDs) Reserve(path string) (Open, error) {
 	if f.pool == nil || path == "" {
 		return Open{Path: path}, nil
 	}
-	cost, err := f.pool.Reserve(int64(len(path)))
+	cost, err := f.pool.ReserveFor(f.client, int64(len(path)))
 	if err != nil {
 		return Open{}, fmt.Errorf("%w: an open's path: %v", &vfs.Delay{Cause: vfs.DelayResources}, err)
 	}

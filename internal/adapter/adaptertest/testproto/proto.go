@@ -232,6 +232,8 @@ type connState struct {
 	c       *core.Conn
 	version atomic.Uint32 // the version Negotiate picked; 0 before one
 	replay  *replay       // the connection's replay cache; nil on Bare
+
+	sessions []uint32 // those it carries, in the order joined, under the registry's mu
 }
 
 // state is one request's, as Request.State: a related member shares the one

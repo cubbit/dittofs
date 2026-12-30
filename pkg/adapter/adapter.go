@@ -104,7 +104,7 @@ func (h Health) Ready() bool { return h.State == StateServing && len(h.Condition
 type ConnInfo struct {
 	Protocol string         // "nfs", "smb"
 	Remote   netip.AddrPort // the client's address
-	Session  string         // the protocol's session the connection carries, as text; empty where none
+	Session  string         // the protocol's sessions the connection carries, as text, with commas between; empty where none
 	Since    time.Time      // accepted at
 }
 

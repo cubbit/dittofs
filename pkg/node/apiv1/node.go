@@ -40,8 +40,8 @@ type Reconciled struct {
 
 // Connection is one connection open on a node, as GET
 // /api/v1/nodes/{id}/connections lists it (RFC 23 §4.2): the protocol it
-// speaks, the client's address, the protocol's session it carries, empty
-// where it carries none, and when it was accepted.
+// speaks, the client's address, the protocol's sessions it carries, with
+// commas between and empty where it carries none, and when it was accepted.
 type Connection struct {
 	Protocol string    `json:"protocol"`
 	Remote   string    `json:"remote"`

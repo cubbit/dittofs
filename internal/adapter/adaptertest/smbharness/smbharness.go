@@ -5,8 +5,10 @@
 package smbharness
 
 import (
+	"context"
 	"encoding/binary"
 	"fmt"
+	"sync/atomic"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
@@ -44,7 +46,8 @@ type Reply struct {
 // whose members a test runs one by one.
 func Row(t testing.TB, rn *adaptertest.Runner, tab *core.OpTable, q Request) Reply {
 	t.Helper()
-	stages := protocol.New(tab).NewConn(nil)
+	sessions := protocol.NewRegistry(new(atomic.Uint64), func() uint64 { return 1 }, resources.NewBudget("connection", 1<<20), func(context.Context, *protocol.Session, bool) {})
+	stages := protocol.New(tab, sessions).NewConn(nil)
 	header := stages.Header
 	rec := &resources.Buf{B: q.Msg}
 	h, err := header.Decode(rec, 0)

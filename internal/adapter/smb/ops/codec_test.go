@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -35,6 +37,11 @@ type vector struct {
 var spnego = unhex("605e06062b0601050502a0543052a024302206092a864882f712010202" +
 	"06092a864886f712010202060a2b06010401823702020aa32a3028a0261b24" +
 	"6e6f745f646566696e65645f696e5f5246433431373840706c656173655f69676e6f7265")
+
+// ntlmFirst is a client's first token, SPNEGO's around an NTLM NEGOTIATE. It is the
+// same in each of its sign-ins with NTLM.
+var ntlmFirst = unhex("604806062b0601050502a03e303ca00e300c060a2b06010401823702020aa22a04284e544c4d53535000010000001582086200000000280000000000" +
+	"000028000000060100000000000f")
 
 func unhex(s string) []byte {
 	b, err := hex.DecodeString(s)
@@ -211,6 +218,13 @@ var vectors = []vector{
 		negotiateContext{ContextType: 8, Signing: signingCapabilities{Algorithms: []uint16{2}}},
 	)},
 	{"MULTI_PROTOCOL_NEGOTIATE", true, "multi-protocol-negotiate-reply", 0, sambaReply(0x02FF, 0x07, 0x01dd932a4993a446)},
+	{"SESSION_SETUP", false, "samba-session-setup-ntlmnegotiate-request", 0x0311, &sessionSetupRequest{SecurityMode: 3, Capabilities: 1, SecurityBuffer: ntlmFirst}},
+	{"SESSION_SETUP", false, "samba-session-setup-bind-request", 0x0311, &sessionSetupRequest{Flags: 1, SecurityMode: 3, SecurityBuffer: ntlmFirst}},
+	{"SESSION_SETUP", true, "samba-session-setup-ntlmauthenticate-reply", 0x0311, &sessionSetupResponse{
+		SecurityBuffer: unhex("a11b3019a0030a0100a312041001000000d5463fd36246adde00000000"),
+	}},
+	{"LOGOFF", false, "samba-session-logoff-request", 0x0311, &logoffRequest{}},
+	{"LOGOFF", true, "samba-session-logoff-reply", 0x0311, &logoffResponse{}},
 	{"IOCTL", false, "samba-ioctl-validatenegotiate-request", 0x0302, &ioctlRequest{
 		CtlCode: 0x00140204, Persistent: 0xFFFFFFFFFFFFFFFF, Volatile: 0xFFFFFFFFFFFFFFFF, OutputOffset: 0x78, MaxOutputResponse: 24, Flags: 1,
 		Input: unhex("7f00000046e79763790292449522" + "6fa136491bf40300020000030203"),
@@ -257,8 +271,9 @@ func golden(t testing.TB, name string) []byte {
 }
 
 // A tag's max that a named size bounds is that size: an IOCTL, a READ, a WRITE
-// and a QUERY_INFO carry as much as NEGOTIATE says they may, and a NEGOTIATE and the validation of it take the
-// same dialects.
+// and a QUERY_INFO carry as much as NEGOTIATE says they may, a NEGOTIATE and the
+// validation of it take the same dialects, and a SESSION_SETUP's token is as long as
+// its 16-bit length counts.
 func TestTheTagsMaxima(t *testing.T) {
 	for _, c := range []struct {
 		of    reflect.Type
@@ -272,6 +287,8 @@ func TestTheTagsMaxima(t *testing.T) {
 		{reflect.TypeFor[queryInfoRequest](), "Input", maxTransfer},
 		{reflect.TypeFor[queryInfoResponse](), "Info", maxTransfer},
 		{reflect.TypeFor[negotiateRequest](), "Dialects", wire.MaxDialects},
+		{reflect.TypeFor[sessionSetupRequest](), "SecurityBuffer", math.MaxUint16},
+		{reflect.TypeFor[sessionSetupResponse](), "SecurityBuffer", math.MaxUint16},
 	} {
 		f, ok := c.of.FieldByName(c.field)
 		want := fmt.Sprintf("max=%d", c.want)
@@ -365,6 +382,87 @@ func TestANegotiateCutShortIsRefused(t *testing.T) {
 		b[c.at] = c.v
 		if _, err := new(negotiateRequest).DecodeWire(b, 0); err == nil {
 			t.Errorf("%s decodes", c.name)
+		}
+	}
+}
+
+// setups is every SESSION_SETUP message of a sign-in the reference server took, and
+// those of the connection Microsoft publishes byte for byte, but for a refusal,
+// whose body is the ERROR response's.
+func setups(t *testing.T) map[string][]byte {
+	t.Helper()
+	all := map[string][]byte{}
+	files, err := filepath.Glob("../wire/testdata/golden/samba-session-setup-*.hex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		name := strings.TrimSuffix(filepath.Base(f), ".hex")
+		if name != "samba-session-setup-wrongpassword-reply" {
+			all[name] = golden(t, name)
+		}
+	}
+	data, err := os.ReadFile("../protocol/testdata/preauth.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range strings.Lines(string(data)) {
+		if name, rest, _ := strings.Cut(line, ": "); strings.HasPrefix(name, "session setup ") {
+			msg, _, _ := strings.Cut(rest, " ")
+			all[fmt.Sprintf("microsoft's %s, %d bytes", name, len(msg)/2)] = unhex(msg)
+		}
+	}
+	return all
+}
+
+// Each captured or published message of a sign-in holds its token whole, up to its
+// end, and encodes to its own bytes. The token starts at byte 88 of a request and at
+// byte 72 of a response (MS-SMB2 2.2.5, 2.2.6).
+func TestASetupsTokenIsTheRestOfItsMessage(t *testing.T) {
+	all := setups(t)
+	if len(all) < 14 {
+		t.Fatalf("%d messages, want the 11 captured and the 3 published", len(all))
+	}
+	for name, msg := range all {
+		req, resp := &sessionSetupRequest{}, &sessionSetupResponse{}
+		c, token, at := codec(req), &req.SecurityBuffer, 88
+		if msg[16]&1 != 0 { // SMB2_FLAGS_SERVER_TO_REDIR
+			c, token, at = resp, &resp.SecurityBuffer, 72
+		}
+		if n, err := c.DecodeWire(msg[64:], 0x0311); err != nil || n != len(msg)-64 || !bytes.Equal(*token, msg[at:]) {
+			t.Errorf("%s decodes to a token of %d bytes (%d of %d, %v), want the %d from byte %d on", name, len(*token), n, len(msg)-64, err, len(msg)-at, at)
+		}
+		var out resources.Buf
+		if err := c.EncodeWire(0x0311, &out); err != nil || !bytes.Equal(out.B, msg[64:]) {
+			t.Errorf("%s: its fields encode to\n%x (%v)\nwant\n%x", name, out.B, err, msg[64:])
+		}
+	}
+}
+
+// A SESSION_SETUP cut short anywhere, or one whose token is said to lie past its
+// end, is refused, and nothing past the message is read.
+func TestASetupCutShortIsRefused(t *testing.T) {
+	for _, m := range []struct {
+		file   string
+		into   codec
+		offset int // of its SecurityBufferOffset, SecurityBufferLength after it
+	}{
+		{"samba-session-setup-ntlmnegotiate-request", &sessionSetupRequest{}, 12},
+		{"samba-session-setup-ntlmnegotiate-reply", &sessionSetupResponse{}, 4},
+	} {
+		whole := golden(t, m.file)[64:]
+		for n := range whole {
+			b := bytes.Clone(whole[:n]) // its own array, so a read past n panics
+			if _, err := fresh(m.into).DecodeWire(b[:n:n], 0x0311); err == nil {
+				t.Errorf("the first %d of %d bytes of %s decode", n, len(whole), m.file)
+			}
+		}
+		for name, at := range map[string]int{"starts a byte late": m.offset, "is a byte longer": m.offset + 2} {
+			b := bytes.Clone(whole)
+			b[at]++
+			if _, err := fresh(m.into).DecodeWire(b, 0x0311); err == nil {
+				t.Errorf("%s decodes where its token %s", m.file, name)
+			}
 		}
 	}
 }

@@ -1361,10 +1361,10 @@ func TestARefusedConnectionStopsItsTimers(t *testing.T) {
 
 // The client list's row over a listener naming two services: the connection
 // is listed with its Protocol, the first service its listener names, its
-// remote address, an empty Session and its accept time, and no longer once
-// it closed. A registry entry left after a close, or a Protocol read from a
-// service other than the first or from the stages' own label, fails here
-// (RFC 20 section 3.4).
+// remote address, its accept time and the Session its protocol last set, none
+// before, and no longer once it closed. A registry entry left after a close, or
+// a Protocol read from a service other than the first or from the stages' own
+// label, fails here (RFC 20 section 3.4).
 func TestConnectionsListTheFirstServiceAndDropClosedOnes(t *testing.T) {
 	b := budgets()
 	adaptertest.CheckLeaks(t, b)
@@ -1395,7 +1395,7 @@ func TestConnectionsListTheFirstServiceAndDropClosedOnes(t *testing.T) {
 			t.Errorf("a connection lists remote %s, want the client's own address %s", info.Remote, client.LocalAddr())
 		}
 		if info.Session != "" {
-			t.Errorf("a connection lists session %q, want none: no protocol names one yet", info.Session)
+			t.Errorf("a connection lists session %q, want none: its protocol set none", info.Session)
 		}
 		if info.Since.Before(before) || info.Since.After(time.Now()) {
 			t.Errorf("a connection lists its accept at %v, outside the accept's own window", info.Since)
@@ -1410,6 +1410,55 @@ func TestConnectionsListTheFirstServiceAndDropClosedOnes(t *testing.T) {
 		}
 		return n == 0
 	})
+}
+
+// The client list carries, for each connection, the sessions it has at that
+// moment, as its protocol last set them: one that joins comes after those before
+// it, and one that ends on one connection is gone from all. Catches a text added
+// to the one before it, and one kept past its session's end.
+func TestConnectionsListTheSessionsEachCarries(t *testing.T) {
+	b := budgets()
+	adaptertest.CheckLeaks(t, b)
+	l := core.Listener{Services: []string{"test"}, Network: "tcp", Protocol: testproto.New(adapter.Deps{})}
+	srv, err := core.NewServer(adapter.Deps{Budgets: b}, settings.DefaultNFS(), l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	core.Serving(srv)
+	var clients [2]*testproto.Client
+	for i := range clients {
+		_, client := servedConn(t, srv, &l)
+		_ = client.SetDeadline(time.Now().Add(30 * time.Second))
+		clients[i] = testproto.NewClient(client)
+	}
+	for id, step := range []struct {
+		on      int
+		op      uint32
+		session uint32
+		want    []string // of the two connections, sorted
+	}{
+		{0, testproto.OpNegotiate, 0, []string{"", ""}},
+		{1, testproto.OpNegotiate, 0, []string{"", ""}},
+		{0, testproto.OpSession, 9, []string{"", "00000009"}},
+		{0, testproto.OpSession, 7, []string{"", "00000009,00000007"}},
+		{1, testproto.OpSession, 7, []string{"00000007", "00000009,00000007"}},
+		{0, testproto.OpLogoff, 7, []string{"", "00000009"}},
+	} {
+		if err := clients[step.on].Send(testproto.Msg{Op: step.op, Version: 1, ID: uint64(id) + 1, Session: step.session}); err != nil {
+			t.Fatal(err)
+		}
+		if rs, err := clients[step.on].Recv(); err != nil || len(rs) != 1 || rs[0].Status != testproto.StatusOK {
+			t.Fatalf("step %d is answered %+v (%v)", id, rs, err)
+		}
+		var listed []string
+		for info := range srv.Connections() {
+			listed = append(listed, info.Session)
+		}
+		slices.Sort(listed)
+		if !slices.Equal(listed, step.want) {
+			t.Errorf("after step %d the connections list %q, want %q", id, listed, step.want)
+		}
+	}
 }
 
 // A connection answers an Echo over the full protocol, session and tree set up.

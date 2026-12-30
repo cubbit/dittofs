@@ -1,0 +1,313 @@
+package protocol
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/netip"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	"github.com/cubbit/dittofs/pkg/resources"
+)
+
+var _ Sessions = (*ConnSessions)(nil)
+
+// ErrTooManySessions is a session there is no room to hold: the connection-state
+// budget refused its cost.
+var ErrTooManySessions = errors.New("smb: no room for another session")
+
+var errConnClosed = errors.New("smb: a session started on a connection that closed")
+
+// sessionCost is what a session is charged from its start until its cleanup is
+// done, set up or not: the fixed cost of RFC 24 section 4.5, an NFSv4.1 session's
+// too, which its measurement M2 settles.
+const sessionCost = 4 << 10
+
+// Registry is one server's sessions, by ID, and the connections that hold each.
+// It is safe for concurrent use.
+//
+// decision: one table a server, and a view of it a connection. A binding and a
+// setup that names a previous session look a session up whatever connection
+// holds it, and every other request only among its own connection's (RFC 22
+// §4.1, §4.2). Overturned if one session comes to be held by two nodes.
+type Registry struct {
+	ids   *atomic.Uint64
+	epoch func() uint64
+	room  *resources.Budget
+	end   func(ctx context.Context, s *Session, logoff bool)
+
+	mu   sync.Mutex // taken before a ConnSessions' mu
+	byID map[uint64]*registered
+}
+
+// registered is a session in the registry, from its start until its cleanup is
+// done.
+type registered struct {
+	session *Session // nil while it is being set up
+	charge  resources.Reservation
+	on      []*ConnSessions // the connections that hold it, none once it is ending
+	ended   chan struct{}   // closed once its cleanup is done
+}
+
+// NewRegistry returns a registry of no session. ids counts the sessions the
+// process has started, whatever registry started them, since a node names a
+// session by its ID and keeps its epoch when it builds the adapter again. epoch
+// is the node's current epoch, and room is what each session's cost is charged
+// to. end is called once for each session that was set up, with no lock held,
+// when the last connection to hold it closes or once End takes it off them all:
+// it ends the session at the service, as a LOGOFF does if logoff, and returns
+// when that is done or handed to the node's retrier, whether or not ctx ends.
+func NewRegistry(ids *atomic.Uint64, epoch func() uint64, room *resources.Budget, end func(ctx context.Context, s *Session, logoff bool)) *Registry {
+	return &Registry{ids: ids, epoch: epoch, room: room, end: end, byID: map[uint64]*registered{}}
+}
+
+// Connect is the sessions of a new connection from client: none. show is told
+// those it carries, as core.Conn's SetSession takes them, whenever one joins or
+// leaves.
+func (r *Registry) Connect(client netip.Addr, show func(sessions string)) *ConnSessions {
+	return &ConnSessions{r: r, client: client, show: show, held: map[uint64]*Held{}}
+}
+
+// Find finds a session by its ID, whatever connections hold it: false for none,
+// and a nil Session for one still being set up. A session that is ending is found
+// until its cleanup is done, so whoever may end it waits for that in End.
+func (r *Registry) Find(session uint64) (*Session, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e := r.byID[session]
+	if e == nil {
+		return nil, false
+	}
+	return e.session, true
+}
+
+// Renew puts s, a session signed in anew, in the place of the one of its ID on
+// every connection that holds it, which keeps its keys and its opens. s takes its
+// epoch, its address and its trees from that one. It is false for a session that
+// is not set up, or is ending.
+//
+// decision: a session signed in anew is a new Session, put in place whole, so a
+// request runs under one identity from its start to its end (RFC 20 §4.4).
+// Overturned if a sign-in must reach the requests that already run.
+func (r *Registry) Renew(s *Session) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e := r.byID[s.ID]
+	if e == nil || e.session == nil || len(e.on) == 0 {
+		return false
+	}
+	s.Epoch, s.Addr, s.Trees = e.session.Epoch, e.session.Addr, e.session.Trees
+	e.session = s
+	for _, c := range e.on {
+		h := *c.Held(s.ID)
+		h.Session = s
+		c.put(s.ID, &h)
+	}
+	return true
+}
+
+// End ends a session: no connection holds it from then on, and End returns once
+// its cleanup is done. Where another call or a close ended it first, End waits
+// for that one's, until ctx ends. It returns nil for an ID of no session.
+func (r *Registry) End(ctx context.Context, session uint64, logoff bool) error {
+	r.mu.Lock()
+	e := r.byID[session]
+	if e == nil {
+		r.mu.Unlock()
+		return nil
+	}
+	on := e.on
+	e.on = nil
+	for _, c := range on {
+		c.drop(session)
+	}
+	r.mu.Unlock()
+	if len(on) == 0 {
+		select {
+		case <-e.ended:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	for _, c := range on {
+		c.tell()
+	}
+	r.cleanUp(ctx, session, e, logoff)
+	return nil
+}
+
+// cleanUp ends session, which no connection holds any more, at the service, and
+// then forgets it.
+func (r *Registry) cleanUp(ctx context.Context, session uint64, e *registered, logoff bool) {
+	defer func() {
+		r.mu.Lock()
+		delete(r.byID, session)
+		r.mu.Unlock()
+		e.charge.Release()
+		close(e.ended)
+	}()
+	if e.session != nil {
+		e.session.Trees.RemoveAll()
+		r.end(ctx, e.session, logoff)
+	}
+}
+
+// ConnSessions is the sessions one connection holds: those started on it and
+// those bound to it.
+type ConnSessions struct {
+	r      *Registry
+	client netip.Addr // what its sessions are charged for
+	show   func(sessions string)
+	closed bool // guarded by r.mu
+
+	mu      sync.RWMutex // held alone to read, and inside r.mu to write
+	held    map[uint64]*Held
+	carried []uint64 // those of held that are set up, in the order they joined
+
+	telling sync.Mutex // taken before mu, so what show is told last is what holds
+}
+
+// Held is what the connection holds of session, with no Session in it while that
+// is being set up.
+func (c *ConnSessions) Held(session uint64) *Held {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.held[session]
+}
+
+// Start starts a session on the connection, to be set up. It returns its ID and
+// the node epoch it is named under, the rest for its sign-in to fill. It is
+// ErrTooManySessions where there is no room for one, or none left for its
+// address, and fails once the connection is closed.
+func (c *ConnSessions) Start() (*Session, error) {
+	s := &Session{Epoch: c.r.epoch(), Addr: c.client}
+	c.r.mu.Lock()
+	defer c.r.mu.Unlock()
+	if c.closed {
+		return nil, errConnClosed
+	}
+	charge, err := c.r.room.ReserveFor(c.client, sessionCost)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrTooManySessions, err)
+	}
+	s.ID = c.r.ids.Add(1)
+	c.r.byID[s.ID] = &registered{charge: charge, on: []*ConnSessions{c}, ended: make(chan struct{})}
+	c.put(s.ID, &Held{})
+	return s, nil
+}
+
+// SetUp completes the setup of a session Start returned on this connection, held
+// as h from then on, with no tree and no open yet. It is false for a session of
+// another connection, and where the session ended meanwhile: end is not called for
+// that one, so whoever began it at the service ends it there.
+func (c *ConnSessions) SetUp(h Held) bool {
+	return c.join(h.Session.ID, func(e *registered) *Held {
+		if e.session != nil || !slices.Contains(e.on, c) {
+			return nil
+		}
+		h.Files = &FileIDs{}
+		h.Session.Trees = NewTrees(c.r.room, h.Session.Addr, h.Files)
+		e.session = h.Session
+		return &h
+	})
+}
+
+// Bind binds a session to the connection, where by signs it. It is false for a
+// session that is not set up or is ending, for one the connection holds already,
+// and once the connection is closed.
+func (c *ConnSessions) Bind(session uint64, by *Signer) bool {
+	return c.join(session, func(e *registered) *Held {
+		if c.closed || e.session == nil || len(e.on) == 0 || slices.Contains(e.on, c) {
+			return nil
+		}
+		h := *e.on[0].Held(session)
+		h.Signer = by
+		e.on = append(e.on, c)
+		return &h
+	})
+}
+
+// join has the connection carry session as what as returns, under the registry's
+// lock, for the session in it; and is false where there is none or as returns nil.
+func (c *ConnSessions) join(session uint64, as func(*registered) *Held) bool {
+	c.r.mu.Lock()
+	var h *Held
+	if e := c.r.byID[session]; e != nil {
+		h = as(e)
+	}
+	if h != nil {
+		c.put(session, h)
+		c.mu.Lock()
+		c.carried = append(c.carried, session)
+		c.mu.Unlock()
+	}
+	c.r.mu.Unlock()
+	if h == nil {
+		return false
+	}
+	c.tell()
+	return true
+}
+
+// Close takes the connection, which is closing, off every session it holds, and
+// ends those no other connection holds. It returns once their cleanup is done,
+// each run on its own, so a slow one delays no other. The connection holds no
+// session from then on.
+func (c *ConnSessions) Close(ctx context.Context) {
+	last := map[uint64]*registered{}
+	c.r.mu.Lock()
+	c.closed = true
+	c.mu.Lock()
+	for id := range c.held {
+		e := c.r.byID[id]
+		e.on = slices.DeleteFunc(e.on, func(on *ConnSessions) bool { return on == c })
+		if len(e.on) == 0 {
+			last[id] = e
+		}
+	}
+	c.held, c.carried = nil, nil
+	c.mu.Unlock()
+	c.r.mu.Unlock()
+	c.tell()
+	var wg sync.WaitGroup
+	for id, e := range last {
+		wg.Go(func() { c.r.cleanUp(ctx, id, e, false) })
+	}
+	wg.Wait()
+}
+
+// put holds session as h. The caller holds r.mu, as drop's does.
+func (c *ConnSessions) put(session uint64, h *Held) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.held[session] = h
+}
+
+func (c *ConnSessions) drop(session uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.held, session)
+	c.carried = slices.DeleteFunc(c.carried, func(id uint64) bool { return id == session })
+}
+
+// tell tells show the sessions the connection carries now.
+//
+// ponytail: each sign-in and logoff writes the whole list anew, so what a connection's
+// sign-ins cost grows with the square of its sessions; have show take a function, and
+// write the list when it is read, once hosts of thousands of sessions sign in often.
+func (c *ConnSessions) tell() {
+	c.telling.Lock()
+	defer c.telling.Unlock()
+	c.mu.RLock()
+	carried := slices.Clone(c.carried)
+	c.mu.RUnlock()
+	ids := make([]string, len(carried))
+	for i, id := range carried {
+		ids[i] = fmt.Sprintf("%016x", id)
+	}
+	c.show(strings.Join(ids, ","))
+}

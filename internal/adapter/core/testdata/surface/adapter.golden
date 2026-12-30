@@ -58,6 +58,8 @@ type Deps struct {
 
 	Server Server
 
+	NodeEpoch func() uint64
+
 	Clock Clock
 }
 
