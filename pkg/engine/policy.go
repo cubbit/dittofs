@@ -109,6 +109,16 @@ func windowCap(blocks int, bytes, blockSize int64) int64 {
 	return bytes
 }
 
+// blockTarget is the block target of every share, in bytes: a file holding as
+// many dirty bytes is offered without waiting for its age.
+//
+// ponytail: the engine does not read a share's own block target, so where its
+// store cuts blocks of 64 MiB a file is offered long before it fills one, and
+// where it cuts blocks of 1 MiB a file with a block ready waits for the age
+// tick. Read the store's target once offload passes run, for this test, the
+// pass's Widen and its bound together.
+const blockTarget = 4 << 20
+
 // shareView is one share's dirty files as offloadDue reads them, with the
 // share's settings it needs.
 type shareView struct {

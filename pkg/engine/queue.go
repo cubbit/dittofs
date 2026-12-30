@@ -86,6 +86,7 @@ type journalQueue struct {
 	sched   *workqueue.Scheduler
 	loop    Loop
 	sources [workSources]workSource
+	dirtied atomic.Int64 // the Dirty events
 
 	// mu guards the fields below. It is held across a re-send and a cancel,
 	// so a share dropped is sent nothing more, and across no Rebuild.
@@ -485,6 +486,60 @@ func (q *journalQueue) bindingOf(shard entity.ShardID) *binding {
 	return nil
 }
 
+// dirty is the Dirty event of a write that left f's staged bytes in the
+// journal of b's share: it offers f if offloadDue finds it due, and never waits
+// for room in the queue (RFC 8 §6.1). A file it does not offer, or that finds
+// its shard's part of the queue full, stays in the journal's dirty list.
+func (q *journalQueue) dirty(b *binding, f dirtyFile, now time.Time) {
+	if q == nil {
+		return
+	}
+
+	q.dirtied.Add(1)
+
+	stats := journalStats{
+		Workers: q.e.uploadWorkers,
+	}
+	if len(offloadDue(now, stats, []shareView{b.offloadView(f)})) == 0 {
+		return
+	}
+
+	q.post(offloadWork, workKey(b.share.Shard, kindOffload, f.ID))
+}
+
+// offloadView is b's share with files as offloadDue reads it.
+func (b *binding) offloadView(files ...dirtyFile) shareView {
+	return shareView{
+		Share:  b.share.ID,
+		MaxAge: b.settings.Load().MaxAge,
+		Target: blockTarget,
+		Files:  files,
+	}
+}
+
+// post offers one key to source i on behalf of an event, and times the wait
+// for the scheduler's lock. A key the scheduler refuses is not kept: the
+// source finds that work again by itself.
+func (q *journalQueue) post(i int, key workqueue.Key) {
+	start := q.e.d.Clock.Elapsed()
+
+	q.sched.Post(q.sources[i].id, workqueue.Item{
+		Key: key,
+	})
+	q.e.queueWaits.record(q.e.d.Clock.Elapsed() - start)
+}
+
+// events is how many events of each kind were posted.
+func (q *journalQueue) events() map[string]int64 {
+	if q == nil {
+		return nil
+	}
+
+	return map[string]int64{
+		"dirty": q.dirtied.Load(),
+	}
+}
+
 // whatWorkQueue names the join of a journal's work scheduler.
 const whatWorkQueue = "the work queue"
 
@@ -672,9 +727,9 @@ func (o *offloadSource) Rebuild(
 // Run answers every item Done and uploads nothing.
 //
 // decision: no offload pass runs yet, so a file handed to Run stays dirty in
-// the journal, and nothing offers it again before the next Rebuild of its
-// share. It touches no handle, so a Drop may close one while it runs. Both
-// end when the pass is Run's body.
+// the journal, and only its next write, or the next Rebuild of its share,
+// offers it again. It touches no handle, so a Drop may close one while it
+// runs. Both end when the pass is Run's body.
 func (o *offloadSource) Run(
 	ctx context.Context,
 	batch []workqueue.Item,

@@ -178,6 +178,9 @@ type Engine struct {
 
 	// work is a test's hooks on the work queues.
 	work workHooks
+	// queueWaits times every post to a journal's work queue (area
+	// work_queue), as each waits for its scheduler's lock.
+	queueWaits lockWaits
 
 	// workTotals, when set, is the total of each source of the work queues
 	// built after, so a test can fill one with few files. Zero is the
@@ -685,7 +688,9 @@ func (e *Engine) Stats() Stats {
 			js.Stats = &st
 		}
 
-		js.Work, js.WorkLimits = e.queueOf(j.j).stats()
+		q := e.queueOf(j.j)
+		js.Work, js.WorkLimits = q.stats()
+		js.QueueEvents = q.events()
 		js.TagShares = map[journal.ShareTag]entity.ShareID{}
 		for sid, b := range table {
 			if b.removed || b.j != j.j {
@@ -820,6 +825,11 @@ func (e *Engine) counters(s *Stats, table bindings) {
 	if done, refused, lw, sc, bd := fs.done.Load(), fs.refused.Load(), fs.lowWater.Load(), fs.scan.Load(), fs.bound.Load(); done+refused+lw+sc+bd > 0 {
 		s.Fills = map[string]int64{"done": done, "refused": refused, "declined": lw + sc + bd}
 		s.FillDeclines = map[string]int64{declinedLowWater: lw, declinedScan: sc, declinedBound: bd}
+	}
+
+	s.WorkQueueLockWaits = Series{
+		Count: e.queueWaits.count.Load(),
+		Total: time.Duration(e.queueWaits.total.Load()),
 	}
 	s.FileStateLockWaits = Series{Count: e.files.waits.count.Load(), Total: time.Duration(e.files.waits.total.Load())}
 	for id, b := range table {

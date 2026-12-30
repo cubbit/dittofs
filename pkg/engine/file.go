@@ -306,8 +306,9 @@ func (fs *files) lock(fe *fileEntry) {
 }
 
 // lockWaits is one area's engine_lock_wait_seconds series: the waits for its
-// locks, counted and summed. A lock taken without waiting records nothing, so
-// the count is of contended takes.
+// locks, counted and summed. A file's lock taken without waiting records
+// nothing, so that area counts contended takes; the work queue's lock is the
+// scheduler's own, so that area counts every post, waited or not.
 //
 // ponytail: a count and a sum, not RFC 8 §14's histogram, so a scrape gives
 // the mean contended wait but no tail. Add the buckets when the engine's
@@ -321,6 +322,18 @@ type lockWaits struct {
 func (w *lockWaits) record(d time.Duration) {
 	w.count.Add(1)
 	w.total.Add(int64(d))
+}
+
+// oldestWrite is the time of the oldest pending write that was not dropped, or
+// now when none is pending. The caller holds the entry's lock.
+func (fe *fileEntry) oldestWrite(now time.Time) time.Time {
+	for _, op := range fe.ops {
+		if op.kind == opWrite && !op.dropped {
+			return op.at
+		}
+	}
+
+	return now
 }
 
 // stagedBytes is f's staged bytes, read under its entry's lock; zero when f

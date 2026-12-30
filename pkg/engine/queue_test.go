@@ -1648,3 +1648,166 @@ func (r *workRig) wantRefusalsLogged(t *testing.T, shares []engine.Share, total 
 		t.Errorf("refusals logged at Error %q, want %q", got, want)
 	}
 }
+
+// blockBytes is the dirty bytes a write offers its file at.
+const blockBytes = 4 << 20
+
+// write writes n bytes at the start of file f of share s.
+func (r *workRig) write(s engine.Share, f entity.FileID, n int) error {
+	opts := engine.WriteOpts{
+		Done: func() {
+		},
+	}
+	_, err := r.e.Write(context.Background(), s.ID, f, 0, make([]byte, n), opts)
+
+	return err
+}
+
+// A write offers its file once the file holds a block of dirty bytes, under the
+// key a rebuild gives it and with no time passed. One byte less is not offered.
+func TestAWriteOffersAFileThatFillsABlock(t *testing.T) {
+	workBubble(t, 1, func(t *testing.T, r *workRig) {
+		s := r.shares[0]
+		less, full := r.create(t, s), r.create(t, s)
+		r.start(t, s)
+
+		if err := r.write(s, less, blockBytes-1); err != nil {
+			t.Fatal(err)
+		}
+
+		r.wantKeys(t, "one byte less than a block")
+
+		if err := r.write(s, full, blockBytes); err != nil {
+			t.Fatal(err)
+		}
+
+		r.wantKeys(t, "a block", engine.WorkKey(s.Shard, engine.KindOffload, full))
+	})
+}
+
+// Writes smaller than a block add up: the one that fills the file's block offers
+// it, once, and none before it does.
+func TestAWriteOffersAFileThatSmallWritesFill(t *testing.T) {
+	const piece = blockBytes / 4
+
+	workBubble(t, 1, func(t *testing.T, r *workRig) {
+		s := r.shares[0]
+		f := r.create(t, s)
+		r.start(t, s)
+
+		for i := range int64(4) {
+			if i > 0 {
+				r.wantKeys(t, fmt.Sprintf("%d of 4 pieces", i))
+			}
+
+			opts := engine.WriteOpts{
+				Done: func() {
+				},
+			}
+
+			_, err := r.e.Write(context.Background(), s.ID, f, i*piece, make([]byte, piece), opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		r.wantKeys(t, "4 of 4 pieces", engine.WorkKey(s.Shard, engine.KindOffload, f))
+	})
+}
+
+// A write to a file whose oldest pending write reached the maximum age offers
+// it, however few its bytes: its commit is held, so that write is still
+// pending.
+func TestAWriteOffersAFileWithAnOldPendingWrite(t *testing.T) {
+	workBubble(t, 1, func(t *testing.T, r *workRig) {
+		s := r.shares[0]
+		f := r.create(t, s)
+		r.start(t, s)
+
+		if err := r.write(s, f, 1); err != nil {
+			t.Fatal(err)
+		}
+
+		r.e.HoldGuard(f)
+		r.clock.Advance(s.Settings.MaxAge)
+		synctest.Wait()
+
+		before := r.delivered(s)[journal.NewFileID(f)]
+
+		if err := r.write(s, f, 1); err != nil {
+			t.Fatal(err)
+		}
+
+		synctest.Wait()
+
+		if got := r.delivered(s)[journal.NewFileID(f)] - before; got != 1 {
+			t.Errorf("the second write offered the file %d times, want 1", got)
+		}
+	})
+}
+
+// Every write returns while the offload source holds all the entries it may,
+// each in a run or behind one.
+func TestAWriteNeverWaitsForTheQueue(t *testing.T) {
+	const total = 8
+
+	workBubble(t, 1, func(t *testing.T, r *workRig) {
+		s := r.shares[0]
+		release := newGate(t)
+
+		r.e.SetWorkTotals(total, 0)
+		r.set(func() {
+			r.onRun = func() {
+				<-release.release
+			}
+		})
+		r.start(t, s)
+
+		for i := range 2 * total {
+			f := r.create(t, s)
+			out := async(func() error {
+				return r.write(s, f, blockBytes)
+			})
+
+			if err := returned(t, fmt.Sprintf("write %d", i), out); err != nil {
+				t.Fatalf("write %d = %v", i, err)
+			}
+		}
+
+		got := r.e.Stats().Journals[bubbleDevice].Work[offloadSource][s.Shard]
+		if n := got.Pending + got.Running; n != total {
+			t.Errorf("the offload source holds %d entries, want its total of %d", n, total)
+		}
+	})
+}
+
+// Each write is one dirty event, and each post it makes, none for a file not
+// due, is one wait for the queue's lock.
+func TestStatsCountsTheDirtyEventsAndTheirPosts(t *testing.T) {
+	workBubble(t, 1, func(t *testing.T, r *workRig) {
+		s := r.shares[0]
+		f := r.create(t, s)
+		r.start(t, s)
+
+		for i, c := range []struct {
+			bytes         int
+			events, waits int64
+		}{
+			{1, 1, 0},
+			{blockBytes, 2, 1},
+		} {
+			if err := r.write(s, f, c.bytes); err != nil {
+				t.Fatal(err)
+			}
+
+			st := r.e.Stats()
+			if got := st.Journals[bubbleDevice].QueueEvents["dirty"]; got != c.events {
+				t.Errorf("write %d: %d dirty events, want %d", i, got, c.events)
+			}
+
+			if got := st.WorkQueueLockWaits.Count; got != c.waits {
+				t.Errorf("write %d: %d waits for the queue's lock, want %d", i, got, c.waits)
+			}
+		}
+	})
+}
