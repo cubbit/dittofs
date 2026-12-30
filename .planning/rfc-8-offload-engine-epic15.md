@@ -333,7 +333,7 @@ other row has a test here.
   	K        int // the most keys one transaction may write
   	NewRef   int // a ref written: the ref, its reverse key, its chunk record written twice or adopted with its block's; 2 more per part a later commit split it into
   	Replaced int // each cut of an existing ref, a piece the commit wrote included: at worst split, or its count reaching zero
-  	Block    int // a block commit's own: the intent's delete, the block record, its GC index key
+  	Block    int // a block commit's own: the intent's delete, the block record, its GC index key, its census delta
   	File     int // each file in the commit: the offload fence
   }
   ```

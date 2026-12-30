@@ -938,7 +938,7 @@ func TestASecondStartReplaysNothing(t *testing.T) {
 func TestStartCommitsAReplayInTransactionsWithinK(t *testing.T) {
 	const (
 		k      = metadatatest.FloorKeys // K, at its floor
-		writes = 40                     // a write of 4 KiB every 8 KiB, more than one transaction holds
+		writes = 44                     // a write of 4 KiB every 8 KiB, more than one transaction holds
 	)
 
 	var per *kvPerTx
@@ -980,7 +980,7 @@ func TestStartCommitsAReplayInTransactionsWithinK(t *testing.T) {
 
 	// Each transaction writes the file's own keys and one key per write;
 	// the first fills K, the next two stop a write short of it, and the
-	// last takes the writes left: 17, 16, 16 and 7 for 40 writes at K = 17.
+	// last takes the writes left: 18, 17, 17 and 8 for 44 writes at K = 18.
 	const fileKeys = 4 // the keys each transaction writes for the file itself
 	left := writes - (k - fileKeys) - 2*(k-1-fileKeys)
 	wantWrites := []int{k, k - 1, k - 1, fileKeys + left}

@@ -31,6 +31,7 @@ func testInspectRefs(t *testing.T, kvo Opener) {
 		Namespace: ns,
 		Name:      name,
 		Size:      4 * mib,
+		Encodings: testEncodings(t, f.s, ns),
 	}
 
 	refs := make([]entity.ChunkRef, 4)
