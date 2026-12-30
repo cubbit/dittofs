@@ -20,9 +20,9 @@ const nonceLen = 16
 // attempt is abandoned. A try whose reply was lost recorded the intent, and
 // the store accepts the same intent again, so the next try succeeds.
 //
-// ponytail: a fixed count of tries back to back, with no pause and no
-// deadline. Bound the tries by the metadata deadline on the clock once the
-// pipeline's states carry deadlines.
+// ponytail: a fixed count of tries back to back, with no pause, all within
+// the metadata deadline. Pause between tries if a store is seen to refuse
+// intents for longer than three tries take.
 const intendTries = 3
 
 // errNamespaceMoved refuses a plan whose captured namespace is no longer the
@@ -76,13 +76,16 @@ func attempt(ctx context.Context, d Deps, p Pass, offers map[journal.FileID]jour
 	err = intend(ctx, d, p, a.tally, name)
 	if err == nil {
 		began := d.Clock.Now()
+		pctx, release := bounded(ctx, d.Clock, putDeadline(p.MaxAge, size), statePut)
 		// A closure, not the method value put.Attempt: the declared-interfaces
 		// check counts only a call as a use of a port's method.
-		if err = p.Flow.Upload(ctx, remote.Name(name), size, func(ctx context.Context, m remote.Meter) error {
+		err = p.Flow.Upload(pctx, remote.Name(name), size, func(ctx context.Context, m remote.Meter) error {
 			return put.Attempt(ctx, m)
-		}); err != nil {
+		})
+		release()
+		if err != nil {
 			a.tally.retry(statePut)
-			err = fmt.Errorf("offload: put block %x: %w", name, err)
+			err = fmt.Errorf("offload: put block %x: %w", name, past(pctx, err))
 		}
 		a.tally.observe(statePut, d.Clock.Now().Sub(began))
 	}
@@ -100,12 +103,17 @@ func attempt(ctx context.Context, d Deps, p Pass, offers map[journal.FileID]jour
 func intend(ctx context.Context, d Deps, p Pass, t *PipelineStats, name entity.BlockName) error {
 	began := d.Clock.Now()
 	defer func() { t.observe(stateIntent, d.Clock.Now().Sub(began)) }()
+	ctx, release := bounded(ctx, d.Clock, metadataDeadline, stateIntent)
+	defer release()
 	var err error
 	for range intendTries {
 		if err = d.Store.Intend(ctx, p.Namespace, name, p.Intent); err == nil {
 			return nil
 		}
 		t.retry(stateIntent)
+		if ctx.Err() != nil {
+			break
+		}
 	}
-	return fmt.Errorf("offload: record block %x's put intent, %d tries: %w", name, intendTries, err)
+	return fmt.Errorf("offload: record block %x's put intent: %w", name, past(ctx, err))
 }

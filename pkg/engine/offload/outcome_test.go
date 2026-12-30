@@ -266,6 +266,9 @@ func TestPipelineSeriesOfAPass(t *testing.T) {
 			t.Errorf("PipelineStateSeconds[%s] %+v, want one stay of no time: no port of it advanced the clock", state, st)
 		}
 	}
+	if want := map[string]time.Duration{"carve": 0, "assemble": 0, "put": putStay, "commit": commitStay}; !maps.Equal(got.StageBusy, want) {
+		t.Errorf("StageBusy %v, want %v: each stage's busy time, no other state's", got.StageBusy, want)
+	}
 	if len(got.PipelineRetries) != 0 || got.AttemptsAbandoned != 0 || got.IntentsAbandoned != 0 || got.IntentMissing != 0 || got.FailingFiles != 0 {
 		t.Errorf("series %+v, want no retry, nothing abandoned, no intent missing, no file failing", got)
 	}

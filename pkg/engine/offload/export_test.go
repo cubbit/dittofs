@@ -2,6 +2,7 @@ package offload
 
 import (
 	"iter"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/carver"
 	"github.com/cubbit/dittofs/pkg/journal"
@@ -28,3 +29,13 @@ func OnPlanned(p *Pass, fn func(carver.BlockPlan) error) { p.planned = fn }
 func Source(d Deps, p Pass, offers []journal.Offer, carried []carver.ChunkInfo) iter.Seq2[remote.Chunk, error] {
 	return source(d, p, offersByID(offers), carried)
 }
+
+// ErrDeadline fails a state that passed its deadline.
+var ErrDeadline = errDeadline
+
+// MetadataDeadline bounds the capture, a covering lookup, an intent and a
+// commit.
+const MetadataDeadline = metadataDeadline
+
+// PutDeadline bounds a put of size bytes under a maximum age.
+func PutDeadline(maxAge time.Duration, size int64) time.Duration { return putDeadline(maxAge, size) }

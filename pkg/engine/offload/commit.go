@@ -68,12 +68,14 @@ func commit(ctx context.Context, d Deps, p Pass, offers map[journal.FileID]journ
 	// pass reported until it does, so no read depends on a block whose
 	// material a destroy reported after the commit.
 	began := d.Clock.Now()
-	unlock, err := p.Guard(ctx, ids)
+	cctx, release := bounded(ctx, d.Clock, metadataDeadline, stateCommit)
+	defer release()
+	unlock, err := p.Guard(cctx, ids)
 	if err != nil {
 		a.tally.retry(stateCommit)
-		return fmt.Errorf("offload: the guards of block %x's files: %w", name, err)
+		return fmt.Errorf("offload: the guards of block %x's files: %w", name, past(cctx, err))
 	}
-	res, err := d.Store.Commit(ctx, bc)
+	res, err := d.Store.Commit(cctx, bc)
 	unlock()
 	a.tally.observe(stateCommit, d.Clock.Now().Sub(began))
 	if err != nil {
@@ -81,7 +83,7 @@ func commit(ctx context.Context, d Deps, p Pass, offers map[journal.FileID]journ
 		if errors.Is(err, entity.ErrNoIntent) {
 			a.tally.IntentMissing++
 		}
-		return fmt.Errorf("offload: commit block %x: %w", name, err)
+		return fmt.Errorf("offload: commit block %x: %w", name, past(cctx, err))
 	}
 	began = d.Clock.Now()
 	defer func() { a.tally.observe(stateMark, d.Clock.Now().Sub(began)) }()

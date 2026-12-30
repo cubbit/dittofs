@@ -87,9 +87,11 @@ type Flow interface {
 	Upload(ctx context.Context, name remote.Name, size int64, attempt func(ctx context.Context, m remote.Meter) error) error
 }
 
-// Clock is the node's time, which a tail's age is measured on.
+// Clock is the node's time, which a tail's age and each state's deadline are
+// measured on.
 type Clock interface {
 	Now() time.Time
+	After(d time.Duration) <-chan struct{}
 }
 
 // Deps is what a pass runs over: the ports the binding's engine fills.

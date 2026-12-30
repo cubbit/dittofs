@@ -260,10 +260,12 @@ func (c *carveState) cut(f File, o journal.Offer, start, stop int64, realEnd boo
 
 // covering is the covering lookup of [off, off+n) of file id.
 func (c *carveState) covering(ctx context.Context, id entity.FileID, off, n int64) ([]entity.Span, error) {
+	ctx, release := bounded(ctx, c.d.Clock, metadataDeadline, stateCarve)
+	defer release()
 	var out []entity.Span
 	for s, err := range c.d.Store.CoveringRecords(ctx, c.p.Share, id, off, n) {
 		if err != nil {
-			return nil, fmt.Errorf("offload: covering lookup of file %s: %w", id, err)
+			return nil, fmt.Errorf("offload: covering lookup of file %s: %w", id, past(ctx, err))
 		}
 		out = append(out, s)
 	}

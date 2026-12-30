@@ -62,7 +62,14 @@ type PipelineStats struct {
 	// IntentMissing is engine_intent_missing_total: the commits that found
 	// their intent gone.
 	IntentMissing int64
+	// StageBusy is each stage's busy time so far, carve, assemble, put and
+	// commit: engine_stage_busy_ratio is its growth over the reader's window,
+	// which the reader divides by.
+	StageBusy map[string]time.Duration
 }
+
+// stages are the states engine_stage_busy_ratio reports.
+var stages = map[string]bool{stateCarve: true, stateAssemble: true, statePut: true, stateCommit: true}
 
 // StateTime is one state's time, as a histogram's count and sum.
 type StateTime struct {
@@ -79,6 +86,12 @@ func (t *PipelineStats) observe(state string, d time.Duration) {
 	st.Count++
 	st.Total += d
 	t.PipelineStateSeconds[state] = st
+	if stages[state] {
+		if t.StageBusy == nil {
+			t.StageBusy = map[string]time.Duration{}
+		}
+		t.StageBusy[state] += d
+	}
 }
 
 // retry counts one failed try in state.
@@ -111,6 +124,12 @@ func (t *PipelineStats) add(b PipelineStats) {
 			t.PipelineRetries = map[string]int64{}
 		}
 		t.PipelineRetries[k] += n
+	}
+	for k, d := range b.StageBusy {
+		if t.StageBusy == nil {
+			t.StageBusy = map[string]time.Duration{}
+		}
+		t.StageBusy[k] += d
 	}
 	t.AttemptsAbandoned += b.AttemptsAbandoned
 	t.IntentsAbandoned += b.IntentsAbandoned

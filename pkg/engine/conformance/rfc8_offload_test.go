@@ -777,6 +777,41 @@ func TestRFC8A_RestartReoffer(t *testing.T) {
 	}
 }
 
+// RFC 8 §6.3 O6 poison file: one file among 10³ dirty files, written at 100
+// writes a second for 10 simulated minutes, fails every pass, and the others
+// offload all the same, its failed passes fewer than the backoff's bound.
+// The fixture refuses the offload pass until the offload source composes the
+// syncer and runs passes from the work scheduler; that change also hands the
+// row the source's failure count and the poisoned offer, and asserts the
+// file backed off alone, by name, in at most 24 passes with offload.retry_min
+// 1 s and offload.retry_max 60 s.
+func TestRFC8A_PoisonFileIsBackedOffAlone(t *testing.T) {
+	const (
+		files    = 1000
+		rate     = 100 // writes a second to the poisoned file
+		duration = 10 * time.Minute
+	)
+	f := offloadFixture(t)
+	ids := make([]entity.FileID, files)
+	for i := range ids {
+		_, ids[i] = f.File(fmt.Sprintf("f%d", i))
+		offWrite(t, f, ids[i], 0, pattern(pageSize, uint64(i)))
+	}
+	poison := ids[0]
+	for tick := time.Duration(0); tick < duration; tick += time.Second {
+		for w := range rate {
+			offWrite(t, f, poison, int64(w)*pageSize, pattern(pageSize, uint64(w)))
+		}
+		f.Clock.Advance(time.Second)
+		offPass(t, f)
+	}
+	for _, id := range ids[1:] {
+		if got, want := f.Offloaded(id), []entity.Extent{{Length: pageSize}}; !slices.Equal(got, want) {
+			t.Errorf("file %s: the journal marks %v, want %v: a poisoned file sank it", id, got, want)
+		}
+	}
+}
+
 // RFC 8 §6.3 O1's crash leg, over the real journal on a real directory and
 // the metadata store: a process crash in a pass's state leaves every extent
 // offloaded or Dirty, and readable, after the restart; a fresh pass then

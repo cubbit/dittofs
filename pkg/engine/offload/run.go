@@ -60,7 +60,7 @@ func run(ctx context.Context, d Deps, p Pass, t *PipelineStats) ([]workqueue.Res
 	var byID map[journal.FileID]journal.Offer
 	var cut map[journal.FileID]bool
 	began := d.Clock.Now()
-	c, err := capture(ctx, p)
+	c, err := capture(ctx, d.Clock, p)
 	t.observe(stateCapture, d.Clock.Now().Sub(began))
 	if err != nil {
 		t.retry(stateCapture)

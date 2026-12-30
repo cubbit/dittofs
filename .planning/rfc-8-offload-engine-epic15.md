@@ -1057,7 +1057,7 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
   block's size; a state past its deadline failing as one failure; the outcome per file (D11's count
   updated through `Failures`' methods, under its lock); the pipeline's series into `offload.Stats`, one field for each of epic 11's
   (`OffloadPasses`, `PipelineStateSeconds`, `PipelineRetries`, `AttemptsAbandoned`,
-  `IntentsAbandoned`, `FailingFiles`, `IntentMissing`, `StageBusy`), which epic 16 copies (D14); a root span per pass through `Deps.Tracer`. In
+  `IntentsAbandoned`, `FailingFiles`, `IntentMissing`, `StageBusy`), which epic 16 copies (D14), `StageBusy` kept as each stage's cumulative busy time, whose ratio over its window epic 16 computes; a root span per pass through `Deps.Tracer`. In
   `engine-offload` (epic 12's D9),
   `TestRFC8A_OffloadSurvivesACrashInEachState`, O1's crash leg over the real journal on a real
   directory and `kvstore`, with its entry in `test/engine/offload-known.yaml` (`fix: planned`, its
@@ -1100,9 +1100,19 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
   `entity.ErrNoIntent`, which moves to `entity` with an alias in `pkg/metadata`. `Deps.Tracer`
   opens `engine.offload_pass` with no attribute, so an unsampled span allocates nothing. The O1
   crash row's legs are subtests, each with its own entry under epic 16's issue, since the
-  journal plan's epic 9b issue is closed and the row fails at the syncer's refusal. Not built
-  yet, each waiting on a decision: the states' deadlines, the stage busy ratio, the fault table
-  per state and the O6 poison-file row over the scheduler.
+  journal plan's epic 9b issue is closed and the row fails at the syncer's refusal. Each state
+  whose calls take a context is bounded on the pass's clock: Capture, Carve's covering lookup,
+  Intent (its three tries together) and Commit by `metadataDeadline`, 30 s, a constant with a
+  `ponytail:` until a setting is asked for, and Put by `MaxAge` plus the block's charged size at
+  RFC 3 §2.4's 64 KiB/s floor. A hang inside the `OffloadMany` callback (a `report`, an offered
+  read, the fold) is not bounded until those journal ports take a context (a `decision:` at
+  `bounded`; RFC 8 O1 amended). `StageBusy` is each stage's cumulative busy time; epic 16 divides
+  by its window. The O6 poison-file row needs the offload source running passes from the
+  scheduler, which a test-local source would fake with nothing to hold it to the real one, so it
+  lands red in `engine-offload` under epic 16's issue, as the crash row does. The fault table's
+  failures past a bound, hangs and crashes in Carve's reads, Assemble and Mark, and the crash row's
+  carve, assemble, intent and put legs, wait on epic 16's fixture seams and on context-taking
+  journal ports.
 
 ## 7. Order of work
 
