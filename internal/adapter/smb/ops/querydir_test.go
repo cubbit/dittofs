@@ -645,7 +645,8 @@ func TestAQueryThatEndsAsItReads(t *testing.T) {
 }
 
 // A query whose pattern matches nothing reads no page once its time is out,
-// however many its directory has left: it ends by its call's deadline (RFC 24 §2.6).
+// however many its directory has left: it ends by its call's deadline (RFC 24 §2.6),
+// with the answer of one that found no room.
 func TestAQueryOutOfTimeReadsNoMore(t *testing.T) {
 	var names []string
 	for i := range leastPage + 1 {
@@ -659,8 +660,9 @@ func TestAQueryOutOfTimeReadsNoMore(t *testing.T) {
 		h := &Handlers{VFS: e, Replies: resources.NewWaitBudget("reply", 1<<20)}
 		_, err := h.queryDirectory(ctx, &core.Request{Call: f.call, State: f.state, Version: 0x0311},
 			queryDirectoryRequest{Class: ofNames, Flags: singleEntry, Persistent: f.id.Persistent, Volatile: f.id.Volatile, OutputBufferLength: 4096, Pattern: "z*"})
-		if !errors.Is(err, context.DeadlineExceeded) || e.reads != 1 {
-			t.Errorf("the query answers %v after %d pages, want its deadline's end after the page it was at", err, e.reads)
+		status, _, _, _ := errorTable().Map(err, &core.Op{Code: wire.CommandQueryDirectory}, 0x0311)
+		if status != 0xC000009A || e.reads != 1 {
+			t.Errorf("the query is answered %#x (%v) after %d pages, want STATUS_INSUFFICIENT_RESOURCES after the page it was at", uint32(status), err, e.reads)
 		}
 	})
 }
@@ -797,9 +799,9 @@ func TestAnAnswerHoldsNoPage(t *testing.T) {
 // and the query after it goes on from there.
 func TestAnAnswerKeepsSoMuchAtMost(t *testing.T) {
 	const most, page = 8 << 20, 1 << 20 // what it keeps, and what the largest page is charged as it is read
-	names := make([]string, 8_000)
+	names := make([]string, 6_300)      // of the longest name, a page more than an answer keeps
 	for i := range names {
-		names[i] = fmt.Sprintf("%0250d", i)
+		names[i] = fmt.Sprintf("%0255d", i)
 	}
 	f := newDirectory(t, memory.New, names...)
 	m := &metered{Service: f.calls, begins: "0", budget: resources.NewWaitBudget("reply", 64<<20)}
