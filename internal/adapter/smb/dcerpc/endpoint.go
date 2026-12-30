@@ -56,6 +56,9 @@ type Interface struct {
 	// State makes what an open pipe keeps between its calls, each of which finds
 	// it in its core.Request's State; they run one at a time. nil: it keeps nothing.
 	State func(Client) any
+	// Wrote, where set, is given State's value as each Write returns, to drop what
+	// is kept for the calls of that Write alone.
+	Wrote func(state any)
 }
 
 // ErrorTable maps an interface's errors to the statuses of its faults: core's
@@ -174,6 +177,9 @@ func (e *Endpoint) Write(ctx context.Context, c vfs.Call, b []byte) error {
 		return ctx.Err()
 	}
 	defer func() { e.turn <- struct{}{} }()
+	if e.iface.Wrote != nil {
+		defer e.iface.Wrote(e.state)
+	}
 	if err := ctx.Err(); err != nil {
 		return err // both were ready, and select took either
 	}

@@ -1,6 +1,7 @@
 package dcerpc_test
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -704,6 +705,56 @@ func TestEnumerationNeverOverrunsTheRoom(t *testing.T) {
 	if fits == 0 {
 		t.Fatalf("no share is listed in %d bytes", most)
 	}
+}
+
+// The enumerations of one write are answered from one list of the service's, a
+// refusal of it included, and the next write's from another. Nothing keeps the
+// list once the write returns.
+func TestAWritesEnumerationsShareOneList(t *testing.T) {
+	s, ids := serving(t, "first", "second")
+	faults := vfstest.Faults(s)
+	i := srvsvc.New(faults)
+	var kept any
+	state := i.State
+	i.State = func(c dcerpc.Client) any { kept = state(c); return kept }
+	p := dial(t, i, signedIn(s))
+	ask, err := ndr.Marshal(enumAt(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := append(le.AppendUint32(nil, uint32(len(ask))), 0, 0, opEnum, 0)
+	three := bytes.Repeat(pduOf(typeRequest, append(body, ask...)), 3)
+	write := func(what string, status uint32, names ...string) {
+		t.Helper()
+		p.write(three)
+		if !reflect.ValueOf(kept).Elem().IsZero() {
+			t.Errorf("%s: once the write returned its pipe keeps %+v, want nothing", what, kept)
+		}
+		all := answers(t, p.drain())
+		if len(all) != 3 {
+			t.Fatalf("%s: %d answers to three calls", what, len(all))
+		}
+		for i, a := range all {
+			var got srvs.ShareEnumResponse
+			decode(t, a.stub, &got)
+			if list := listed(t, &got); got.Return != status || !slices.Equal(list, names) {
+				t.Errorf("%s: call %d is answered %d and %q, want %d and %q", what, i+1, got.Return, list, status, names)
+			}
+		}
+	}
+	unavailable := func() { faults.Fail(vfs.OpListShares, vfs.ErrUnavailable) }
+
+	faults.Hold(vfs.OpListShares).Release() // the first call passes
+	unavailable()                           // and a second would fail
+	write("a write", success, "first", "second")
+	if got := faults.Disarm(); len(got) != 1 {
+		t.Error("the write's enumerations listed the shares more than once")
+	}
+	s.RemoveShare(t, ids[0])
+	write("a write after a share went", success, "second")
+	unavailable()
+	write("a write whose list is refused", internalError)
+	write("a write after it", success, "second")
 }
 
 // The server's name is the one it has at each call.

@@ -122,6 +122,21 @@ func (m *shareEnumReply) IsZero() bool {
 	return m.shares == nil && m.level|m.total|m.resume|m.status == 0
 }
 
+// list is the answer of the service to a Write's first enumeration, which answers
+// the others of that Write too, a refusal as much as shares. The next Write asks
+// again, so that a change of a share or of its policy shows then. A Write's calls
+// are one caller's, so the list is no other's.
+//
+// decision: its bytes are charged to nobody, as those of no answer of the
+// service are. It is as long as the installation's shares, and a pipe has one at
+// most, while its Write runs. Overturned if a service answers a list that a
+// client can make longer.
+type list struct {
+	asked  bool
+	shares []vfs.ShareInfo
+	err    error
+}
+
 // shareEnumAll lists the shares the caller is listed, from the resume handle
 // on, as many as the client and the pipe have room for. The handle is the
 // index of the next share, so a share made or removed between two calls may be
@@ -140,12 +155,16 @@ func (s service) shareEnumAll(ctx context.Context, r *core.Request, q shareEnumR
 		reply.status = dcerpc.StatusAccessDenied
 		return reply, nil
 	}
-	shares, err := s.svc.ListShares(ctx, r.Call, "")
-	if err != nil {
+	all := r.State.(*list)
+	if !all.asked {
+		all.shares, all.err = s.svc.ListShares(ctx, r.Call, "")
+		all.asked = true
+	}
+	if all.err != nil {
 		reply.status = dcerpc.StatusInternalError
 		return reply, nil
 	}
-	left := shares[min(int64(q.resume), int64(len(shares))):]
+	left := all.shares[min(int64(q.resume), int64(len(all.shares))):]
 	reply.shares = left[:fitting(left, q)]
 	reply.total = uint32(len(left)) //nolint:gosec // an installation's shares, far below 1<<32
 	switch {
