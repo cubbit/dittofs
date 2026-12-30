@@ -1247,9 +1247,10 @@ bound the answer is `STATUS_INSUFFICIENT_RESOURCES`, except that
 **Null and guest sessions run one write at a time.** On one connection, a `WRITE`
 or transceive on a pipe of a null or guest session waits, until its own deadline,
 for the one that runs on another of their pipes. So what their calls run at once
-does not grow with the pipes they open. One that waits keeps its credits and its
-place among the connection's requests, as one that waits for its own pipe does. A
-signed-in session's waits for its own pipe alone.
+does not grow with the pipes they open. One that waits, for its own pipe too, is a
+request still running: after 1 s it goes pending, and its interim grants its
+credits (§3.3). At its deadline it is answered `STATUS_INSUFFICIENT_RESOURCES`,
+with none of its bytes taken. A signed-in session's waits for its own pipe alone.
 
 **One write lists the shares once.** The `NetShareEnumAll` calls that one `WRITE`
 or transceive completes are answered from one `ListShares`, a refusal of it

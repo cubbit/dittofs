@@ -576,7 +576,10 @@ the reverse:
 
 Waits are entered only at the connection's flow control (step 2), the receive
 pool, the connection's status wait (step 4), the reply pool and the engine's
-waits (step 8). Every other pool refuses
+waits (step 8), and, for a write on an SMB named pipe, at that pipe's turn and
+then at the one the connection's null and guest sessions share
+([RFC 22 §5.2](rfc-22-smb.md#5.2%20IPC%24%20and%20the%20RPC%20services)): the write that runs waits for no other
+request, so no cycle runs through either. Every other pool refuses
 at once, so it adds no edge to a wait graph, and **MAY** be charged at any
 point: connection state at a session, the hold pool, the share cap and open
 state. A wait **MUST NOT** be entered while holding a reservation later in this
