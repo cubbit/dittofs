@@ -100,7 +100,7 @@ A section cited with no RFC named is RFC 22's.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R1 | smbtorture runs its `smb2.*` list against the node | MUST | §18 (release goal) | T15.3 |
-| R2 | Every smbtorture test §18 names is run. `rpc.srvsvc`, `rpc.wkssvc`, `rpc.witness` and `smb2.persistent-open` have no line today. `smb2.notify.mask-change`, which §18 expects to fail, never ends instead, so it is left out with that reason (D5) | MUST | §18 (its rows, "Tests expected to fail" and suites) | T15.3 |
+| R2 | Every smbtorture test §18 names is run. `rpc.srvsvc`, `rpc.wkssvc` and `rpc.witness` have no line today. `smb2.persistent-open` is not in the smbtorture the image pins, 4.22.6, which answers an unknown name with no result, so it gets its line when the pin moves, as `smb2.notify.security` does. `smb2.notify.mask-change`, which §18 expects to fail, never ends instead, so it is left out with that reason (D5) | MUST | §18 (its rows, "Tests expected to fail" and suites) | T15.3 |
 | R3 | smbtorture's Kerberos option runs, the re-authentication tests with it | MUST | §18 (release goal, suites) | T15.4 |
 | R4 | WPTS runs the file server's MS-SMB2 and MS-FSA cases, those that need a domain in one | MUST | §18 (release goal, and its words on "the domain join") | T15.5, T15.6 |
 | R5 | The platform clients, Linux's at 3.1.1 and at 2.1, macOS's and Windows's own, each run their workloads over a mount | MUST | §18 (release goal) | T15.8, T15.9 |
@@ -186,7 +186,7 @@ test/harness/fixture/kerberos.go               T15.4            {user2}'s princi
 test/harness/fixture/proc_windows.go           T15.9            dfs asked to stop on Windows
 test/harness/run/subunit.go                    T15.3            rpc.* names kept as they are
 test/smb-conformance/shares.yaml               T15.2            v2's names, noperm (D5 to D7)
-test/smb-conformance/smbtorture/tests.txt      T15.3            four lines in, one out (R2, D5)
+test/smb-conformance/smbtorture/tests.txt      T15.3            three lines in, one out (R2, D5)
 test/smb-conformance/smbtorture/known.yaml     T15.3            written for v2
 test/smb-conformance/smbtorture/baseline-results.md  T15.3      written again with `dt known baseline`
 test/smb-conformance/smbtorture/known-kerberos.yaml  T15.4      written for v2
@@ -245,14 +245,14 @@ docs/internals/rfcs/rfc-29-test-harness.md     T15.1, T15.2,    §4.2: `encrypti
 - **Covers:** R1, R2, R9, R10, R11, R12, R22.
 - **Deliverables:**
   - The suite on `badger`, out of CI's filter and blocking (D2, D3), and RFC 29 §4.3's sentence on the profile conformance runs on. The step of `tests.yml` that gives a fixture's server a disk set aside up front, for the SMB cells on Linux too.
-  - `--option=torture:user2name={user2}` and its password, for the tests that need a second user: `smb2.session.bind_different_user`, an entry of T5.6's until it lands, and `smb2.durable-open.reopen6`, which E10's document leaves to this suite. The first run says whether the pinned version has it.
-  - Four lines in `tests.txt` and one out (R2, D5), and `subunit.go` keeping an `rpc.` name as it is: today it puts `smb2.` before every name that lacks it.
+  - `--option=torture:user2name={user2}` and its password, for the tests that need a second user: `smb2.session.bind_different_user`, an entry of T5.6's until it lands, and `smb2.durable-open.reopen6`, which E10's document leaves to this suite and 4.22.6 doesn't have: it runs, in `smb2.durable-open`, once the pin moves.
+  - Three lines in `tests.txt` and one out (R2, D5), and `subunit.go` keeping an `rpc.` name as it is. Today it puts `smb2.` before every name that lacks it, and cuts a name at its first space, which would give every test of the group `srvsvc (admin access)` one name.
   - `known.yaml` written from the first runs: §18's list by name; Witness; D6's two; the tests of a null or guest session that asks for a key, which RFC 22 §4.1 gives none, naming #8738; the `smb2.ioctl` tests E13 listed on #8748 and the calls of `rpc.srvsvc` that RFC 22 §5.2 declines (§9, point 1); every other failure by D4. Consumed by T16.3.
   - The time each line and shard takes, and `shards:` set from it.
 - **Acceptance criteria:**
   - Three runs in a row on `develop` grade green, inside the time a pull request's cell may take. A test that fails in some of them is `intermittent`, with its issue.
   - No entry keeps a v1 reason, and the issue of every planned entry is open.
-  - Every test §18 names is run, or is out of the list for D5's reason.
+  - Every test §18 names is run, or is out of the list with its reason there: it never ends (D5), or the pinned smbtorture doesn't have it (R2).
 - **Tests:** the cell itself. In dt's `unit` tests: an `rpc.srvsvc` result read under its own name, beside an `smb2.` one (catches the prefix that would hide it from the list).
 - **Estimate:** 120 lines hold several hundred tests, and how many fail is not known. A crash of the server is a defect fixed first, outside this figure, and reported by the project's private route when a client can cause it.
 
