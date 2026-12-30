@@ -625,7 +625,6 @@ func entry(next uint32, name, value string) []byte {
 // the next query of the open goes on after them, unless it says where to start.
 func TestAScanOfTheExtendedAttributes(t *testing.T) {
 	const overflow, noMore, nonexistent, tooSmall = 0x80000005, 0x80000012, 0xC0000051, 0xC0000023
-	const restart, single, index = 1, 2, 4
 	one, two := entry(0, "EAONE", "VALUE1"), entry(0, "SECONDEA", "ValueTwo")
 	both := append(entry(20, "EAONE", "VALUE1"), two...)
 	f := newAnswered(t)
@@ -638,16 +637,16 @@ func TestAScanOfTheExtendedAttributes(t *testing.T) {
 		{44, 0, 0, overflow, one},
 		{44, 0, 0, 0, two},
 		{44, 0, 0, noMore, nil},
-		{45, 0, restart, 0, both},
+		{45, 0, restartScan, 0, both},
 		{45, 0, 0, noMore, nil},
-		{45, 0, restart | single, 0, one},
-		{45, 0, single, 0, two},
-		{45, 0, single, noMore, nil},
-		{45, 2, index, 0, two},
-		{45, 1, index | restart, 0, both},
-		{45, 3, index, noMore, nil},
-		{45, 0, index, nonexistent, nil},
-		{45, 4, index, nonexistent, nil},
+		{45, 0, restartScan | returnSingleEntry, 0, one},
+		{45, 0, returnSingleEntry, 0, two},
+		{45, 0, returnSingleEntry, noMore, nil},
+		{45, 2, indexSpecified, 0, two},
+		{45, 1, indexSpecified | restartScan, 0, both},
+		{45, 3, indexSpecified, noMore, nil},
+		{45, 0, indexSpecified, nonexistent, nil},
+		{45, 4, indexSpecified, nonexistent, nil},
 	} {
 		status, body := f.asks(t, 0x0311, ask{kind: ofFile, class: 15, room: c.room, index: c.index, flags: c.flags})
 		if status != c.want || c.info != nil && !bytes.Equal(body, infoBody(c.info)) {
@@ -659,11 +658,10 @@ func TestAScanOfTheExtendedAttributes(t *testing.T) {
 // A scan goes on after the attribute it answered last, whatever was set before
 // that one or removed since, itself included.
 func TestAScanGoesOnFromTheLastName(t *testing.T) {
-	const single = 2 // SL_RETURN_SINGLE_ENTRY
 	f := newDescribed(t)
 	f.carries(t, "b", "2")
 	f.carries(t, "c", "3")
-	next := ask{kind: ofFile, class: 15, room: wholeRoom, flags: single}
+	next := ask{kind: ofFile, class: 15, room: wholeRoom, flags: returnSingleEntry}
 	for _, c := range []struct {
 		change      func()
 		name, value string
@@ -713,10 +711,7 @@ func TestAQueryReadsTheValuesItAnswers(t *testing.T) {
 	for _, name := range []string{"a", "b", "c", "d"} {
 		f.carries(t, name, value)
 	}
-	const (
-		restart, single = 1, 2 // SL_RESTART_SCAN and SL_RETURN_SINGLE_ENTRY
-		oneEntry        = 8 + 1 + 1 + 3000
-	)
+	const oneEntry = eaHead + 1 + 1 + 3000
 	for _, c := range []struct {
 		name          string
 		a             ask
@@ -725,7 +720,7 @@ func TestAQueryReadsTheValuesItAnswers(t *testing.T) {
 	}{
 		{"FullEa into two entries", ask{class: 15, room: 2*oneEntry + 2}, 0x80000005, 3, 6000},
 		{"the next", ask{class: 15, room: wholeRoom}, 0, 2, 6000},
-		{"the first alone", ask{class: 15, room: wholeRoom, flags: restart | single}, 0, 1, 3000},
+		{"the first alone", ask{class: 15, room: wholeRoom, flags: restartScan | returnSingleEntry}, 0, 1, 3000},
 		{"one by name", ask{class: 15, room: wholeRoom, input: getEAs("c", "none")}, 0, 4, 3000},
 		{"Ea", ask{class: 7, room: 4}, 0, 4, 0},
 	} {
@@ -741,10 +736,7 @@ func TestAQueryReadsTheValuesItAnswers(t *testing.T) {
 // answer is made; a budget with no room refuses the query with no value read. A
 // short answer is not charged. RFC 24 §3.3.
 func TestALongAnswerIsChargedBeforeItIsRead(t *testing.T) {
-	const (
-		restart, single = 1, 2             // SL_RESTART_SCAN and SL_RETURN_SINGLE_ENTRY
-		length          = 8 + 1 + 1 + 5000 // an entry of 5000 bytes named by one
-	)
+	const length = eaHead + 1 + 1 + 5000 // an entry of 5000 bytes named by one
 	f := newDescribed(t)
 	f.carries(t, "a", strings.Repeat("v", 5000))
 	f.carries(t, "b", strings.Repeat("v", 5000))
@@ -755,8 +747,8 @@ func TestALongAnswerIsChargedBeforeItIsRead(t *testing.T) {
 		ceiling int64
 		held    int64 // as the values are read; -1 where none is
 	}{
-		{"the first", ask{flags: restart | single}, 2 * length, 2 * length},
-		{"the first, a byte short", ask{flags: restart | single}, 2*length - 1, -1},
+		{"the first", ask{flags: restartScan | returnSingleEntry}, 2 * length, 2 * length},
+		{"the first, a byte short", ask{flags: restartScan | returnSingleEntry}, 2*length - 1, -1},
 		{"one by name", ask{input: getEAs("b")}, 2 * length, 2 * length},
 		{"one by name, a byte short", ask{input: getEAs("b")}, 2*length - 1, -1},
 		{"a short one by name", ask{input: getEAs("s")}, 1, 0},
@@ -884,8 +876,7 @@ func TestExtendedAttributesByName(t *testing.T) {
 	if status, body := f.asks(t, 0x0311, a); status != 0x80000005 || !bytes.Equal(body, infoBody(entry(0, "b", "upper"))) {
 		t.Errorf("into %d bytes: status %#x and % x, want STATUS_BUFFER_OVERFLOW and the first", a.room, uint32(status), body)
 	}
-	const single = 2 // SL_RETURN_SINGLE_ENTRY
-	a.room, a.flags = wholeRoom, single
+	a.room, a.flags = wholeRoom, returnSingleEntry
 	if status, body := f.asks(t, 0x0311, a); status != 0 || !bytes.Equal(body, infoBody(entry(0, "b", "upper"))) {
 		t.Errorf("a single entry: status %#x and % x, want success and the first", uint32(status), body)
 	}
