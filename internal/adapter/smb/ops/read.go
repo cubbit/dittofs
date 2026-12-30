@@ -33,11 +33,11 @@ func (x *readRequest) DecodeWire(b []byte, v uint32) (int, error) {
 
 // readMessage is MS-SMB2 2.2.19's READ request, whose Buffer a client sends one
 // byte of with no channel information in it. Its Flags ask for an unbuffered or
-// a compressed read, which a server may leave unanswered.
+// a compressed read, which a server may leave unanswered on a file.
 type readMessage struct {
 	_                uint16 `smb2:"size=49"`
 	_                uint8  // Padding
-	_                uint8  // Flags
+	Flags            uint8
 	Length           uint32
 	Offset           uint64
 	FileIDPersistent uint64
@@ -49,6 +49,9 @@ type readMessage struct {
 	_                uint16 // ReadChannelInfoLength
 	_                uint8  // Buffer
 }
+
+// flagReadUnbuffered is SMB2_READFLAG_READ_UNBUFFERED, which 3.0.2 brought.
+const flagReadUnbuffered = 0x01
 
 // readResponse is MS-SMB2 2.2.20's READ response, its data lent to the reply.
 type readResponse struct {
@@ -109,28 +112,46 @@ func readBound(_ *core.Request, a *readRequest, room int) (int, bool) {
 	return readFixed + max(n, 1), true
 }
 
+// readAnswer is a READ's reply: its response, or, for one that parked and ended
+// without data, nothing beside the status it ended with.
+type readAnswer struct {
+	readResponse
+}
+
+// EncodeWire appends the response, unless x parked and ended with no answer: only
+// then does it hold a buffer whose bytes are nil.
+func (x *readAnswer) EncodeWire(v uint32, out *resources.Buf) error {
+	if x == nil || x.Data != nil && x.Data.B == nil {
+		return nil
+	}
+	return x.readResponse.EncodeWire(v, out)
+}
+
 // read answers READ: one Read of the open, into a buffer of the read pool which
 // the reply lends its client (MS-SMB2 3.3.5.12).
-func (h *Handlers) read(ctx context.Context, r *core.Request, a readRequest) (readResponse, error) {
+func (h *Handlers) read(ctx context.Context, r *core.Request, a readRequest) (readAnswer, error) {
 	s := r.State.(*protocol.State)
 	if a.Sent > maxTransfer || !s.Pays(uint64(a.Sent)) {
-		return readResponse{}, fmt.Errorf("%w: a READ of %d bytes, past MaxReadSize or its CreditCharge", core.ErrDecode, a.Sent)
+		return readAnswer{}, fmt.Errorf("%w: a READ of %d bytes, past MaxReadSize or its CreditCharge", core.ErrDecode, a.Sent)
 	}
 	o, err := openOf(s, wire.FileID{Persistent: a.FileIDPersistent, Volatile: a.FileIDVolatile})
 	if err != nil {
-		return readResponse{}, err
+		return readAnswer{}, err
+	}
+	if o.Pipe != nil {
+		return readPipe(r, o.Pipe, &a)
 	}
 	off, err := fileOffset(a.Offset, a.Sent)
 	if err != nil {
-		return readResponse{}, err
+		return readAnswer{}, err
 	}
 	buf := protocol.ReadBuffer(h.Reads, int(a.Length))
 	rd, err := h.VFS.Read(ctx, r.Call, o.Ref, off, buf.B)
 	if err = a.refused(off, rd, err); err != nil {
 		buf.Release()
-		return readResponse{}, afterCall(s, o, err)
+		return readAnswer{}, afterCall(s, o, err)
 	}
-	return readResponse{Data: protocol.Lend(buf, rd.N)}, nil
+	return readAnswer{readResponse{Data: protocol.Lend(buf, rd.N)}}, nil
 }
 
 // refused is why the READ of off that the service answered rd and failed is no

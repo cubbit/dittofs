@@ -226,6 +226,9 @@ func (h *Handlers) queryInfo(ctx context.Context, r *core.Request, a queryInfoRe
 	if err != nil {
 		return queryInfoAnswer{}, err
 	}
+	if o.Pipe != nil {
+		return queryInfoAnswer{}, fmt.Errorf("%w: a QUERY_INFO on a named pipe", core.ErrNotSupported)
+	}
 	if a.OutputBufferLength > maxTransfer || !s.Pays(max(uint64(len(a.Input)), uint64(a.OutputBufferLength))) {
 		return queryInfoAnswer{}, fmt.Errorf("%w: a QUERY_INFO of %d bytes, past MaxTransactSize or its CreditCharge", core.ErrDecode, a.OutputBufferLength)
 	}

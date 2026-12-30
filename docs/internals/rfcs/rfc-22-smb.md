@@ -3822,7 +3822,8 @@ sends early rather than refuse, to `STATUS_INTERNAL_ERROR`; `ErrTooManyPending`
 to `STATUS_INSUFFICIENT_RESOURCES`; `ErrDecode` to `STATUS_INVALID_PARAMETER`,
 in a row naming no command or dialect, which RFC 20 §4.7's `NewErrorTable`
 demands of every table; `ErrCancelled` to `STATUS_CANCELLED` (MS-SMB2
-3.3.5.16), in a row naming no command or dialect, which its `NewOpTable`
+3.3.5.16), which also ends a parked pipe `READ` whose pipe closes, in a row
+naming no command or dialect, which its `NewOpTable`
 demands of a table that holds; `ErrDraining` and `ErrMoved`, unless the
 request already had its interim, to an interim `STATUS_PENDING` that grants the request's credits, and the credits of the
 chain members after it, which do not run and of which `core` reads only the

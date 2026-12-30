@@ -94,8 +94,8 @@ type ioctls map[uint32]ioctl.Row
 //
 // decision: a file's control code on a named pipe is STATUS_NOT_SUPPORTED,
 // refused here so that none reaches the service with a pipe's open, which has
-// no file. Overturned for a code MS-SMB2 answers otherwise there, whose row
-// says Any and whose handler looks.
+// no file, and so is a pipe's on a file. Overturned for a code MS-SMB2 answers
+// otherwise there, whose row says Any and whose handler looks.
 func (t ioctls) run(ctx context.Context, r *core.Request, a ioctlRequest) (ioctlAnswer, error) {
 	if a.Flags != flagFSCTL {
 		return ioctlAnswer{}, fmt.Errorf("%w: an IOCTL of flags %#x", core.ErrNotSupported, a.Flags)
@@ -116,8 +116,8 @@ func (t ioctls) run(ctx context.Context, r *core.Request, a ioctlRequest) (ioctl
 	if !s.Pays(max(sent, asked)) {
 		return ioctlAnswer{}, fmt.Errorf("%w: an IOCTL whose CreditCharge does not cover it", core.ErrDecode)
 	}
-	if code.Names == ioctl.File && s.Tree.Pipe {
-		return ioctlAnswer{}, fmt.Errorf("%w: a file's control code %#x on a named pipe", core.ErrNotSupported, a.CtlCode)
+	if code.Names == ioctl.File && s.Tree.Pipe || code.Names == ioctl.Pipe && open.Pipe == nil {
+		return ioctlAnswer{}, fmt.Errorf("%w: control code %#x on an open of another kind", core.ErrNotSupported, a.CtlCode)
 	}
 	out, err := code.Run(ctx, r, ioctl.Call{Open: open, Input: a.Input, Room: a.MaxOutputResponse})
 	if err != nil {

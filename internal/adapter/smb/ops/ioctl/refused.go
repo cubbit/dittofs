@@ -24,7 +24,6 @@ var refused = map[uint32]Row{
 	0x000601B0: {Names: Nothing, Run: noReferral}, // FSCTL_DFS_GET_REFERRALS_EX
 
 	0x001401FC: {Names: Nothing, Run: refuse}, // FSCTL_QUERY_NETWORK_INTERFACE_INFO
-	0x00110018: {Names: Nothing, Run: refuse}, // FSCTL_PIPE_WAIT
 
 	// No call turns a file into a symbolic link or back, and a delete and a
 	// create in its place would be another file.

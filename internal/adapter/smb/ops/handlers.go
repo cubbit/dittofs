@@ -25,6 +25,8 @@ type Handlers struct {
 	// Replies is the reply budget, which a handler charges with chargeBeside for
 	// a long answer it builds beside its reply's own buffer.
 	Replies *resources.WaitBudget
+
+	pipes pipes // those of IPC$, which Table sets
 }
 
 // chargeBeside charges the reply budget for n bytes a handler is about to hold

@@ -17,6 +17,8 @@ type Handlers struct {
 	// Installation is the installation's ID, which the server answers as its
 	// GUID.
 	Installation [16]byte
+	// Pipe reports whether IPC$ serves a pipe of that name.
+	Pipe func(name string) bool
 }
 
 // Call is an IOCTL as its control code's handler reads it.
@@ -36,6 +38,8 @@ const (
 	File
 	// Any is an open, a named pipe's too.
 	Any
+	// Pipe is an open of a named pipe, and never of a file.
+	Pipe
 )
 
 // Row is one control code: what it names, the most bytes it answers, and its
@@ -69,6 +73,9 @@ func Table(h *Handlers) map[uint32]Row {
 		0x0009009C: {Names: File, Output: objectIDLen, Run: h.objectID},                             // FSCTL_GET_OBJECT_ID
 		0x000900C0: {Names: File, Output: objectIDLen, Run: h.objectID},                             // FSCTL_CREATE_OR_GET_OBJECT_ID
 		0x00144064: {Names: File, Output: snapshotListLen, Run: h.snapshots},                        // FSCTL_SRV_ENUMERATE_SNAPSHOTS
+		0x00110018: {Names: Nothing, Run: h.pipeWait},                                               // FSCTL_PIPE_WAIT
+		0x0011C017: {Names: Pipe, Output: maxTransceive, Run: transceive},                           // FSCTL_PIPE_TRANSCEIVE
+		0x0011400C: {Names: Pipe, Output: maxTransceive, Run: peek},                                 // FSCTL_PIPE_PEEK
 	}
 	maps.Copy(t, refused)
 	return t

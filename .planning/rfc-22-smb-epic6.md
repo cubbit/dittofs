@@ -135,12 +135,12 @@ The rules are those of [the SMB plan's §1.5](rfc-22-smb-plan.md#15-general-rule
 |---|-------------|------|--------|----------|
 | R15 | SMB handlers move bytes and know nothing of DCE/RPC; `smb/dcerpc/` imports no SMB package. | invariant | RFC 20 §3.1 | T6.2, T6.3 |
 | R16 | Each RPC interface is an `OpTable` keyed by opnum. | invariant | RFC 20 §3.1 | T6.2 |
-| R17 | `IPC$` serves pipes for exactly srvsvc, wkssvc and lsarpc; every call not in §5.2's table is `DCERPC_FAULT_OP_RNG_ERROR`. | invariant | RFC 22 §5.2 | T6.2, T6.3 |
+| R17 | `IPC$` serves pipes for exactly srvsvc, wkssvc and, from T6.5 on, lsarpc; every call not in §5.2's table is `DCERPC_FAULT_OP_RNG_ERROR`. | invariant | RFC 22 §5.2 | T6.2, T6.3 |
 | R18 | A `READ` of an empty pipe is parked with at most a small-class reply, and returns what fits as a short read with `STATUS_SUCCESS`, the rest left for the next `READ`. | invariant | RFC 22 §3.3 | T6.3 |
 | R19 | Past 511 pending requests on a connection a new one is `STATUS_INSUFFICIENT_RESOURCES` at once, parked ones counted. | bound | RFC 22 §3.3, §18 | T6.3 |
 | R20 | A transceive or a peek that leaves data behind answers `STATUS_BUFFER_OVERFLOW`, which is not a failure in a chain. | invariant | RFC 22 §16.5 | T6.3 |
 | R29 | A session that ends has its trees removed, and with them its pipes. | MUST | RFC 22 §4.1 | T6.1b, T6.3 |
-| R30 | A pipe wait never parks: the three pipes are always available, and any other name is not found. | invariant | RFC 22 §5.2; MS-SMB2 3.3.5.15.10 | T6.3 |
+| R30 | A pipe wait never parks: the pipes served (R17) are always available, and any other name is not found. | invariant | RFC 22 §5.2; MS-SMB2 3.3.5.15.10 | T6.3 |
 | R21 | The parked pipe `READ` row. | test row | RFC 22 §16.6 | T6.3 |
 
 ### 3.3 The services
@@ -464,15 +464,17 @@ internal/adapter/smb/dcerpc/
 - **Deliverables:** the endpoint field on `protocol.Open`, which is what tells a pipe; what E7's
   `CREATE`, `READ`, `WRITE`, `CLOSE` and `FLUSH` rows dispatch to, the branches written by whichever
   of the two merges second (O6); the parked `READ`; the three control codes; D9's bounds; the pipes
-  ended by `Trees.Remove` and `RemoveAll`.
+  ended by `Trees.RemoveAll`, and by a `TREE_DISCONNECT` through T6.1c's `closeAll`, `Trees.Remove`
+  closing none. srvsvc and wkssvc are served; lsarpc joins them with T6.5.
 - **Acceptance criteria:**
-  - A pipe name outside the three is `STATUS_OBJECT_NAME_NOT_FOUND`, in a `CREATE` and a pipe wait, as
-    is a malformed one in a wait. A wait with a `FileId` other than all-ones is
-    `STATUS_INVALID_PARAMETER`: E13's T13.1 owns that check for every such code, and T6.3 makes it for
+  - The name of a pipe that is not served, lsarpc's until T6.5, is `STATUS_OBJECT_NAME_NOT_FOUND`, in a
+    `CREATE` and a pipe wait, as is a malformed one in a wait. A wait with a `FileId` other than
+    all-ones is `STATUS_INVALID_PARAMETER`: E13's T13.1 owns that check for every such code, and T6.3 makes it for
     the wait only if it merges first.
   - A peek answers at once, on an empty pipe too: connected, the bytes waiting, no message count, and
     what fits of the bytes, which stay.
-  - Parked `READ`s of one pipe are answered in the order they arrived.
+  - Parked `READ`s of one pipe are answered in the order they reached the pipe, which is the client's
+    where it waits for one to be parked before it sends the next.
   - `CANCEL`, `CLOSE`, a disconnect, a `LOGOFF`, a failed re-authentication, the connection's end
     and a drain each end a parked `READ` once; the last two answer nothing (RFC 22 §16.5).
   - However a pipe ends, its bytes return to the pool and its place to the connection.
@@ -480,14 +482,15 @@ internal/adapter/smb/dcerpc/
   - The §16.6 row over loopback (R21): catches an overflow status on a parked `READ`.
   - 514 pipes over loopback, a `READ` on each, as smbtorture does: 511 park and each one after is
     refused. Catches a pipe cap of 512, or a ceiling that skips parked requests.
-  - A `WRITE` landing between a `READ`'s look at the pipe and its park, forced by a gate: catches a
-    `READ` nobody wakes.
+  - A `WRITE` landing while a `READ` that found the pipe empty is being put off, forced by a gate on
+    its interim: catches a `READ` nobody wakes. The look and the joining of those that wait are one
+    step under the pipe's lock.
   - A `CANCEL` racing the reply, under `-race`: catches two answers, or reply bytes lost with the
     cancelled `READ`.
   - A transceive with an output buffer shorter than the reply, then a `READ` of the rest, and a
     related member after it: catches a tail dropped, or a chain ended by the overflow.
-  - A pipe wait on each of the three with no timeout, on an unknown and a cut name, and with a real
-    `FileId`: catches a wait that parks for ever.
+  - A pipe wait on each pipe served, lsarpc from T6.5 on, with no timeout, on an unknown and a cut name,
+    and with a real `FileId`: catches a wait that parks for ever.
   - A peek shorter than the reply, then a `READ` of all of it: the overflow and the full count.
     Catches a peek that takes bytes.
   - Fuzz the pipe wait's input: no panic, and no name read past the input.
@@ -507,8 +510,8 @@ internal/adapter/smb/dcerpc/
 - **Track:** B. **Depends on:** T6.2; E4's T4.2; E4's T4.3, which has the earlier consumer; S6a for the
   lookups that succeed; the RFC 22 change of O5. The well-known names wait for O2.
 - **Covers:** R25 to R28, R31, R34.
-- **Deliverables:** `Close`, `OpenPolicy`, `OpenPolicy2`, `OpenPolicy3`, `LookupSids`, `LookupSids2`
-  and `LookupNames3` (opnums 0, 6, 44, 130, 15, 57 and 68),
+- **Deliverables:** lsarpc among the pipes `IPC$` serves; `Close`, `OpenPolicy`, `OpenPolicy2`,
+  `OpenPolicy3`, `LookupSids`, `LookupSids2` and `LookupNames3` (opnums 0, 6, 44, 130, 15, 57 and 68),
   with the table of referenced domains.
 - **Acceptance criteria:**
   - Some entries unmapped is `STATUS_SOME_NOT_MAPPED`, all of them `STATUS_NONE_MAPPED`, each entry
@@ -651,7 +654,7 @@ PR 3 runs beside PRs 1 and 2. A suggestion only: one pull request per subtask wo
   their issues, should say so.
 - **O8, a parked pipe `READ` whose pipe closes.** RFC 22 §3.3 says it ends "only as ... the pipe
   does" and gives no status. T6.3 answers `STATUS_CANCELLED`, epic 11's reading of MS-SMB2 3.3.4.17.
-  RFC 22 §16.5 should name it.
+  RFC 22 §16.5 names it.
 - **O9, what `Caps.Durable` tells.** RFC 20 §4.9 declares the field and no document its values. D15
   needs E3's T3.2 to tell durable v2, from 3.0 on, from v1. If epic 3 does not, §4.9 needs a field for
   the 3.x share capabilities.

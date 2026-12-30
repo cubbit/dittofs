@@ -58,6 +58,9 @@ func (h *Handlers) lock(ctx context.Context, r *core.Request, a wire.LockRequest
 	if err != nil {
 		return wire.LockResponse{}, err
 	}
+	if o.Pipe != nil {
+		return wire.LockResponse{}, fmt.Errorf("%w: a LOCK on a named pipe", core.ErrNotSupported)
+	}
 	release := unlocks(a.Locks)
 	locks, bad := lockRanges(a.Locks)
 	if bad != nil && (!release || len(locks) == 0) {

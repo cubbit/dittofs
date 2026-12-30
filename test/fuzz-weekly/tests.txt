@@ -63,5 +63,7 @@ internal/adapter/translate/FuzzCreateMasks owner=rif
 internal/adapter/smb/ops/FuzzGetReparsePoint owner=rif -- -fuzzminimizetime=0
 # The chunks of a server-side copy, here only, as DCE/RPC is.
 internal/adapter/smb/ops/ioctl/FuzzCopyChunks owner=rif
+# The name a client waits for a named pipe by, here only, as DCE/RPC is.
+internal/adapter/smb/ops/ioctl/FuzzPipeWait owner=rif
 # pkg/engine/FuzzEngine, owner rif, runs nightly in fuzz-engine, on its own and non-blocking,
 # until its known divergence is fixed; then it joins here.

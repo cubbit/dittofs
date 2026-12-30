@@ -39,6 +39,9 @@ func (h *Handlers) flush(ctx context.Context, r *core.Request, a flushRequest) (
 	if err != nil {
 		return flushResponse{}, err
 	}
+	if open.Pipe != nil {
+		return flushResponse{}, nil // each write was handed on before its own reply
+	}
 	var noContent *vfs.TypeError
 	if _, err := h.VFS.Commit(ctx, r.Call, open.Ref, 0, 0); err != nil && !errors.As(err, &noContent) {
 		return flushResponse{}, afterCall(s, open, err)

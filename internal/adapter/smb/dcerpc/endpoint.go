@@ -68,6 +68,7 @@ func ErrorTable(rows ...core.ErrorRow) *core.ErrorTable {
 // for concurrent use.
 type Endpoint struct {
 	iface Interface
+	account
 
 	// turn holds a token while no Write runs, and guards the fields up to mu.
 	turn chan struct{}
@@ -75,11 +76,12 @@ type Endpoint struct {
 	binding
 	call     *partial // the request whose last fragment has not arrived
 	skipping bool     // a refused request's fragments are dropped up to its last
-	broken   bool
+	charged  int      // what in and call are charged
 
-	mu   sync.Mutex
-	out  []byte // replies; only the Write holding the turn adds
-	read int    // how many of out's bytes were read, always under half
+	mu     sync.Mutex
+	out    []byte // replies, every byte charged; only the Write holding the turn adds
+	read   int    // how many of out's bytes were read, always under half
+	broken bool   // bytes came that were no RPC, or were dropped, and out has the last reply; only that Write sets it
 }
 
 // binding is what a client's bind and alter_contexts settled.
@@ -96,12 +98,6 @@ type partial struct {
 	request
 }
 
-func NewEndpoint(i Interface) *Endpoint {
-	e := &Endpoint{iface: i, turn: make(chan struct{}, 1)}
-	e.turn <- struct{}{}
-	return e
-}
-
 // Read moves the oldest reply bytes into p, returning how many and how many
 // are left. It never waits, for a call that is running least of all.
 func (e *Endpoint) Read(p []byte) (n, left int) {
@@ -114,15 +110,56 @@ func (e *Endpoint) Read(p []byte) (n, left int) {
 		// What is left moves to a buffer of its own, which lets go of the
 		// bytes read. It is never more than they were, so the moves together
 		// copy no more than the reads did.
+		gone := e.read
 		e.out, e.read = append([]byte(nil), e.out[e.read:]...), 0
+		e.give(gone)
 	}
 	return n, left
+}
+
+// Peek copies the oldest reply bytes into p, which stay to be read, and returns
+// how many, and how many it left out.
+func (e *Endpoint) Peek(p []byte) (n, left int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	n = copy(p, e.out[e.read:])
+	return n, len(e.out) - e.read - n
+}
+
+// Broken reports a pipe whose bytes were no RPC, or were dropped: it takes no more, and once the
+// replies it holds are read there is none to come.
+func (e *Endpoint) Broken() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.broken
+}
+
+// breaks has the pipe take no more.
+func (e *Endpoint) breaks() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.broken = true
+}
+
+// stopped is why a Write under ctx is to run no more requests, or nil.
+func (e *Endpoint) stopped(ctx context.Context) error {
+	if e.isClosed() {
+		return ErrClosed
+	}
+	return ctx.Err()
 }
 
 // Write takes a client's bytes, cut anywhere, and answers each request they
 // complete, with c and ctx for its service calls, before it returns. Writes
 // take turns in the order they arrive; one whose ctx ends first is refused
-// with none of its bytes taken.
+// with none of its bytes taken, and so, with ErrLimit, is one its connection
+// or the pool has no room for. One whose ctx ends later, or whose pipe is closed,
+// runs no request after the one that is running, and leaves the pipe broken, as
+// the rest of its bytes are gone.
+//
+// ponytail: the reply being encoded, up to a pipe's bound of it, is charged only
+// once it is held. Charge it as it is encoded when calls that run at once show in
+// a node's memory.
 //
 // ponytail: a call runs inside the Write that completes its request, so a slow
 // one holds that request and those after it on the pipe. Run it apart from the
@@ -137,10 +174,29 @@ func (e *Endpoint) Write(ctx context.Context, c vfs.Call, b []byte) error {
 	if err := ctx.Err(); err != nil {
 		return err // both were ready, and select took either
 	}
+	if len(b) == 0 {
+		return nil
+	}
+	if err := e.begin(); err != nil {
+		return err
+	}
+	defer e.finish()
+	if err := e.take(len(b)); err != nil {
+		return err
+	}
+	e.charged += len(b)
+	defer func() {
+		held := len(e.in)
+		if e.call != nil {
+			held += len(e.call.stub)
+		}
+		e.give(e.charged - held)
+		e.charged = held
+	}()
 
 	var refused error
 	for len(b) > 0 {
-		if e.broken {
+		if e.Broken() {
 			return ErrBroken
 		}
 		need := headerLen
@@ -154,14 +210,21 @@ func (e *Endpoint) Write(ctx context.Context, c vfs.Call, b []byte) error {
 		}
 		h, err := readHeader(NewReader(e.in))
 		if err != nil {
-			e.broken, e.in, e.call = true, nil, nil
-			return e.unreadable(h, err)
+			e.in, e.call = nil, nil
+			err = e.unreadable(h, err)
+			e.breaks()
+			return err
 		}
 		if len(e.in) < int(h.fragLen) {
 			continue
 		}
 		pdu := e.in
 		e.in = nil // the next one's bytes are its own, and an idle pipe holds none
+		if err := e.stopped(ctx); err != nil {
+			e.call = nil
+			e.breaks()
+			return err
+		}
 		if err := e.serve(ctx, c, h, pdu); err != nil {
 			refused = err
 		}
@@ -322,6 +385,7 @@ func (e *Endpoint) run(ctx context.Context, c vfs.Call, h header, q request) err
 	e.mu.Lock()
 	room := maxReply - (len(e.out) - e.read)
 	e.mu.Unlock()
+	room = min(room, e.left())
 	if room < faultLen {
 		return ErrLimit // whatever the call answered could not be held
 	}
@@ -383,15 +447,19 @@ func (e *Endpoint) fault(h header, context uint16, status uint32, ran bool) erro
 }
 
 // reply holds the PDUs write appends until they are read, or drops them when
-// the replies before them leave no room.
+// the replies before them, or its connection's bytes, leave no room.
 func (e *Endpoint) reply(write func(*resources.Buf)) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	out := resources.Buf{B: e.out}
 	write(&out)
-	if len(out.B)-e.read > maxReply {
+	err := ErrLimit
+	if len(out.B)-e.read <= maxReply {
+		err = e.take(len(out.B) - len(e.out))
+	}
+	if err != nil {
 		e.out = out.B[:len(e.out)] // with the space it grew, so refusing the next copies nothing
-		return ErrLimit
+		return err
 	}
 	e.out = out.B
 	return nil

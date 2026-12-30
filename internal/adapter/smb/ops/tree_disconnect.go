@@ -41,8 +41,14 @@ func (h *Handlers) treeDisconnect(ctx context.Context, r *core.Request, _ treeDi
 // closeAll closes opens, which left the session's table, one after another on
 // one context the connection's close does not end, then repeats on the backoff
 // of a held request those whose error waiting may clear, until that context
-// ends (RFC 20 §4.3).
+// ends (RFC 20 §4.3). A named pipe is closed with no service call.
 func (h *Handlers) closeAll(ctx context.Context, r *core.Request, opens []protocol.Open) {
+	opens = slices.DeleteFunc(opens, func(o protocol.Open) bool {
+		if o.Pipe != nil {
+			o.Pipe.Close()
+		}
+		return o.Pipe != nil
+	})
 	if len(opens) == 0 {
 		return
 	}

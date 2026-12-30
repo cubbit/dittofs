@@ -459,7 +459,7 @@ func (r *Reservation) Release() {
 // Shrink lowers the reservation to n bytes and returns the rest to its
 // budget, and to the count of the address it was charged for, as Release does;
 // an n at or above what it holds changes nothing, and a negative n is taken as
-// zero, so a reservation never grows.
+// zero, so a Shrink never grows it.
 func (r *Reservation) Shrink(n int64) {
 	n = max(n, 0)
 	if n >= r.n {
@@ -473,6 +473,21 @@ func (r *Reservation) Shrink(n int64) {
 	case r.w != nil:
 		r.w.release(d)
 	}
+}
+
+// Merge moves o's bytes into r, which then returns them, so what grows in many
+// small steps keeps one reservation. o is of r's budget and key; Merge panics
+// otherwise. A zero r takes o whole.
+func (r *Reservation) Merge(o *Reservation) {
+	if *r == (Reservation{}) {
+		*r = *o
+	} else {
+		if o.b != r.b || o.w != r.w || o.key != r.key {
+			panic("resources: Merge of reservations of another budget or key")
+		}
+		r.n += o.n
+	}
+	*o = Reservation{}
 }
 
 // Budgets is what an adapter is handed (RFC 20 section 3.4): the four budgets

@@ -60,7 +60,7 @@ func capturedBind(t testing.TB) []byte {
 func TestCapturedBindIsAnsweredAsSambaDoes(t *testing.T) {
 	const features = 24 + 16 + 4 + 24 + 2 // the second result's reason, past the address, the count and the first
 	ack := captured(t, "samba-tree-pipetransceive-reply.hex", capturedAckAt, capturedAckLen)
-	p := pipe{t, NewEndpoint(testInterface("srvsvc", nil))}
+	p := pipe{t, newEndpoint(t, testInterface("srvsvc", nil))}
 	got := p.send(capturedBind(t))
 	if len(got) != len(ack) {
 		t.Fatalf("answered %d bytes, want Samba's %d:\n  %x\n  %x", len(got), len(ack), got, ack)
@@ -76,7 +76,7 @@ func TestCapturedBindIsAnsweredAsSambaDoes(t *testing.T) {
 	want(t, "Samba's bind", got, ack)
 
 	// A second pipe of its client is another connection.
-	q := pipe{t, NewEndpoint(testInterface("srvsvc", nil))}
+	q := pipe{t, newEndpoint(t, testInterface("srvsvc", nil))}
 	if again := q.send(capturedBind(t)); bytes.Equal(again[groupAt:groupAt+4], got[groupAt:groupAt+4]) {
 		t.Errorf("two connections are given one association group, %x", again[groupAt:groupAt+4])
 	}
@@ -155,7 +155,7 @@ func TestBindRefusals(t *testing.T) {
 // A request before any bind faults and runs nothing.
 func TestRequestBeforeABindRunsNothing(t *testing.T) {
 	svc := vfstest.Faults(memory.New(t))
-	p := pipe{t, NewEndpoint(testInterface("test", svc))}
+	p := pipe{t, newEndpoint(t, testInterface("test", svc))}
 	svc.Fail(vfs.OpListShares, errTest) // fires on a call that reaches the service
 	want(t, "a request before a bind", p.send(call(whole, 5, 0, opCaller, nil)), fault(whole|didNotExecute, 5, 0, 0x1C010003))
 	if got := svc.Disarm(); !slices.Equal(got, []vfs.Op{vfs.OpListShares}) {
@@ -453,7 +453,7 @@ func TestReplyFragments(t *testing.T) {
 func TestReplyBound(t *testing.T) {
 	const bound1M, frag, full = 1 << 20, 4280, 4280 - stubAt
 	svc := vfstest.Faults(memory.New(t))
-	p := pipe{t, NewEndpoint(testInterface("test", svc))}
+	p := pipe{t, newEndpoint(t, testInterface("test", svc))}
 	p.bindTo(frag)
 	room := int(le.Uint32(response(t, p.send(call(whole, 5, 0, opRoom, u32(0))), 5, frag)))
 	if want := bound1M/frag*full + bound1M%frag - stubAt; room != want {
@@ -531,7 +531,7 @@ func TestAnswerWithNoRoomBindsNothing(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			svc := vfstest.Faults(memory.New(t))
-			p := pipe{t, NewEndpoint(testInterface("test", svc))}
+			p := pipe{t, newEndpoint(t, testInterface("test", svc))}
 			if c.bound {
 				p.bindTo(4280)
 			}
@@ -581,7 +581,7 @@ func TestEndedWriteTakesNothing(t *testing.T) {
 // A read while a call runs in the service finds the pipe empty at once.
 func TestReadDoesNotWaitForACall(t *testing.T) {
 	svc := vfstest.Faults(memory.New(t))
-	p := pipe{t, NewEndpoint(testInterface("test", svc))}
+	p := pipe{t, newEndpoint(t, testInterface("test", svc))}
 	p.bindTo(4280)
 	hold := svc.Hold(vfs.OpListShares)
 	wrote := make(chan error, 1)
@@ -614,7 +614,7 @@ func TestReadDoesNotWaitForACall(t *testing.T) {
 func TestCallsTakeTurns(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		svc := vfstest.Faults(memory.New(t))
-		p := pipe{t, NewEndpoint(testInterface("test", svc))}
+		p := pipe{t, newEndpoint(t, testInterface("test", svc))}
 		p.bindTo(4280)
 		hold := svc.Hold(vfs.OpListShares)
 		wrote := make(chan error, 2)
@@ -668,7 +668,7 @@ func TestPanicGivesTheTurnBack(t *testing.T) {
 				t.Error("a write whose service is nil did not panic")
 			}
 		}()
-		q := pipe{t, NewEndpoint(testInterface("test", nil))}
+		q := pipe{t, newEndpoint(t, testInterface("test", nil))}
 		q.bindTo(4280)
 		p = q
 		q.send(call(whole, 5, 0, opCaller, nil))

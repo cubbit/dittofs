@@ -48,6 +48,8 @@ func (p *BufPool) Get(ctx context.Context, key netip.Addr, n int) (*Buf, error)
 
 func (p *BufPool) TryGet(key netip.Addr, n int) (*Buf, bool)
 
+func (r *Reservation) Merge(o *Reservation)
+
 func (r *Reservation) Release()
 
 func (r *Reservation) Shrink(n int64)

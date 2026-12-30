@@ -168,6 +168,49 @@ func TestAnAddressIsForgottenOnceItHoldsNothing(t *testing.T) {
 	}
 }
 
+// Merged reservations are one, whose Shrink and Release return the bytes of
+// both to the budget and the address, and one of another key is not merged.
+func TestMergeMakesOneReservation(t *testing.T) {
+	b, addr := NewBudget("b", 100), netip.AddrFrom4([4]byte{192, 0, 2, 1})
+	var r Reservation
+	for _, n := range []int64{8, 7} {
+		o, err := b.ReserveFor(addr, n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Merge(&o)
+		o.Release() // holds nothing any more
+	}
+	for _, c := range []struct {
+		name string
+		do   func()
+		held int64
+	}{
+		{"merging 8 and 7", func() {}, 15},
+		{"shrinking them to 3", func() { r.Shrink(3) }, 3},
+		{"releasing them", r.Release, 0},
+	} {
+		c.do()
+		if got, left := b.Reserved(), b.Left(addr); got != c.held || left != 25-c.held {
+			t.Errorf("after %s, %d are reserved and the address has %d left, want %d and %d", c.name, got, left, c.held, 25-c.held)
+		}
+	}
+	other, err := b.Reserve(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine, err := b.ReserveFor(addr, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if recover() == nil {
+			t.Error("merging a reservation of another key did not panic")
+		}
+	}()
+	mine.Merge(&other)
+}
+
 // A copy released after its original is caught on its address's count, though
 // others' bytes keep the budget's above zero, and theirs stay counted.
 func TestReleasePastZeroIsCaughtOnTheAddress(t *testing.T) {

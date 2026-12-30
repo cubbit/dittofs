@@ -1,0 +1,25 @@
+# An FSCTL_PIPE_WAIT request written by hand from MS-SMB2 2.2.31 and MS-FSCC
+# 2.3.49. No capture holds one.
+fe 53 4d 42 40 00 01 00     # [0,24)     SMB2 header (2.2.1.2): ProtocolId, StructureSize 64, CreditCharge 1, Status 0, Command 11, 1 credit, Flags 0, NextCommand 0
+00 00 00 00 0b 00 01 00
+00 00 00 00 00 00 00 00
+07 00 00 00 00 00 00 00     # [24,48)    MessageId 7, Reserved, TreeId 5, SessionId 9
+00 00 00 00 05 00 00 00
+09 00 00 00 00 00 00 00
+00 00 00 00 00 00 00 00     # [48,64)    Signature: not signed
+00 00 00 00 00 00 00 00
+39 00 00 00                 # [64,68)    StructureSize 57, Reserved
+18 00 11 00                 # [68,72)    CtlCode
+ff ff ff ff ff ff ff ff     # [72,88)    FileId: no open
+ff ff ff ff ff ff ff ff
+78 00 00 00                 # [88,92)    InputOffset 120
+1a 00 00 00                 # [92,96)    InputCount 26
+00 00 00 00 00 00 00 00     # [96,112)   MaxInputResponse, OutputOffset, OutputCount, MaxOutputResponse 0
+00 00 00 00 00 00 00 00
+01 00 00 00                 # [112,116)  Flags: an FSCTL
+00 00 00 00                 # [116,120)  Reserved2
+80 96 98 00 00 00 00 00     # [120,128)  Timeout: 1 s in units of 100 ns
+0c 00 00 00                 # [128,132)  NameLength 12
+01 00                       # [132,134)  TimeoutSpecified, Padding
+73 00 72 00 76 00 73 00     # [134,146)  Name "srvsvc"
+76 00 63 00
