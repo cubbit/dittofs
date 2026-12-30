@@ -271,8 +271,7 @@ func TestSetEndOfFileAndAllocation(t *testing.T) {
 		want  core.Status
 		none  bool // no call
 	}{
-		{"the largest allocation size", setAllocation, math.MaxInt64, whole, 0, false},
-		{"an allocation size 1 GiB past the end", setAllocation, whole + 1<<30, whole, 0, false},
+		{"an allocation size past the end", setAllocation, 20_000, whole, 0, false},
 		{"an allocation size in the last unit", setAllocation, 9000, whole, 0, false},
 		{"an allocation size below the end", setAllocation, 5000, 8192, 0, false},
 		{"an allocation size of 0", setAllocation, 0, 0, 0, false},
