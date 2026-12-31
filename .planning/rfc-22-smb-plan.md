@@ -2015,6 +2015,9 @@ each check runs").
 | §16.6: §16.4 SMB deny-write against an NFS write open | T16.6 |
 | §16.6: §16.4 persistent state | T16.2 |
 | §16.6: §3.3 parked pipe `READ` | T6.3 |
+| §16.6: §16.5 a non-failure in a chain | T8.8 |
+| §16.6: §16.5 a failure an `IOCTL` shares, a copychunk failure in a chain | T13.5 |
+| §16.6: §16.5 a session in setup | T5.3, T5.5 (the re-authentication), T5.6 (the binding), T6.1 (the `TREE_CONNECT`) |
 | §16.6: §16.4 end to end | T16.3 |
 
 | Related RFC section | Epic(s) |

@@ -872,7 +872,7 @@ through it.
 
 | Callback | Why the service calls it | SMB on the wire | NFS on the wire |
 | --- | --- | --- | --- |
-| `RecallGrant` | alice-pc holds a read-write-handle lease on `report.docx`; build01 writes the file over NFSv3. The lease must be broken before the write | lease break notification on the session holding alice's open, which the service names; with every open disconnected, on one of this node's sessions of alice-pc signed in as an opener, which the adapter picks | `CB_RECALL` on the NFSv4.1 back channel |
+| `RecallGrant` | alice-pc holds a read-write-handle lease on `report.docx`; build01 writes the file over NFSv3. The lease must be broken before the write | lease break notification on the session holding alice's open, which the service names; with every open disconnected and one persistent, on one of this node's sessions of alice-pc signed in as an opener, which the adapter picks | `CB_RECALL` on the NFSv4.1 back channel |
 | `Notify` | Explorer watches `projects/`; build01 creates a file in it | `CHANGE_NOTIFY` response to the request alice-pc left pending | `CB_NOTIFY` (NFSv4.1, optional) |
 | `LockWaitOver` | build01 waits for a lock alice-pc holds; alice-pc unlocks | the pending `LOCK` request finally answered | `NLMPROC4_GRANTED` RPC to build01's lock manager |
 | `RecallAny` | build01 reaches 4096 delegations at one primary | nothing: SMB has no such request | `CB_RECALL_ANY` keeping 2048, on NFSv4.1 only |
@@ -881,9 +881,11 @@ through it.
 Each protocol implements the interface once, on a small per-client value that
 knows the client's connection or host and nothing about files. An SMB break
 goes to the session the service names; only when every open of the grant is
-disconnected does the service name none, and the adapter then picks one of its
-own sessions of the client signed in now as one of the openers, or sends
-nothing ([RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks)):
+disconnected and one is persistent does the service name none, and the adapter
+then picks one of its own sessions of the client signed in now as one of the
+openers, or sends nothing. With none persistent the service calls no adapter:
+the break is sent nowhere and those opens close
+([RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks)):
 
 ```go
 // smbCallbacks is what the SMB adapter registers at Connect for one client.
@@ -894,7 +896,7 @@ type smbCallbacks struct {
 
 func (c *smbCallbacks) RecallGrant(ctx context.Context, s vfs.SessionRef, openers []vfs.Principal, g vfs.CachingGrant, h vfs.Handle, to vfs.GrantKind) (bool, error) {
 	if s == (vfs.SessionRef{}) {
-		sess, ok := c.sessions.SignedInAs(vfs.ClientID(c.client.Load()), openers) // every open is disconnected: a session of the client signed in now as an opener
+		sess, ok := c.sessions.SignedInAs(vfs.ClientID(c.client.Load()), openers) // every open is disconnected and one is persistent: a session of the client signed in now as an opener
 		if !ok {
 			return false, nil // none on this node: nothing sent, not an error
 		}
