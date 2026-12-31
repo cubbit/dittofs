@@ -691,7 +691,7 @@ internal/adapter/smb/
 - **Track:** C. **Depends on:** T8.3b, T8.4b, T8.5, T8.6b, T8.7, S2b, and T2.5 for the stream rows.
 - **Covers:** R43, R44, R52.
 - **Deliverables:** `FileStreamInformation` from `Streams`; the §18 rows of §9's classes, times and EA names (§9.5),
-  §12, §13 and §16.3's read-only attribute and delete of a directory, and the SMB half of §6.1's times through an open, run on `memory.New`.
+  §12, §13 and §16.3's read-only attribute and delete of a directory, the SMB half of §6.1's times through an open, and §16.6's non-failure in a chain, run on `memory.New`.
 - **Acceptance criteria:**
   - A directory lists no `::$DATA`; stream names differing in case are one stream.
   - The §18 rows this subtask owns are run on `memory.New`; the smbtorture suites wait for `dfs` to
