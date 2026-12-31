@@ -772,7 +772,7 @@ func (q *journalQueue) listed(f entity.FileID) (n int, stalled bool) {
 	for _, list := range q.removals.lists {
 		n += len(list.obligations)
 
-		if len(list.removals) > 0 || list.bad != nil {
+		if len(list.removals) > 0 {
 			n++
 		}
 
@@ -985,7 +985,8 @@ func WorkKey(shard entity.ShardID, kind uint8, file [16]byte) workqueue.Key {
 }
 
 // OnQueueEvent sets f to be asked, once per event of a work queue, whether to
-// lose that event: "dirty" or "age_tick".
+// lose that event: "dirty", "age_tick" or a removal's own "removal_pending",
+// never one of a rescan or of a rebuild.
 func (e *Engine) OnQueueEvent(f func(event string) bool) {
 	e.seams.dropping.Store(&f)
 }

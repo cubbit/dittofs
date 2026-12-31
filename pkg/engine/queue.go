@@ -482,8 +482,14 @@ func (e *Engine) applyWork() {
 	}
 }
 
-// apply is applyWork for one journal.
+// apply is applyWork for one journal, and wakes the rescan of its removals,
+// whose period may be new.
 func (q *journalQueue) apply() {
+	select {
+	case q.removals.applied <- struct{}{}:
+	default:
+	}
+
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
@@ -608,9 +614,10 @@ func (q *journalQueue) post(i int, key workqueue.Key) bool {
 
 // The events of a work queue, as Stats counts them.
 const (
-	eventDirty    = "dirty"
-	eventAgeTick  = "age_tick"
-	eventPressure = "pressure"
+	eventDirty          = "dirty"
+	eventAgeTick        = "age_tick"
+	eventPressure       = "pressure"
+	eventRemovalPending = "removal_pending"
 )
 
 // losesEvent asks a test's seam whether to lose an event of a work queue.
@@ -627,9 +634,10 @@ func (q *journalQueue) events() map[string]int64 {
 	}
 
 	return map[string]int64{
-		eventDirty:    q.dirtied.Load(),
-		eventAgeTick:  q.ticks.Load(),
-		eventPressure: q.changes.Load(),
+		eventDirty:          q.dirtied.Load(),
+		eventAgeTick:        q.ticks.Load(),
+		eventPressure:       q.changes.Load(),
+		eventRemovalPending: q.removals.offered.Load(),
 	}
 }
 
@@ -996,8 +1004,7 @@ func (e *Engine) addShares(q *journalQueue, claimed bool, bs bindings) bool {
 		// Rebuild returns, so none of the share's work runs before it is in.
 		// Wait for that add here if a run ever needs every share of the
 		// journal in first.
-		q.sched.Start()
-		q.startTick()
+		q.serve()
 	}
 
 	return whole
@@ -1016,8 +1023,7 @@ func (e *Engine) addShare(b *binding) error {
 	}
 
 	if claimed {
-		q.sched.Start()
-		q.startTick()
+		q.serve()
 	}
 
 	if err != nil {

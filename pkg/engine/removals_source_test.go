@@ -339,29 +339,20 @@ func TestTheGaugesCountRemovalsTheQueueRefused(t *testing.T) {
 		t.Errorf("%d files listed past the source's total of %d", n, total)
 	}
 
-	// A refused file has no entry, so only its next removal runs it, and
-	// that run finishes both.
-	last := made[files-1]
-	ran := x.of(last)
-
+	// The store still holds the removals of the files refused, which have no
+	// entry, and the rescan finds them once the queue has room.
 	x.fail(false, made...)
-	u.clock.Advance(time.Minute)
-	u.idle(t)
+	u.until(t, "every removal done with no other one of its file", func() bool {
+		left := 0
+		for _, f := range made {
+			left += u.unpruned(t, f)
+		}
 
-	if got := x.of(last); got != ran {
-		t.Fatalf("a file with no entry ran %d times, want 0", got-ran)
-	}
-
-	if got := u.unpruned(t, last); got != 1 {
-		t.Fatalf("%d records of the refused removal in the store, want 1", got)
-	}
-
-	u.cut(t, last, 2)
-	u.idle(t)
-
-	if got := u.unpruned(t, last); got != 0 {
-		t.Errorf("%d removals of the file left after its next one ran, want 0", got)
-	}
+		return left == 0
+	})
+	u.until(t, "no removal counted once all are done", func() bool {
+		return u.e.Stats().RemovalsPending == 0
+	})
 }
 
 // A share past its own part of the queue's total has its removals refused as
@@ -398,7 +389,7 @@ func TestARemovalPastItsSharesRoomIsCountedNotKept(t *testing.T) {
 }
 
 // A removal the queue had no room for at a start stays in the store, counted,
-// and the next start finishes it: nothing but its listing is lost.
+// and a start before any rescan finishes it: nothing but its listing is lost.
 func TestARestartFinishesTheRemovalsTheQueueRefused(t *testing.T) {
 	r := newRig(t, withRemovalTotal(1))
 	a := r.removalIn(t, r.one, "a", entity.VersionOf(2))
@@ -548,7 +539,7 @@ func TestABindFinishesTheRemovalsLeftInTheStore(t *testing.T) {
 }
 
 // A Bind that cannot list the share's removals refuses the share with that
-// error: bound, their space would never be given back until a restart.
+// error: bound, their space would wait for a rescan to find them.
 func TestAListingErrorRefusesTheBind(t *testing.T) {
 	r := newRig(t)
 	late := r.sibling(t, "late")
@@ -563,15 +554,51 @@ func TestAListingErrorRefusesTheBind(t *testing.T) {
 	}
 }
 
+// An index key that does not decode refuses the start that meets it, and the
+// Bind: its removal may be the clone whose source a start protects, and no
+// file can be named to stall instead.
+func TestABadRemovalKeyRefusesTheStartAndTheBind(t *testing.T) {
+	r := newRig(t)
+	late := r.sibling(t, "late")
+
+	badKey := func(sh engine.Share) []byte {
+		key := removalEntry(sh, entity.FileID{}, entity.JournalVersion{})
+
+		return key[:len(key)-keys.IDLen-6]
+	}
+
+	repair := r.damage(t, badKey(r.one), []byte{})
+
+	if err := r.start(t); !errors.Is(err, entity.ErrRemovalKeyUnread) {
+		t.Errorf("Start = %v, want ErrRemovalKeyUnread", err)
+	}
+
+	repair()
+	r.restart(t)
+	r.begin(t)
+	r.damage(t, badKey(late), []byte{})
+
+	if err := r.e.Bind(t.Context(), late); !errors.Is(err, entity.ErrRemovalKeyUnread) {
+		t.Errorf("Bind = %v, want ErrRemovalKeyUnread", err)
+	}
+}
+
 // damage makes the record at key read value, nil a record that is missing,
 // until repair or the test's end.
 func (r *rig) damage(t *testing.T, key, value []byte) (repair func()) {
 	t.Helper()
 
+	return damage(t, r.db, key, value)
+}
+
+// damage is the rig's damage in the store over db.
+func damage(t *testing.T, db kv.KV, key, value []byte) (repair func()) {
+	t.Helper()
+
 	var record []byte
 
 	set := func(ctx context.Context, value []byte) error {
-		return r.db.Update(ctx, func(tx kv.Txn) error {
+		return db.Update(ctx, func(tx kv.Txn) error {
 			b, err := tx.Get(key)
 			if err != nil && !errors.Is(err, kv.ErrNotFound) {
 				return err
@@ -816,6 +843,8 @@ func (r *rig) removalDone(
 		t.Context(),
 		sh.ID,
 		uint64(sh.Shard),
+		entity.FileID{},
+		entity.JournalVersion{},
 	) {
 		if err != nil {
 			t.Fatal(err)
@@ -873,6 +902,8 @@ func (r *rig) wantCloneLeft(
 		t.Context(),
 		sh.ID,
 		uint64(sh.Shard),
+		entity.FileID{},
+		entity.JournalVersion{},
 	) {
 		if err != nil { // a record the test made unreadable: the clone is another
 			continue
@@ -1450,7 +1481,13 @@ func TestARemovalBeforeItsShareIsATenantRuns(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		left := r.fs.Store.Content().UnfinishedRemovals(context.Background(), s.ID, uint64(s.Shard))
+		left := r.fs.Store.Content().UnfinishedRemovals(
+			context.Background(),
+			s.ID,
+			uint64(s.Shard),
+			entity.FileID{},
+			entity.JournalVersion{},
+		)
 		for one, err := range left {
 			if err != nil {
 				t.Fatal(err)

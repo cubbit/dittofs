@@ -139,8 +139,9 @@ type Engine struct {
 		draining atomic.Pointer[func()]            // Close's wait for the lifecycle calls
 		refused  atomic.Pointer[func()]            // a refused call about to wait for the raise
 		passing  atomic.Pointer[func()]            // a share pass started, before its sync begins
-		// dropping is asked once per write's event and once per age tick, by
-		// the name Stats counts it under, and answers whether to lose it whole.
+		// dropping is asked once per write's event, once per removal's and once
+		// per age tick, by the name Stats counts it under, and answers whether
+		// to lose it whole.
 		dropping atomic.Pointer[func(event string) bool]
 	}
 	// refusals is engine_write_refusals_total, the writes answered as refused.
@@ -193,8 +194,8 @@ type Engine struct {
 	workTotals [workSources]int
 
 	// retrying is the retried opens of the journals refused as unsuitable,
-	// one per device (RFC 8 §2.5), and the salvage loop: the context Close
-	// cancels, and the group that joins them.
+	// one per device (RFC 8 §2.5), the salvage loop and each journal's removal
+	// rescan: the context Close cancels, and the group that joins them.
 	retrying struct {
 		ctx    context.Context
 		cancel context.CancelFunc

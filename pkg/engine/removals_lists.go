@@ -27,8 +27,10 @@ type listedRemoval struct {
 	version entity.JournalVersion
 	kind    entity.RemovalKind
 	done    bool
-	bad     bool      // its entry could not be read, so no run finishes it
 	seen    time.Time // when the engine listed it
+	// bad is why its entry could not be read, nil when it was: no run finishes
+	// it until a rescan reads it.
+	bad error
 }
 
 // removalList is the work one file has left, which its one key runs. The
@@ -39,19 +41,31 @@ type removalList struct {
 	// obligations is what only memory knows of, in the order it runs.
 	obligations []*obligation
 	removals    []listedRemoval
-	// bad is why an entry of the file could not be listed: its runs finish
-	// the file's other removals and fail with it, so the file never reads as
-	// finished.
-	bad error
 
 	streak // of the removals' runs
 }
 
-// lostRemovals is what a share's full room made the engine forget of it.
+// lostRemovals is what a share's full room made the engine forget of it: in
+// all, and since the rescan last began at the start of the share's index.
 type lostRemovals struct {
-	share  entity.ShareID
+	share entity.ShareID
+	all   lostCount
+	turn  lostCount
+}
+
+// lostCount is a number of removals and when the first of them was seen.
+type lostCount struct {
 	count  int64
 	oldest time.Time
+}
+
+// add counts one removal more, seen at.
+func (c *lostCount) add(at time.Time) {
+	c.count++
+
+	if c.oldest.IsZero() || at.Before(c.oldest) {
+		c.oldest = at
+	}
 }
 
 // removalLists is the removal work of one journal, by the key of its file: the
@@ -71,6 +85,10 @@ type removalLists struct {
 
 	runs  [runResults]atomic.Int64
 	steps atomic.Int64
+	// offered is the RemovalPending events: one each time a removal or work in
+	// memory is listed for a file, and one per file the rebuild of a share or a
+	// rescan reads in the index. A file posted again from its list is none.
+	offered atomic.Int64
 
 	mu    timedMutex // area work_queue
 	lists map[workqueue.Key]*removalList
@@ -86,10 +104,15 @@ type removalLists struct {
 	refused map[entity.ShardID]map[workqueue.Key]bool
 	// swept is each share's count of dropped keys at its last sweep.
 	swept map[entity.ShardID]uint64
+	// marks is where the next rescan of each share's index goes on.
+	marks map[entity.ShardID]rescanMark
 	// slots is the removals holding work in memory (reserve).
 	slots  int
 	closed bool
 	next   chan struct{} // closed as the next run begins
+
+	applied chan struct{} // wakes the rescan to new settings
+	missed  chan struct{} // wakes the rescan to removals lost
 }
 
 func newRemovalLists(e *Engine, q *journalQueue) *removalLists {
@@ -110,7 +133,10 @@ func newRemovalLists(e *Engine, q *journalQueue) *removalLists {
 		lost:     map[entity.ShardID]lostRemovals{},
 		refused:  map[entity.ShardID]map[workqueue.Key]bool{},
 		swept:    map[entity.ShardID]uint64{},
+		marks:    map[entity.ShardID]rescanMark{},
 		next:     make(chan struct{}),
+		applied:  make(chan struct{}, 1),
+		missed:   make(chan struct{}, 1),
 	}
 }
 
@@ -197,22 +223,48 @@ func (l *removalLists) add(b *binding, f entity.FileID, removals ...listedRemova
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	if list := l.keep(b, f, removals); list != nil {
+	list, kept := l.keep(b, f, removals)
+	if list == nil {
+		return
+	}
+
+	heard := l.pending()
+
+	switch {
+	case !kept:
+		l.lose(list)
+	case heard:
 		l.post(removalKeyOf(b, f), list)
 	}
 }
 
+// pending counts the RemovalPending event of a file just listed, and reports
+// false for one a test's seam loses: its list waits for the next rescan.
+func (l *removalLists) pending() bool {
+	if l.e.losesEvent(eventRemovalPending) {
+		return false
+	}
+
+	l.offered.Add(1)
+
+	return true
+}
+
 // keep puts removals on f's list, one per version, and answers the list. It
-// answers nil once the lists or the share ended, and for a file that would
-// make more lists than the source holds entries, whose removals are counted
-// as lost. The caller holds mu.
-func (l *removalLists) keep(b *binding, f entity.FileID, removals []listedRemoval) *removalList {
+// answers no list once the lists or the share ended, and one it did not keep
+// for a file that would make more lists than the source holds entries. The
+// caller holds mu.
+func (l *removalLists) keep(
+	b *binding,
+	f entity.FileID,
+	removals []listedRemoval,
+) (list *removalList, kept bool) {
 	if l.closed || l.dropped[b.share.Shard] {
-		return nil
+		return nil, false
 	}
 
 	k := removalKeyOf(b, f)
-	list := l.lists[k]
+	list = l.lists[k]
 	fresh := list == nil
 
 	if fresh {
@@ -232,67 +284,52 @@ func (l *removalLists) keep(b *binding, f entity.FileID, removals []listedRemova
 			continue
 		}
 
+		// decision: the record holds no time, so the age of a removal the start
+		// or a rescan finds counts from then, and one a share's full room
+		// made the engine forget is young again once found. Keep a time in the
+		// record if an alarm on the oldest removal is ever late for it.
 		r.seen = now
 		list.removals = append(list.removals, r)
 	}
 
 	if fresh && len(l.lists) >= l.q.sources[removalWork].limits.Total {
-		l.lose(list)
-
-		return nil
+		return list, false
 	}
 
 	l.lists[k] = list
 
-	return list
+	return list, true
 }
 
-// post posts list's key and reports whether the queue holds it. A list with an
-// obligation is kept when the queue refuses it, to be posted again; so is one
-// whose share is no tenant yet, which the add posts. Any other refused for its
-// share's full room is dropped: the store holds every removal on it, and the
-// next start lists them again. A list whose run would do nothing is not posted.
-// The caller holds mu.
-//
-// decision: a post of a file in backoff waits for its retry, at most
-// removalRetryMax by default, and does not bring it forward: only the queue
-// spaces the attempts of a failing file. Run it at once if that wait shows.
+// post posts list's key, as offer does, and counts the removals of a list its
+// share's full room made the engine forget. The caller holds mu.
 func (l *removalLists) post(k workqueue.Key, list *removalList) bool {
-	if !list.postable() {
-		return false
-	}
-
-	shard := list.b.share.Shard
-
-	if l.q.post(removalWork, k) {
-		delete(l.refused[shard], k)
-
-		return true
-	}
-
-	switch {
-	case len(list.obligations) > 0:
-		if l.refused[shard] == nil {
-			l.refused[shard] = map[workqueue.Key]bool{}
-		}
-
-		l.refused[shard][k] = true
-	case l.admitted[shard]:
-		l.forget(k, list)
+	held, lost := l.offer(k, list)
+	if lost {
 		l.lose(list)
 	}
 
-	return false
+	return held
 }
 
-// lose counts the removals not done of a list its share has no room for.
-//
-// decision: a removal lost here is counted until a restart, though a later
-// run of its file finishes it, since the run does not know what was lost: the
-// gauge reads too high rather than hide a removal left behind. Until then
-// or a restart its space stays taken, so this must not ship without a rescan of
-// the unfinished-removal index, which posts it again and recounts.
+// lose is forgotten for a list that a rescan's read of the index did not offer,
+// and brings the next rescan forward to find it again.
 func (l *removalLists) lose(list *removalList) {
+	l.forgotten(list)
+
+	select {
+	case l.missed <- struct{}{}:
+	default:
+	}
+}
+
+// forgotten counts the removals not done of a list its share has no room for.
+//
+// decision: a removal lost here is counted until the rescan has read the whole
+// index, though a later run of its file finishes it, since the run does not
+// know what was lost: the gauge reads too high rather than hide a removal left
+// behind. Count by file if a gauge high for that long misleads.
+func (l *removalLists) forgotten(list *removalList) {
 	shard := list.b.share.Shard
 	was := l.lost[shard]
 	was.share = list.b.share.ID
@@ -302,11 +339,8 @@ func (l *removalLists) lose(list *removalList) {
 			continue
 		}
 
-		was.count++
-
-		if was.oldest.IsZero() || r.seen.Before(was.oldest) {
-			was.oldest = r.seen
-		}
+		was.all.add(r.seen)
+		was.turn.add(r.seen)
 	}
 
 	l.lost[shard] = was
@@ -330,8 +364,8 @@ func (q *journalQueue) index(b *binding) {
 // tenant included (RFC 8 §6.1).
 //
 // decision: an entry that cannot be read leaves its file failing at its
-// backoff until it stalls, and the Bind goes on, where a start refuses to
-// serve. The share is one the start was not given, so its journal and its
+// backoff until a rescan reads it, and the Bind goes on, where a start refuses
+// to serve. The share is one the start was not given, so its journal and its
 // index may hold a clone of this node not done, which only a start rebuilds.
 // Its batches never run meanwhile: the store refuses them to a caller that
 // does not hold the source, so its file waits for a restart, and refusing the
@@ -345,13 +379,26 @@ func (l *removalLists) rebuild(ctx context.Context, b *binding, post func(workqu
 	l.mu.Unlock()
 
 	if !indexed {
-		for u, err := range l.e.d.Content.UnfinishedRemovals(ctx, b.share.ID, uint64(shard)) {
+		var last entity.FileID // the index lists a file's removals together
+
+		for u, err := range l.e.d.Content.UnfinishedRemovals(
+			ctx,
+			b.share.ID,
+			uint64(shard),
+			entity.FileID{},
+			entity.JournalVersion{},
+		) {
 			if err != nil && u.File.IsZero() {
 				return fmt.Errorf(
 					"engine: list the unfinished removals of share %v: %w",
 					b.share.ID,
 					err,
 				)
+			}
+
+			if u.File != last {
+				last = u.File
+				l.offered.Add(1)
 			}
 
 			l.found(b, u, err)
@@ -377,24 +424,57 @@ func (l *removalLists) found(b *binding, u entity.UnfinishedRemoval, err error) 
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	r := listedOf(u)
-	r.bad = err != nil
-
-	list := l.keep(b, u.File, []listedRemoval{r})
-	if list == nil || err == nil {
-		return
+	list, kept := l.keepFound(b, u.File, []foundRemoval{{u, err}})
+	if !kept && list != nil {
+		l.lose(list)
 	}
-
-	list.bad = fmt.Errorf("engine: the unfinished removal at version %x: %w", u.Version, err)
 }
 
-// listedOf is u as a list holds it.
-func listedOf(u entity.UnfinishedRemoval) listedRemoval {
-	return listedRemoval{
+// keepFound is keep for entries of the index. The caller holds mu.
+func (l *removalLists) keepFound(
+	b *binding,
+	f entity.FileID,
+	found []foundRemoval,
+) (list *removalList, kept bool) {
+	removals := make([]listedRemoval, len(found))
+	for i, u := range found {
+		removals[i] = listedOf(u.UnfinishedRemoval, u.err)
+	}
+
+	return l.keep(b, f, removals)
+}
+
+// listedOf is u as a list holds it, err why its entry could not be read.
+func listedOf(u entity.UnfinishedRemoval, err error) listedRemoval {
+	r := listedRemoval{
 		version: u.Version,
 		kind:    u.Removal.Kind,
 		done:    u.Removal.Done,
 	}
+
+	if err != nil {
+		r.bad = fmt.Errorf("engine: the unfinished removal at version %x: %w", u.Version, err)
+	}
+
+	return r
+}
+
+// unread is the versions of the list's entries that could not be read, and why
+// the first of them could not. The caller holds the lists' lock.
+func (r *removalList) unread() (versions []entity.JournalVersion, why error) {
+	for _, x := range r.removals {
+		if x.bad == nil {
+			continue
+		}
+
+		if why == nil {
+			why = x.bad
+		}
+
+		versions = append(versions, x.version)
+	}
+
+	return versions, why
 }
 
 // admit records that shard is a tenant of the removal source. A Rebuild's post
@@ -480,10 +560,11 @@ func (l *removalLists) runRemovals(
 ) (a answer, kind entity.RemovalKind, why error) {
 	l.mu.Lock()
 	newest, kind, pending := list.left()
-	bad, none, owes := list.bad, len(list.removals) == 0, len(list.obligations) > 0
+	unread, bad := list.unread()
+	none, owes := len(list.removals) == 0, len(list.obligations) > 0
 	l.mu.Unlock()
 
-	if none && bad == nil {
+	if none {
 		return itemDone, kind, nil
 	}
 
@@ -525,15 +606,16 @@ func (l *removalLists) runRemovals(
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	// An entry that cannot be read fails until it is listed again, whatever
+	// An entry that cannot be read fails until a rescan reads it, whatever
 	// the file's other removals come to.
 	if bad == nil && a != itemRetry {
 		l.clear(list, &list.streak)
 	}
 
+	// One a rescan read while this ran was not there for the batches to do.
 	if clean {
 		list.removals = slices.DeleteFunc(list.removals, func(r listedRemoval) bool {
-			return !r.bad && !newest.Less(r.version)
+			return !newest.Less(r.version) && !slices.Contains(unread, r.version)
 		})
 	}
 
@@ -600,6 +682,12 @@ func (l *removalLists) resume(
 	return advanced, l.e.d.Content.PruneRemovals(ctx, share, list.f, newest)
 }
 
+// owes reports whether the removal at version v is an obligation of the list.
+// The caller holds the lists' lock.
+func (r *removalList) owes(v entity.JournalVersion) bool {
+	return slices.ContainsFunc(r.obligations, func(o *obligation) bool { return o.version == v })
+}
+
 // settling is what the parts of one run came to.
 type settling struct {
 	advanced bool // a part came further and has more to do now
@@ -629,7 +717,7 @@ func (l *removalLists) settle(k workqueue.Key, list *removalList, s settling) wo
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	if len(list.obligations) == 0 && len(list.removals) == 0 && list.bad == nil {
+	if len(list.obligations) == 0 && len(list.removals) == 0 {
 		l.forget(k, list)
 
 		return workqueue.Done
@@ -718,8 +806,8 @@ func (l *removalLists) clear(part any, s *streak) {
 	}
 }
 
-// forget takes list off: its work is finished, or left to the next start. The
-// caller holds mu.
+// forget takes list off: its work is finished, or left to a rescan or to the
+// next start. The caller holds mu.
 func (l *removalLists) forget(k workqueue.Key, list *removalList) {
 	delete(l.lists, k)
 	delete(l.refused[list.b.share.Shard], k)
@@ -780,6 +868,7 @@ func (q *journalQueue) dropRemovals(b *binding) []entity.FileID {
 	delete(l.lost, shard)
 	delete(l.refused, shard)
 	delete(l.swept, shard)
+	delete(l.marks, shard)
 	delete(l.admitted, shard)
 	l.mu.Unlock()
 
@@ -851,6 +940,8 @@ func (l *removalLists) endAll(b *stopBound) bool {
 
 // removalFiguresOf is the removals not done of each share on the lists: its
 // obligations, and those a share's full room made the engine forget, included.
+// One both listed and owed to memory, as a rescan lists a clone still running,
+// is counted once.
 func (q *journalQueue) removalFiguresOf() map[entity.ShareID]removalFigures {
 	if q == nil {
 		return nil
@@ -867,7 +958,7 @@ func (q *journalQueue) removalFiguresOf() map[entity.ShareID]removalFigures {
 		f := out[list.b.share.ID]
 
 		for _, r := range list.removals {
-			if !r.done {
+			if !r.done && !list.owes(r.version) {
 				f.pending++
 				f.oldest = max(f.oldest, now.Sub(r.seen))
 			}
@@ -882,13 +973,13 @@ func (q *journalQueue) removalFiguresOf() map[entity.ShareID]removalFigures {
 	}
 
 	for _, lost := range l.lost {
-		if lost.count == 0 {
+		if lost.all.count == 0 {
 			continue
 		}
 
 		f := out[lost.share]
-		f.pending += lost.count
-		f.oldest = max(f.oldest, now.Sub(lost.oldest))
+		f.pending += lost.all.count
+		f.oldest = max(f.oldest, now.Sub(lost.all.oldest))
 		out[lost.share] = f
 	}
 

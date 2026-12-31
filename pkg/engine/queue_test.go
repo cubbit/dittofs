@@ -21,6 +21,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 	"github.com/cubbit/dittofs/pkg/workqueue"
@@ -45,6 +46,7 @@ type workRig struct {
 	*bubble
 
 	fs     *metadatatest.FS
+	db     kv.KV // the store's, for a test to damage a record
 	dog    *monitor.Watchdog
 	logs   logRecorder
 	shares []engine.Share // the store's shares; a test starts or binds each
@@ -63,11 +65,17 @@ type workRig struct {
 }
 
 // workBubble runs f in a bubble over a store of n shares, its engine built and
-// not started.
-func workBubble(t *testing.T, n int, f func(t *testing.T, r *workRig)) {
+// not started. Each edit changes the engine's Deps before it is built.
+func workBubble(
+	t *testing.T,
+	n int,
+	f func(t *testing.T, r *workRig),
+	edits ...func(*engine.Deps),
+) {
 	t.Helper()
 
-	fs, _ := bubbleFS(t)
+	fs, faults := bubbleFS(t)
+	db := newOutsideKV(t, faults)
 	shares := []engine.Share{bubbleShare(t, fs)}
 
 	for i := 1; i < n; i++ {
@@ -87,17 +95,18 @@ func workBubble(t *testing.T, n int, f func(t *testing.T, r *workRig)) {
 	synctest.Test(t, func(t *testing.T) {
 		r := &workRig{
 			fs:     fs,
+			db:     db,
 			logs:   newLogRecorder(),
 			shares: shares,
 		}
-		r.bubble = buildBubble(t, fs, nil, func(d *engine.Deps) {
+		r.bubble = buildBubble(t, fs, nil, append([]func(*engine.Deps){func(d *engine.Deps) {
 			r.dog = monitor.NewWatchdog(d.Clock)
 			d.Watch = func(loop string) engine.Loop {
 				return r.dog.Loop(loop)
 			}
 			d.Logger = slog.New(r.logs)
 			onRemove(r.remove)(d)
-		})
+		}}, edits...)...)
 
 		r.e.OnWorkTenant(r.sending)
 		r.e.OnWorkRun(r.running)
@@ -534,7 +543,13 @@ func (r *workRig) wantTruncateDone(t *testing.T, s engine.Share) {
 
 	synctest.Wait()
 
-	for one, err := range r.fs.Store.Content().UnfinishedRemovals(ctx, s.ID, uint64(s.Shard)) {
+	for one, err := range r.fs.Store.Content().UnfinishedRemovals(
+		ctx,
+		s.ID,
+		uint64(s.Shard),
+		entity.FileID{},
+		entity.JournalVersion{},
+	) {
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2436,7 +2451,7 @@ func TestALateAttachStartsNoAgeTickAfterClose(t *testing.T) {
 			}
 		})
 		r.e.OnJoining(func(what string) {
-			if what == "a retried open or the salvage loop" {
+			if what == "a retried open, the salvage loop or the removal rescan" {
 				close(stopped)
 			}
 		})
