@@ -519,6 +519,9 @@ func (n *Node) AdapterServer() adapter.Server { return n.nfs.deps.Server }
 // while NFS does not serve.
 func (n *Node) NFSPort() uint16 { return n.nfs.status().Port }
 
+// SMBPort is NFSPort for SMB.
+func (n *Node) SMBPort() uint16 { return n.smb.status().Port }
+
 // FailLimitRebinds has the node's next k rebinds of a running share's new
 // journal limit fail with err before they reach the engine, as a busy share's
 // Bind answers, then pass through to the engine. It returns the count of
