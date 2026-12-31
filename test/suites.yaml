@@ -1339,17 +1339,11 @@ suites:
         tier: nightly
 
   # The nightly performance run on the dedicated host: DittoFS against the kernel's NFS server
-  # over NFS, and against Samba over SMB once that comparison is back on, scored against the
-  # night's 7-day medians (bench/ditto). It posts one message with its figures to the
-  # scenarios' Slack channel by their rules; dt keeps its exit status, its summary and
-  # slack.txt. The store's settings sections are declared as of develop, so the provisioning
+  # over NFS and against Samba over SMB, scored against the night's 7-day medians (bench/ditto).
+  # It posts one message with its figures to the scenarios' Slack channel by their rules; dt
+  # keeps its exit status, its summary and slack.txt. The store's settings sections are declared as of develop, so the provisioning
   # runs whole.
-  # decision: SMB is off until RFC 22's negotiation and data path land. Until then DittoFS's
-  # SMB start is refused at the mount, so the comparison measures Samba alone and spends the
-  # host's night on no DittoFS figure. The cell runs the banded NFSv3 comparison; `nfs-v41`
-  # and the competitor rotation are added here after their smoke runs on the host.
-  # Put SMB back by adding smb once the mount works. The known file is empty meanwhile: a
-  # night without SMB never exits 3.
+  # `nfs-v41` and the competitor rotation are added here after their smoke runs on the host.
   # decision: before system, so the dedicated host's nightly runs it first, on a quiet host;
   # journal-bench-data follows straight after it, and the long system scenarios once the night
   # is done.
@@ -1363,14 +1357,12 @@ suites:
       STOP_AFTER: "21300"
       # Add `nfs-v41` and then ganesha/juicefs/rclone/s3fs (with ROTATE: "1") only
       # after `setup.sh competitors` and a smoke run on this host (bench/ditto/README.md).
-      COMPARISONS: "nfs"
+      COMPARISONS: "nfs smb"
     tier: nightly
     needs: [linux, root, host:dedicated]
-    # The banded NFSv3 comparison alone, inside the limit it has used since the SMB
-    # comparison went off (about the 3–5 h the recent nights took). `nfs-v41` and the
-    # competitor rotation are added only in a later change, with a measured night and a
-    # limit sized beside the host's other nightly cells. STOP_AFTER cuts the night to end
-    # five minutes before the limit, so it still cleans up and posts.
+    # `nfs-v41` and the competitor rotation are added only in a later change, with a measured
+    # night and a limit sized beside the host's other nightly cells. STOP_AFTER cuts the night
+    # to end five minutes before the limit, so it still cleans up and posts.
     timeout: { test: 6h }
   # journal-bench's bodies at the small sizes (DITTOFS_BENCH_SCALE=small: blocks of 4 to 64 KiB,
   # bursts of a few MiB), ten counts of one iteration, nightly on the dedicated host: dt's

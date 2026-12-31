@@ -1,9 +1,9 @@
 # Nightly performance run on a dedicated host
 
-`night.sh` measures DittoFS, built from `develop`, on one quiet Linux host: the core comparison
-runs over NFS against the kernel's NFS server (`knfsd`), and, rotating one a night, against
-NFS-Ganesha and the S3-backed FUSE mounts JuiceFS, rclone and s3fs. Over SMB it measures against
-Samba once SMB has file operations. Each comparison boils down to one figure — the geometric
+`night.sh` measures DittoFS, built from `develop`, on one quiet Linux host: the core comparisons
+run over NFS against the kernel's NFS server (`knfsd`) and over SMB against Samba, and, rotating
+one a night, NFS-Ganesha and the S3-backed FUSE mounts JuiceFS, rclone and s3fs run over NFS too.
+Each comparison boils down to one figure — the geometric
 mean of DittoFS's performance over the baseline's, point by point — and the night's headline is
 the geometric mean of the core figures. `nfs_night.sh`, a cell of its own after it, runs
 RFC 20 §6.10's end-to-end benchmark over NFS against `knfsd`, scored apart
@@ -26,11 +26,7 @@ companion comparison; only the core `smb` and `nfs` can be "off". Any other word
 
 - **SMB, DittoFS vs Samba**: SMB 3.1.1, `cache=none`, signing on, encryption and compression
   off. DittoFS is the same server as the NFS side's (a Badger metadata store and the local
-  journal); Samba is its own `smbd`, from `smb.conf` here. Until RFC 22's negotiation lands,
-  the node's SMB adapter offers no dialect the kernel CIFS client accepts, so this side's
-  DittoFS start records the known refusal (#7230) and the comparison's figure waits; the
-  3.1.1-and-signed target is the RFC's own, not a compromise. Meanwhile the `perf-night` cell
-  runs with this comparison off (below).
+  journal); Samba is its own `smbd`, from `smb.conf` here.
 - **NFS, DittoFS vs knfsd**: NFSv3 alone, as the comparison's history is; `nfs_night.sh`
   measures NFSv4.1, whose data operations the node now serves too
   ([below](#the-nfs-end-to-end-night)). `sec=sys`, 1 MiB read and
@@ -322,9 +318,6 @@ same bot, the same channel. The bot's token and channel are `slack-token` and `s
   flags or failures already seen, its summary is marked with a warning.
 - The first night with no flag and no failure after it is headed "nothing flagged or failing any
   more", and closes the alert.
-- A night that exits 3 at the known failure (#7230) posts the same summary under a warning line
-  naming the SMB refusal. With a flag it alerts as above; with none it leaves the alert as it
-  stands, so the refusal repeating every night is no news.
 
 Smoke runs and calibration nights never post.
 
@@ -483,21 +476,11 @@ cron rather than `setup.sh cron`'s. There the checkout is `dt`'s, at develop's l
 scored, or one whose summary carries any failure at all or is missing the figure of a core
 comparison it ran, makes `night.sh` exit 1, which fails the cell; a competitor area the guard
 emptied, or, outside a smoke run, one an explicit `BIG_LIST` left out, is a note, and a flag
-doesn't fail. A night whose only failure is DittoFS's SMB start refused at the mount's ENOTSUP,
-while RFC 22's negotiation is not landed, with both baselines measured in every area
-and each point above zero in every repeat, exits 3, the state a `known.yaml` entry matching
-`exited 3` excuses; any other status that would match (3, or 30 to 39) leaves as 1.
-A run that never takes the lock exits 75.
+doesn't fail. A run that never takes the lock exits 75.
 
-Until RFC 22's negotiation and data path land, the cell runs `nfs` alone, not SMB: the SMB
-comparison would measure Samba alone beside the known refusal, which
-is host time for no DittoFS figure. Its nights say "the SMB comparison off" in the title, and
-`known.yaml` stays empty, since no such night exits 3. The cell keeps the 6 h limit sized
-for this comparison. `nfs-v41` and the competitor rotation (with `ROTATE: "1"`) are added
-only in a later change, after their smoke runs and a measured night show what they take
-beside the host's other cells; `nfs-v41` also needs a `CALIBRATION=yes` week before it can
-flag. Once DittoFS's SMB start mounts, add `smb` too; the limit and
-`STOP_AFTER` are already sized for it.
+The cell runs `nfs` and `smb`. `nfs-v41` and the competitor rotation (with `ROTATE: "1"`) are
+added only in a later change, after their smoke runs and a measured night show what they take
+beside the host's other cells; `nfs-v41` also needs a `CALIBRATION=yes` week before it can flag.
 
 `setup.sh remove` takes it all away again, apart from the packages, unless a run holds the lock.
 `setup.sh split-drive DEV --yes`

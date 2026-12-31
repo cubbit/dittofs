@@ -80,10 +80,8 @@
 # failure at all or is missing the figure of a core comparison it ran (smb, nfs, nfs-v41), makes the
 # exit status 1, so dt's cell fails; a competitor area the two-copy guard emptied, or, outside a
 # smoke run, one an explicit BIG_LIST left out, is a note, not a missing figure. A flag is no
-# failure, Slack gets it. A night whose only failure is DittoFS's SMB start refused at the mount's
-# ENOTSUP, while RFC 22's negotiation is not landed, exits 3 instead (see finish), the status a
-# known.yaml entry excuses whenever dt's cell runs the SMB comparison before then. A run that
-# never takes the lock exits 75 instead; barring that, the cell and the summary agree.
+# failure, Slack gets it. A run that never takes the lock exits 75 instead; barring that, the cell
+# and the summary agree.
 # Results: /var/tmp/dittofs-perf/<date>/ for the scheduled night (a run by hand: <date>-<time>/,
 # a smoke run: smoke-<date>-<time>/), kept 30 days.
 set -euo pipefail
@@ -463,9 +461,6 @@ setup_boot() {
     # under the same umask 077 the admin's was. The node takes the store's settings, so
     # the create below succeeds; a refusal of it stops the run loudly there.
     printf '{"access_key_id":"perf","secret_access_key":"unreachable"}\n' >"$data/state/store-credential"
-    # Any refusal of the store create exits 1, never 3: exit 3 belongs to the SMB mount's
-    # ENOTSUP alone, so a store create regressing to its unknown_key refusal on one of its
-    # remote.* keys fails the night as a new failure rather than hiding under the known one.
     # The create prints the new record as JSON, whose top-level id is the line indented two
     # spaces.
     if ! out="$(dfsctl store create --setting "remote.endpoint=https://127.0.0.1:$PORT_DEAD" \
@@ -737,27 +732,7 @@ start() {
     if test "$1" = dittofs || test "$1" = samba; then
         printf 'username=%s\npassword=%s\n' "$PERF_USER" "$PASSWORD" >"$RUN/credentials"
         opts="$opts,credentials=$RUN/credentials"
-        # decision: until RFC 22's negotiation and data path land, the node's SMB adapter
-        # negotiates no dialect the kernel client accepts, and the mount fails with the
-        # kernel's ENOTSUP, error(95), in its message. That refusal is the known failure
-        # (#7230): the start exits 3, step records it refused, the night's exit-3 gate
-        # narrows around it, and known.yaml excuses the night. The check is narrower in what
-        # it reads than in what it excuses: it matches any ENOTSUP of this one mount, which
-        # the kernel client also returns for an option or a security mode it refuses, so a
-        # mount option regressing to one would read as the dialect too. Withdraw it, or match
-        # the client's dialect line in the kernel log, if this mount's options ever change
-        # while the entry stands. Any other failure of the mount or start keeps its own
-        # status.
-        rc=0
-        out="$(mount -t cifs "$src" "$DIR" -o "$opts" 2>&1)" || rc=$?
-        printf '%s\n' "$out" >>"$RES/smb-mount.log"
-        if test "$rc" -ne 0; then
-            if test "$1" = dittofs && printf '%s' "$out" | grep -q 'error(95)'; then
-                log "dittofs: the SMB adapter offers no dialect the kernel client accepts (RFC 22's negotiation is not landed); recording the known refusal"
-                exit 3
-            fi
-            exit "$rc"
-        fi
+        mount -t cifs "$src" "$DIR" -o "$opts"
         grep " $DIR " /proc/mounts >"$RES/mount.txt"
         grep -E 'Dialect|Signing|signed|Encrypt|Compress|Security' /proc/fs/cifs/DebugData >>"$RES/mount.txt" 2>/dev/null || true
     else
@@ -1072,8 +1047,7 @@ bigwrite() {
 # post NIGHT: posts NIGHT's summary by the rules above, in the thread of the day that slack-day,
 # beside the nights, keeps. score.py's NIGHT/alert says new, same or clear; alert-open, beside the
 # nights, stays from a night with a new flag or failure, or with any while no alert is open, to the
-# next night with neither. known, which finish writes for a night that exits 3 with no flag,
-# leaves alert-open as it stands. Every night replies in the day's thread alone.
+# next night with neither. Every night replies in the day's thread alone.
 post() {
     local work text open="" ts
     work="$(cd "$1/.." && pwd)"
@@ -1089,7 +1063,6 @@ post() {
         fi
         open=yes
         ;;
-    known) ;;
     clear)
         if test -e "$work/alert-open"; then
             open=no
@@ -1230,9 +1203,8 @@ log "start: harness $HARNESS, comparisons $COMPARISONS, calibration $CALIBRATION
 printf 'step\ttarget\trepeat\tstatus\tseconds\n' >"$NIGHT/steps.tsv"
 
 # step NAME TARGET REPEAT BOX [ARGS]: runs night.sh NAME [ARGS] in a time box cut to end before the
-# hard stop, and records it in steps.tsv: ok, fail, timeout (killed at the box), refused
-# (DittoFS's SMB start exited 3 at the mount's ENOTSUP, its one known refusal), skipped (no
-# time) or posture (refused before it ran, by its target's loopback check).
+# hard stop, and records it in steps.tsv: ok, fail, timeout (killed at the box), skipped (no time)
+# or posture (refused before it ran, by its target's loopback check).
 step() {
     local name="$1" target="$2" repeat="$3" box="$4" left status=ok rc=0 t0="$EPOCHREALTIME"
     shift 4
@@ -1243,7 +1215,7 @@ step() {
         test "$box" -le "$left" || box="$left"
         log "$name $target r$repeat: box ${box}s"
         timeout --kill-after=30 "$box" "$HERE/night.sh" "$name" "$@" || rc=$?
-        case "$rc $name $target" in "0 "*) ;; "3 start dittofs") status=refused ;; "124 "* | "137 "*) status=timeout ;; *) status=fail ;; esac
+        case "$rc" in 0) ;; 124 | 137) status=timeout ;; *) status=fail ;; esac
     fi
     awk -v OFS='\t' -v n="$name" -v t="$target" -v r="$repeat" -v s="$status" -v a="$t0" -v b="$EPOCHREALTIME" \
         'BEGIN { print n, t, r, s, sprintf("%.1f", b - a) }' >>"$NIGHT/steps.tsv"
@@ -1281,9 +1253,6 @@ host_state() {
 finish() {
     local rc=$?
     set +e
-    # decision: a status the known entry's "exited 3" would match, 3 or 30 to 39, leaves as 1: only
-    # the refusal below exits 3.
-    case "$rc" in 3 | 3?) rc=1 ;; esac
     if test -n "$LOCKED"; then
         test -z "$STARTED" || stop "$STARTED"
         test -z "$STATE" || host_state after
@@ -1314,46 +1283,6 @@ finish() {
     if test "$rc" -eq 0 && { awk -F'\t' 'NR > 1 && ($4 == "fail" || $4 == "timeout") { f = 1 } END { exit !f }' "$NIGHT/steps.tsv" ||
         ! python3 -c 'import json, sys; e = json.load(open(sys.argv[1]))["results"]["extra"]; f = e["figures"]; core = [f[c]["score"] for c in ("smb", "nfs", "nfs-v41") if c in f]; sys.exit(not f or any(x is None for x in core) or bool(e.get("failures")))' "$NIGHT/summary.json"; }; then
         rc=1
-        # decision: the night exits 3 only when its summary lists at least one failure, every one
-        # of them DittoFS's SMB start refused at the mount's ENOTSUP while RFC 22's negotiation
-        # is not landed (#7230), or an area that start left incomplete, and both baselines were
-        # measured in every area, each above zero in every repeat. DittoFS's NFS start is never
-        # refused: any failure of it exits 1, as does a store create refused on either start, so
-        # a night with no NFS figure is never graded known. An empty failure list
-        # never takes exit 3: a night whose guard emptied an area is a different finding, and a
-        # comparison whose baseline has holes score.py's areas would not name. Any other
-        # failure (a baseline step, a fio error, a figure missed for another reason) keeps
-        # exiting 1, so the known entry excuses nothing but its refusal.
-        if python3 -B -c 'import csv, json, re, sys
-night, repeats = sys.argv[1], [str(r + 1) for r in range(int(sys.argv[2]))]
-sys.path.insert(0, sys.argv[3])
-from score import COMPARISONS
-failures = json.load(open(night + "/summary.json"))["results"]["extra"]["failures"]
-rows = list(csv.DictReader(open(night + "/points.csv")))
-samba = {(p["point"], p["repeat"]): p for p in rows if p["target"] == "samba"}
-knfsd = {(p["point"], p["repeat"]): p for p in rows if p["target"] == "knfsd"}
-sys.exit(not (failures
-              and all(re.fullmatch(r"(.+: incomplete, )?start dittofs r\d+: refused", f) for f in failures)
-              and {p["area"] for p in samba.values()} == set(COMPARISONS["smb"]["areas"])
-              and all(float(samba.get((n, r), {"value": 0})["value"]) > 0 for n, _ in samba for r in repeats)
-              and {p["area"] for p in knfsd.values()} == set(COMPARISONS["nfs"]["areas"])
-              and all(float(knfsd.get((n, r), {"value": 0})["value"]) > 0 for n, _ in knfsd for r in repeats)))' \
-            "$NIGHT" "$REPEATS" "$HERE"; then
-            rc=3
-        fi
-    fi
-    # decision: a night that exits 3, DittoFS's SMB start refused at the known failure and
-    # both baselines measured in every area, is the failure the perf-night cell excuses
-    # (#7230). Its post is score.py's whole summary, the NFS comparison's areas, flags and
-    # failures with it, under a warning line that names the refusal. The alert stays
-    # score.py's when the night carries a flag, so an NFS regression opens or extends the
-    # alert as on any night; with no flag it is known, which leaves the alert as it stands,
-    # since the refusal itself is no news while the entry stands.
-    if test "$rc" -eq 3; then
-        { echo ":warning: Nightly performance: DittoFS's SMB start refused at the known failure (#7230) — the node's SMB adapter negotiates no dialect the kernel client accepts until RFC 22 lands; the SMB comparison has no DittoFS figure tonight"
-          cat "$NIGHT/slack.txt"; } >"$NIGHT/slack.known" && mv "$NIGHT/slack.known" "$NIGHT/slack.txt"
-        python3 -c 'import json, sys; sys.exit(bool(json.load(open(sys.argv[1]))["results"]["extra"]["flags"]))' "$NIGHT/summary.json" &&
-            echo known >"$NIGHT/alert"
     fi
     test "$CALIBRATION" = yes || test "$SMOKE" = yes || "$HERE/night.sh" post "$NIGHT"
     test -z "${DT_OUT:-}" || cp "$NIGHT/summary.json" "$NIGHT/slack.txt" "$DT_OUT/"
