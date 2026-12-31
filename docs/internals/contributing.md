@@ -703,7 +703,7 @@ there, so final tags live on `main` and `main` stays an ancestor of `develop`. A
 candidate is tagged on `develop` alone and leaves `main` where it is:
 
 ```bash
-scripts/release.sh 0.38.0          # on an up-to-date develop
+scripts/release.sh 1.0.0-rc2       # on an up-to-date develop
 ```
 
 **Versions.** v1.0, the first release of the v2 line, ships SMB and offload, because a v1.0

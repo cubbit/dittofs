@@ -8,7 +8,7 @@ syncer) and Appendix C.3's connection pool row (the caps the limit sets, epic 4'
 [RFC 3](../docs/internals/rfcs/rfc-3-syncer.md) §2.8 (the probes) and §2.10 (`upload_workers`
 and `fetch_workers`, fixed for the life of the process); [RFC 24](../docs/internals/rfcs/rfc-24-resources.md)
 §7.2 (the counts reduced to fit the transfers pool once the node passes its size);
-[RFC 9](../docs/internals/rfcs/rfc-9-gc.md) §7.1 (GC's bound, which v1.0 does not build);
+[RFC 9](../docs/internals/rfcs/rfc-9-gc.md) §7.1 (GC's bound, which is not built until GC lands);
 [RFC 0](../docs/internals/rfcs/rfc-0-data-lifecycle.md) §1.2 (allowed imports: the composers
 are the node and its content wiring). The RFC 4 follow-up (#5795) is applied where it touches
 this epic: `pkg/remote/s3`'s `NewClient(ClientConfig, Deps)` and `Open`. Every citation is
@@ -163,8 +163,8 @@ limit and the idle connections sized the same, E4's T4.2 test (its R44).
   func clientLimit(uploadWorkers, fetchWorkers, gcBound int) int
   ```
 
-- **D2. GC's bound is an argument from now, passed as zero until RFC 9 lands.** v1.0 builds no GC
-  (RFC 9 is planned later), so nothing calls a store for it and its term is truly zero. RFC 4
+- **D2. GC's bound is an argument from now, passed as zero until RFC 9 lands.** Nothing builds GC
+  until it lands (RFC 9 is planned later), so nothing calls a store for it and its term is truly zero. RFC 4
   §4.10 names it "GC's delete and list bound"; RFC 9 §7.1 states only deletes in flight per
   process, so what RFC 9's plan passes is its own to settle, and the plan's §6.1 row on GC's term
   says so. Settling the argument now means RFC 9 changes one call site's `0` and no signature, and

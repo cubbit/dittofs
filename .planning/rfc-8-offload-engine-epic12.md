@@ -304,7 +304,7 @@ catalogue makes it pass. The behaviour each row checks is that epic's to build.
   the epic that builds it (D2). Prior art: none found.
 
 - **D9, the offload rows run in their own suite, `engine-offload`, never in `engine-conformance`.**
-  v1.0-rc is still in test, and v1.0's work must not change v1.0-rc's tests: a row of this epic carries
+  While v1.0-rc was in test, v1.0's work could not change v1.0-rc's tests: a row of this epic carries
   the build tag `engine_offload` and never `engine_conformance`, runs in the `engine-offload` suite
   of `test/suites.yaml` (`go test -race -tags=engine_offload ./pkg/engine/conformance/...`, format
   go-json, tier pr), and its entry lives in `test/engine/offload-known.yaml`, never in
@@ -316,7 +316,7 @@ catalogue makes it pass. The behaviour each row checks is that epic's to build.
   halves D5 adds beside first-part tests included. The change that lands `TestV20OffloadHalf`
   (T12.8) adds `./internal/vfs/integration/...` to the `engine-offload` suite's `cmd`, since the
   suite runs only `./pkg/engine/conformance/...` until then. The two suites fold into
-  one, the tag and the known file with them, once v1.0.0-rc1 is cut and its suite may change again.
+  one, the tag and the known file with them, once v1.0.0-rc1 is cut and its suite may change again: the freeze ended with rc1, and the fold is due, tracked in #9389.
   Prior art: `engine-soak`, its own tag and known file beside `engine-conformance`.
 - **D2's amendment (user decision, 2026-12-11).** The remote store a row faults is RFC 4's in-memory
   store under its own fault wrapper, `memory.Wrapper`, reached through `Remote()`: no `sim.Fault`

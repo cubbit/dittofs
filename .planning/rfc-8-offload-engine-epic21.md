@@ -94,7 +94,7 @@ suite run; the with-and-without-transforms rows; the system scenarios and the re
   passes the syncer that pool's size, the RFC 3 plan's §6.1 row on it.
 - Spreading connections across the store's addresses: RFC 3 §9 defers it until a measurement asks
   for it (D3).
-- The decoder's CPU token: only GC's verification would pass one, so nothing passes it in v1.0 (D5;
+- The decoder's CPU token: only GC's verification would pass one, so nothing passes it until GC lands (D5;
   the RFC 4 plan's §6.1 row deferring it to RFC 9).
 - Building the components' sections, collectors, recorders, health sources, alert expressions,
   `Salvage`, `MaterialInUse` and `Deps.Destroyed`'s notice: the RFC 3 plan's epics 5 and 8, the RFC 4
@@ -276,7 +276,7 @@ epic's code must honour them.
   The module is already a dependency, and its `Acquire` grants in arrival order, which R19 rests on
   (from memory; its documentation states it). The size is a pure function, `tokens(n int) int64 {
   return max(1, 3*n/4) }`, applied once at `New` to `runtime.GOMAXPROCS(0)`. The decoder's token has
-  no v1.0 caller (only GC's verification would pass one), so nothing passes it (R20). RFC 24 §6.2's
+  no caller until GC lands (only GC's verification would pass one), so nothing passes it (R20). RFC 24 §6.2's
   two `decision:`s and two `ponytail:`s at the site. Prior art: Go's `x/sync/semaphore` (from
   memory).
 - **D6, the syncer's fixed inputs are computed once, in two constructors a content test can call.**

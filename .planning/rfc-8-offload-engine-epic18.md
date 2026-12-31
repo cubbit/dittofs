@@ -1039,7 +1039,7 @@ test/journal/known.yaml   T18.1  the real journal's Release and Unmark legs, red
     fixture option, in a test of its own in an `engine_offload` file, run in `engine-offload`, which
     drives each row's scenario with the carver, chain, syncer and refs options and passes. The four
     v1.0-rc tests are not changed, and their entries stay in `test/engine/known.yaml` until the two
-    suites fold after v1.0-rc, since `engine-conformance` never composes offload. #5757 closes in epic
+    suites fold once v1.0.0-rc1 is cut, since `engine-conformance` never composes offload. #5757 closes in epic
     21: T21.9's `engine-offload/v1rows` option names the four, runs them over the fixture its tag
     switch composes, and its pull request carries `Closes #5757`;
   - a table over `settled`: each cause; a denied store with unreclaimed bytes left; offloaded bytes

@@ -796,7 +796,7 @@ Points 1 to 4 were asked as questions and are resolved: the user agreed each rec
 4. **`List`'s `next` past a foreign key, resolved (D5).** An opaque `Cursor` holding the page's
    last key, the user's decision; RFC 4 §4.1 and §4.6 declare it.
 5. **The `repair` role has no key in C.2.** RFC 4 §4.1 declares `RoleRepair`, and C.2 lists keys
-   for `claim`, `health` and `keys` only. If E1 declares it for v1.0 (its caller, GC's `Recheck`, is
+   for `claim`, `health` and `keys` only. If E1 declares it before GC lands (its caller, GC's `Recheck`, is
    deferred to RFC 9), `controlKey` places it at `<prefix>control/repair` by analogy and an RFC 4
    C.2 row follows; if E1 leaves it out, nothing here changes.
 6. **The SDK may buffer a body this epic expects it to stream.** The `s3-allocs` rows are what would

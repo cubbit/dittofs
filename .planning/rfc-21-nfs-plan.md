@@ -49,7 +49,7 @@ sync (#5072); every section and row id here is the storage-v2 one.
 **Programme:** stage 5, "adapters", of [#3119](https://github.com/cubbit/dittofs/issues/3119).
 Stage 2 built the service the adapters call; stage 7 is the cutover, which wires the adapters into
 `dfs` and turns the protocol suites back on. Roadmap epic:
-[#3628](https://github.com/cubbit/dittofs/issues/3628) (v1.0). Who works each track is the
+[#3628](https://github.com/cubbit/dittofs/issues/3628) (v1.0-rc). Who works each track is the
 programme's, not this plan's.
 **Naming:** v1 is `develop`'s NFS adapter, `internal/adapter/nfs/{v3,v4,mount,nlm,nsm,portmap,rpc,xdr}`
 and `pkg/adapter/nfs`'s connection loop, deleted on `feat/storage-v2` by RFC 20's plan's epic 1; v2
