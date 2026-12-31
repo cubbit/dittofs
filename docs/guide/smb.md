@@ -89,7 +89,7 @@ What the options do:
 
 | Option | Why |
 |--------|-----|
-| `vers=3.1.1` | The newest dialect, with the strongest encryption. SMB 3.0 is the first that can encrypt, which a share may require. |
+| `vers=3.1.1` | The newest dialect. SMB 3.0 is the first that can encrypt, which a share may require. |
 | `port=12445` | DittoFS's default SMB port. |
 | `username=alice` | The DittoFS user to sign in as. `mount.cifs` prompts for the password. |
 | `uid=`, `gid=` | Your own IDs, so the mounted files belong to you locally and you can write without `sudo`. |
@@ -310,7 +310,8 @@ TLS. See [Security: SMB encryption](security.md#smb-encryption).
 |--------|---------------------|
 | AES-128-CCM | SMB 3.0, 3.0.2 |
 | AES-128-GCM | SMB 3.1.1 |
-| AES-256-CCM, AES-256-GCM | When the client offers no AES-128 cipher of that mode |
+| AES-256-GCM | SMB 3.1.1, when the client does not offer AES-128-GCM |
+| AES-256-CCM | SMB 3.1.1, when the client offers none of the others |
 
 For SMB 3.1.1, DittoFS prefers AES-128-GCM, then AES-256-GCM, AES-128-CCM and
 AES-256-CCM. It takes the first one that the client also offers.

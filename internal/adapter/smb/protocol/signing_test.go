@@ -115,6 +115,21 @@ func TestALongKeyIsTakenWholeForAES256Alone(t *testing.T) {
 	}
 }
 
+// The signing key is Microsoft's 128-bit one whatever the cipher. Catches one of 256
+// bits under an AES-256 cipher, which MS-SMB2 3.1.4.2 read literally asks for.
+func TestTheSigningKeyIsTheSameUnderEachCipher(t *testing.T) {
+	c := publishedKeys[2] // 3.1.1
+	for _, cipher := range []Cipher{CipherAES128CCM, CipherAES128GCM, CipherAES256CCM, CipherAES256GCM} {
+		n := NewNegotiated(c.dialect, Client{}, []Cipher{cipher}, nil)
+		got, want := make([]byte, 64), make([]byte, 64)
+		NewSessionKey(unhex(t, c.key)).Signer(n, hashOf(t, c.hash)).Sign(got)
+		newSigner(n.Caps.Signing, unhex(t, c.signing)).Sign(want)
+		if !bytes.Equal(got, want) {
+			t.Errorf("under cipher %d a message is signed % x, want % x", cipher, got[48:], want[48:])
+		}
+	}
+}
+
 // vector is a message whose signature another implementation computed.
 type vector struct {
 	name    string

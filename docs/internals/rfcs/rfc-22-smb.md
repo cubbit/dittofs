@@ -368,7 +368,7 @@ A client's first request (`NEGOTIATE`) lists the protocol versions (dialects)
 it speaks and, from 3.1.1, the signing and encryption algorithms it supports;
 the server picks one of each, and which to offer is its choice. We serve the
 SMB 2 and 3 dialects supported Windows releases use, refuse older ones, and
-prefer the strongest algorithms.
+prefer the strongest algorithms that clients in use handle correctly (§3.2).
 
 ### 3.1 Dialects
 
@@ -447,9 +447,12 @@ takes the first of its own order that the client also offers:
 > client, which offers both, derives its signing key with a length of 256 bits
 > once it is an AES-256 one, where a signing key is of 128: its signatures are
 > then wrong and its mount is refused. A client that offers AES-256 alone gets
-> it. The cost: clients that offer both encrypt with 128-bit keys. Overturned
-> once the kernels in use derive the key right, or by a setting that names the
-> ciphers.
+> it, though a Linux one set to do so is still refused. MS-SMB2 3.1.4.2 read
+> literally gives the signing key 256 bits too; it stays at 128, as other
+> implementations have it. AES-128 first is also the default of Windows and of
+> Samba. The cost: clients that offer both encrypt with 128-bit keys. Overturned
+> by a setting that names the ciphers, or by a client that must have AES-256 and
+> offers both.
 
 A 3.1.1 client that offers no cipher the server shares gets no encryption, and
 cannot reach a share that requires it ([§5.1](#5.1%20Share%20flags)).
