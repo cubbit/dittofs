@@ -112,7 +112,7 @@ Sources are RFC 22 sections unless they name another document.
 
 | # | Requirement | Kind | Source | Subtasks |
 |---|-------------|------|--------|----------|
-| R1 | A descriptor is read and written in the self-relative form. An offset or a size that leaves the buffer, a SID of revision other than 1 or of more than 15 sub-authorities, and an unknown descriptor or ACL revision are refused as `STATUS_INVALID_SECURITY_DESCR`, with no panic and no read past the end. | invariant | §11, §16 | T12.1 |
+| R1 | A descriptor is read and written in the self-relative form. An offset or a size that leaves the buffer, a SID of revision other than 1 or of more than 15 sub-authorities, a descriptor of revision other than 1 and an ACL of revision other than 2, 3 or 4 are refused as `STATUS_INVALID_SECURITY_DESCR`, with no panic and no read past the end. | invariant | §11, §16 | T12.1 |
 | R2 | Each entry flag is mapped by name between its Windows bit and the model's: object inherit, container inherit, no propagate, inherit only, inherited, successful access, failed access. | MUST | §11, RFC 19 §5.1 | T12.2 |
 | R3 | Generic rights in an entry become the file rights §6.1 gives them before the entry is stored. A generic bit left after that is refused. | MUST | §11, §6.1 | T12.2 |
 | R4 | A mask bit outside the fourteen entry rights, and an unknown entry flag, are cleared and counted. | MUST | RFC 19 §2.4, §2.5 | T12.2 |

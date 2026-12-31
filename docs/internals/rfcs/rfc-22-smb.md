@@ -2836,7 +2836,7 @@ But for the first row, each asks about the parts the set names alone:
 
 | Descriptor content | Answer |
 | --- | --- |
-| bytes that are no self-relative descriptor: an offset or a size past the buffer, an unknown revision, a SID cut short | `STATUS_INVALID_SECURITY_DESCR` |
+| bytes that are no self-relative descriptor: an offset or a size past the buffer, a descriptor's or a SID's revision other than 1, a list's other than 2, 3 or 4, a SID cut short | `STATUS_INVALID_SECURITY_DESCR` |
 | object entries (`ACCESS_ALLOWED_OBJECT_ACE` and its siblings) | `STATUS_INVALID_SECURITY_DESCR` |
 | callback (conditional) entries, allow, deny or audit | `STATUS_INVALID_SECURITY_DESCR` |
 | mandatory-label, resource-attribute and scoped-policy entries, and the label, attribute and scope security-information parts | a query returns none; a set carrying any is `STATUS_INVALID_SECURITY_DESCR` |
@@ -2844,6 +2844,11 @@ But for the first row, each asks about the parts the set names alone:
 | a list the security information names, its present bit clear in the descriptor (above) | `STATUS_INVALID_SECURITY_DESCR` |
 | everything else RFC 19 §2.8 refuses: a list over its limit, a generic bit left in a mask, an entry naming a SID no principal holds, an entry, of any kind, naming a well-known principal with no row in [RFC 18 §2.1](rfc-18-identity.md#2.1%20Kinds%20and%20well-known%20principals)'s table | `STATUS_INVALID_SECURITY_DESCR` |
 | in a set naming the owner or the group, a SID no principal holds or one the descriptor does not carry (above) | `STATUS_INVALID_OWNER`, `STATUS_INVALID_PRIMARY_GROUP` |
+
+> decision: a list of revision 3 is taken as one of 2 or 4 is. MS-DTYP 2.4.5 has
+> those two alone on the wire, but `smbcacls` writes 3 in a list it builds anew,
+> as `--set` does, and Windows' own headers name it. The cost: none, since the entries say what a list
+> holds, whatever its revision. Overturned if a client means something else by it.
 
 > decision: an unsupported entry fails the whole set rather than being skipped.
 > Skipping a callback deny grants what it denied; skipping an allow quietly
