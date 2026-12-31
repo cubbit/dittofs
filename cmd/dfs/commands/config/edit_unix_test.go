@@ -7,9 +7,29 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
+
+// writeEditor writes to path a script that keeps the name it is given in opened.
+//
+// No process of this one is forked while the script is open for writing: a child
+// holds the descriptor until its exec, and running the script meanwhile fails with
+// ETXTBSY.
+func writeEditor(t *testing.T, path, opened string) {
+	t.Helper()
+
+	script := "#!/bin/sh\nprintf '%s' \"$1\" > '" + opened + "'\n"
+
+	syscall.ForkLock.RLock()
+	err := os.WriteFile(path, []byte(script), 0o700)
+	syscall.ForkLock.RUnlock()
+
+	if err != nil {
+		t.Fatal(err)
+	}
+}
 
 // With no --config, edit opens the file DITTOFS_CONFIG names, not the
 // default one, and opens a file the start would refuse as well: edit checks
@@ -32,11 +52,7 @@ func TestEditFollowsDittofsConfig(t *testing.T) {
 		dir := t.TempDir()
 		opened := filepath.Join(dir, "opened")
 		editor := filepath.Join(dir, "editor.sh")
-		script := "#!/bin/sh\nprintf '%s' \"$1\" > '" + opened + "'\n"
-
-		if err := os.WriteFile(editor, []byte(script), 0o700); err != nil {
-			t.Fatal(err)
-		}
+		writeEditor(t, editor, opened)
 
 		path := writeConfig(t, body)
 		environ := []string{"DITTOFS_CONFIG=" + path, "HOME=" + home, "EDITOR=" + editor}
@@ -66,11 +82,7 @@ func TestEditFallsBackToVisual(t *testing.T) {
 	dir := t.TempDir()
 	opened := filepath.Join(dir, "opened")
 	editor := filepath.Join(dir, "visual.sh")
-	script := "#!/bin/sh\nprintf '%s' \"$1\" > '" + opened + "'\n"
-
-	if err := os.WriteFile(editor, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	writeEditor(t, editor, opened)
 
 	path := writeConfig(t, "logging:\n  level: warn\n")
 	environ := []string{"VISUAL=" + editor}
