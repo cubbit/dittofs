@@ -150,22 +150,26 @@ func (q query) access(context.Context) (information, error) {
 	return &wire.FileAccessInformation{AccessFlags: uint32(q.open.Access)}, nil
 }
 
-// position answers 0, since every READ and WRITE carries its own offset
-// (MS-SMB2 3.3.5.20.1).
+// position answers where the client last set it, 0 before: every READ and WRITE
+// carries its own offset, so none moves it (MS-SMB2 3.3.5.20.1).
 func (q query) position(context.Context) (information, error) {
-	return &wire.FilePositionInformation{}, nil
+	return &wire.FilePositionInformation{CurrentByteOffset: q.open.Position}, nil
 }
 
 func (q query) mode(context.Context) (information, error) {
 	return &wire.FileModeInformation{Mode: q.modeBits()}, nil
 }
 
-// modeBits is the open's Mode, of which the server keeps FILE_WRITE_THROUGH.
+// modeBits is the open's Mode, of which the server keeps the bits a set changes.
 func (q query) modeBits() uint32 {
+	var mode uint32
 	if q.open.WriteThrough {
-		return wire.FileWriteThrough
+		mode |= wire.FileWriteThrough
 	}
-	return 0
+	if q.open.SequentialOnly {
+		mode |= wire.FileSequentialOnly
+	}
+	return mode
 }
 
 // alignment answers FILE_BYTE_ALIGNMENT, 0: a buffer needs none.
@@ -201,11 +205,12 @@ func (q query) all(ctx context.Context) (information, error) {
 		FileAttributes: i.Attributes,
 		AllocationSize: i.AllocationSize, EndOfFile: i.EndOfFile,
 		NumberOfLinks: translate.Links(f, pending), DeletePending: flag(pending), Directory: flag(f.Type == vfs.TypeDirectory),
-		IndexNumber: f.Number,
-		EaSize:      eas,
-		AccessFlags: uint32(q.open.Access),
-		Mode:        q.modeBits(),
-		FileName:    `\` + q.open.Path,
+		IndexNumber:       f.Number,
+		EaSize:            eas,
+		AccessFlags:       uint32(q.open.Access),
+		CurrentByteOffset: q.open.Position,
+		Mode:              q.modeBits(),
+		FileName:          `\` + q.open.Path,
 	}, nil
 }
 

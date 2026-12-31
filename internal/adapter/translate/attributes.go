@@ -1,6 +1,11 @@
 package translate
 
-import "github.com/cubbit/dittofs/pkg/vfs"
+import (
+	"fmt"
+	"math"
+
+	"github.com/cubbit/dittofs/pkg/vfs"
+)
 
 // The FILE_ATTRIBUTE bits a file is reported with (MS-FSCC 2.6). Every other
 // is never reported (RFC 22 §16.3).
@@ -34,6 +39,18 @@ var markers = [...]struct {
 // allocationUnit is what an allocation size is a multiple of (RFC 22 §9.3).
 const allocationUnit = 4096
 
+// allocated is n bytes in whole units.
+func allocated(n uint64) uint64 { return (n + allocationUnit - 1) &^ (allocationUnit - 1) }
+
+// EndOfAllocation is the end of file an allocation size of n bytes leaves a
+// longer file (RFC 22 §9.3). One below 0 is ErrInvalid.
+func EndOfAllocation(n uint64) (int64, error) {
+	if n > math.MaxInt64 {
+		return 0, fmt.Errorf("%w: an allocation size below 0", vfs.ErrInvalid)
+	}
+	return int64(min(allocated(n), math.MaxInt64)), nil //nolint:gosec // no more than an int64 holds
+}
+
 // FileInfo is what SMB reports of a file wherever it reports one: in the
 // replies to CREATE and CLOSE and in the information classes.
 type FileInfo struct {
@@ -49,7 +66,7 @@ func SMBFileInfo(f vfs.File) FileInfo {
 		LastAccessTime: Filetime(f.Access),
 		LastWriteTime:  Filetime(f.Modify),
 		ChangeTime:     Filetime(f.Change),
-		AllocationSize: (uint64(max(f.Charged, 0)) + allocationUnit - 1) &^ (allocationUnit - 1),
+		AllocationSize: allocated(uint64(max(f.Charged, 0))),
 		EndOfFile:      uint64(max(f.Size, 0)),
 		Attributes:     fileAttributes(f),
 	}
@@ -116,4 +133,40 @@ func CreateAttributes(attributes uint32, r *vfs.OpenRequest) error {
 		r.OverwriteMarkers = len(r.Stream) == 0
 	}
 	return nil
+}
+
+// BasicChange is the change of a file, or of a directory, that a
+// FileBasicInformation of i's times and attributes asks (RFC 22 §9.3, §16.3). A
+// time of 0 stays, -1 suspends its update and -2 resumes it; any other sets it and
+// suspends its update, and one below them is ErrInvalid. Creation has no update
+// to suspend, and the change time is the server's alone. Attributes of 0 stay; any
+// other replace the markers with those they name, and a bit that names none is
+// ignored, but TEMPORARY on a directory and DIRECTORY on anything else are
+// ErrFileAttributes (MS-FSA 2.1.5.15.2).
+func BasicChange(i FileInfo, directory bool) (vfs.AttrChange, error) {
+	for _, t := range [...]uint64{i.CreationTime, i.LastAccessTime, i.LastWriteTime, i.ChangeTime} {
+		if t > math.MaxInt64 && t < timeResume {
+			return vfs.AttrChange{}, fmt.Errorf("%w: a time below -2", vfs.ErrInvalid)
+		}
+	}
+	if i.Attributes&attrTemporary != 0 && directory || i.Attributes&attrDirectory != 0 && !directory {
+		return vfs.AttrChange{}, ErrFileAttributes
+	}
+	var ch vfs.AttrChange
+	if t := i.CreationTime; t != timeStays && t < timeResume {
+		ch.Attrs = ch.WithBirth(fromFiletime(t))
+	}
+	setTime(&ch, i.LastAccessTime, vfs.TimeAccess, vfs.Attrs.WithAccess)
+	setTime(&ch, i.LastWriteTime, vfs.TimeModify, vfs.Attrs.WithModify)
+	if i.Attributes != 0 {
+		var flags, all vfs.FileFlags
+		for _, m := range markers {
+			all |= m.flag
+			if i.Attributes&m.bit != 0 {
+				flags |= m.flag
+			}
+		}
+		ch.Attrs = ch.WithFlagsIn(flags, all)
+	}
+	return ch, nil
 }

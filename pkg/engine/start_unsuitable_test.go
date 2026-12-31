@@ -768,7 +768,8 @@ func TestALateAttachRecordsMarksUnderItsOwnOpenGeneration(t *testing.T) {
 
 // A share whose settings a Bind corrected while the journal waited for its
 // retried open is attached by the retry with the corrected settings, not
-// refused on those Start was handed, and a Bind after the attach is served.
+// refused on those Start was handed, and a Bind after the attach's work
+// queue add is served.
 func TestARetriedOpenAttachesWithTheSettingsTheLatestBindCarried(t *testing.T) {
 	s := newStarter(t, withOpens(unsuitable()))
 	s.closeAtEnd(t)
@@ -793,6 +794,12 @@ func TestARetriedOpenAttachesWithTheSettingsTheLatestBindCarried(t *testing.T) {
 	if err := s.write(t, good.ID); err != nil {
 		t.Errorf("a write on share two after the attach = %v, want it served", err)
 	}
+
+	// The retry publishes its shares before it adds them to the work queue,
+	// and a Bind during the add may answer ErrDelay(DelayConflict).
+	eventually(t, "share two is in its journal's work queue", func() bool {
+		return s.e.InWorkQueueForTest(good.ID)
+	})
 
 	if err := s.e.Bind(t.Context(), good); err != nil {
 		t.Errorf("Bind of share two after the attach = %v, want nil", err)

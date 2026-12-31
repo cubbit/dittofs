@@ -145,7 +145,8 @@ func (e *Engine) table() bindings {
 // second lifecycle call on a share while one runs answers ErrDelay, which its
 // caller retries, and so does a Bind while Start runs, the share not attached
 // yet; a share being removed answers ErrStale. A share whose journal waits for
-// a retried open (RFC 8 §2.5) answers ErrDelay too, and one whose journal's
+// a retried open (RFC 8 §2.5) answers ErrDelay too, as may one the retried
+// open attached, during its add to the work queue, and one whose journal's
 // metadata reconcile is still owed at start answers ErrUnavailable, every
 // time, and so does one the journal match refused, at start or at a Bind,
 // until the next start. A share its journal's work queue refused is served all

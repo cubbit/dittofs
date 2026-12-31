@@ -168,7 +168,8 @@ func TestDescriptorControlBits(t *testing.T) {
 // SACL alike: a null DACL grants everyone every right, and an empty one no
 // one. The headers are laid out by hand from MS-DTYP 2.4.6.
 func TestDescriptorListStates(t *testing.T) {
-	const empty = "0200 0800 0000 0000" // an ACL of no entries
+	const empty = "0200 0800 0000 0000"                              // an ACL of no entries
+	const everyone = "0003 1400 ff011f00 0101 000000000001 00000000" // an entry of every right, for a directory and all below it
 	for _, c := range []struct {
 		name, bytes string
 		sacl, dacl  descriptorList
@@ -176,6 +177,7 @@ func TestDescriptorListStates(t *testing.T) {
 		{"both absent", "0100 0080 00000000 00000000 00000000 00000000", descriptorList{}, descriptorList{}},
 		{"null DACL", "0100 0480 00000000 00000000 00000000 00000000", descriptorList{}, descriptorList{state: listNull}},
 		{"empty DACL", "0100 0480 00000000 00000000 00000000 14000000" + empty, descriptorList{}, descriptorList{state: listHeld, revision: aclRevision}},
+		{"smbcacls's DACL, of revision 3", "0100 0480 00000000 00000000 00000000 14000000 0300 1c00 0100 0000" + everyone, descriptorList{}, descriptorList{listHeld, 3, []descriptorACE{{flags: 3, mask: 0x001f01ff, sid: worldSID}}}},
 		{"null SACL", "0100 1080 00000000 00000000 00000000 00000000", descriptorList{state: listNull}, descriptorList{}},
 		{"empty SACL", "0100 1080 00000000 00000000 14000000 00000000" + empty, descriptorList{state: listHeld, revision: aclRevision}, descriptorList{}},
 	} {
@@ -261,7 +263,8 @@ func TestDescriptorRefusesMalformed(t *testing.T) {
 		{"entry's SID of revision 2", ace + aceHeaderLen + aceMaskLen, "02", "DACL: entry 0: translate: security descriptor: SID revision 2"},
 		{"entry's SID past its entry", ace + aceHeaderLen + aceMaskLen + sidCountAt, "03", "3 sub-authorities in 16 bytes"},
 		{"ACL cut in its header", sdDACLAt, "7c000000", "less than an ACL's header"},
-		{"ACL revision 3", dacl, "03", "ACL revision 3"},
+		{"ACL revision 1", dacl, "01", "ACL revision 1"},
+		{"ACL revision 5", dacl, "05", "ACL revision 5"},
 		{"ACL size below its header", dacl + aclSizeAt, "0700", "ACL of size 7"},
 		{"ACL size past the end", sacl + aclSizeAt, "4100", "ACL of size 65 in 64 bytes"},
 		{"entry size zero", ace + aceSizeAt, "0000", "entry 0 of size 0"},

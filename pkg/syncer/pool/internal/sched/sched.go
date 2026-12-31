@@ -79,6 +79,18 @@ type Entry struct {
 	// at Config.MaxBlock.
 	Size int64
 
+	// Past admits it past its queue's length and the half's waiter bound,
+	// refused only on a closed flow, displacing or evicting nothing: a
+	// close's refetch, a call the pool let in once already, as a caller
+	// joined to the closed flow's transfer, and no queue refuses it. It is
+	// added joined, never converted, so no later call displaces or evicts it,
+	// and until it leaves its queue it counts as one of its flow's joined
+	// callers of its class, passing their cap if need be (the pool's fetch
+	// says how far), and outside the share and the queue length of the queue
+	// it is on, as a requeued entry is: no later call is refused for its
+	// queue's length.
+	Past bool
+
 	// Refused is set on an entry the scheduler refuses in another call's
 	// place, or at CloseFlow.
 	Refused Reason
@@ -90,11 +102,16 @@ type Entry struct {
 	charge int64
 	kept   bool   // requeued and queued: it keeps its admission (Requeue)
 	burst  uint32 // its store's halvings when it was dispatched (Throttle)
-	// joined reports that a caller joined it (Join), and converted that its
-	// first admitted join found it queued fresh and took its starter's waiter
-	// out of the bound. Queued, it holds a waiter of its own unless converted;
-	// its joined callers count on their own flows, outside the waiter bound.
+	// joined reports that a caller joined it (Join), or that it was added
+	// Past, and converted that its first admitted join found it queued fresh
+	// and took its starter's waiter out of the bound. Queued, it holds a
+	// waiter of its own unless converted; its joined callers count on their
+	// own flows, outside the waiter bound.
 	joined, converted bool
+
+	// pastFC is the queue a Past entry counts on while queued from its Add,
+	// as one of its flow's joined callers and outside the flow's share.
+	pastFC *flowClass
 }
 
 // The states of an entry: neither queued nor dispatched, queued, holding a
@@ -192,7 +209,7 @@ type flow struct {
 	// running counts.
 	held    int
 	waiters int         // queued entries not converted, across classes
-	kept    int         // requeued entries among them, converted ones left out; not in its share
+	kept    int         // requeued or Past entries among them, converted ones left out; not in its share
 	wn      node[*flow] // its link in the list of flows holding waiters
 	closed  bool
 	fc      [classes]flowClass
@@ -280,13 +297,14 @@ type flowClass struct {
 	len   int
 	// kept is the requeued entries queued, all ahead of every other entry,
 	// released ones first; admit and lowest read it, so neither the queue
-	// length nor displacement counts them.
-	kept    int
-	deficit int64 // nanoseconds, negative in debt
-	running int
-	turn    bool // it holds the flow cursor mid-turn
-	where   uint8
-	due     uint64 // the store's flow round its slot is due at
+	// length nor displacement counts them. pasts is the entries queued here
+	// that were added Past, which the queue length does not count either.
+	kept, pasts int
+	deficit     int64 // nanoseconds, negative in debt
+	running     int
+	turn        bool // it holds the flow cursor mid-turn
+	where       uint8
+	due         uint64 // the store's flow round its slot is due at
 	// recSum and recSits are the store's quantum sum and sit-outs when it
 	// parked, recQ its park round's quantum if it had been credited in that
 	// round, else zero: owed that round.
@@ -299,7 +317,8 @@ type flowClass struct {
 	// credit when its queue empties.
 	bank int64
 	// joined is the flow's callers of this class joined to an entry, at most
-	// joinsPerQueue queue lengths (Join); shared the queued entries a caller
+	// joinsPerQueue queue lengths by Join, and its queued Past entries, which
+	// may pass that; shared the queued entries a caller
 	// joined, requeued ones left out, which displacement passes over as it
 	// passes requeued ones.
 	joined, shared int
@@ -537,7 +556,10 @@ func (s *Sched) CloseFlow(f FlowKey) []*Entry {
 // the waiter bound refuses it as QueueFull or WaitersFull. It panics on an
 // entry already queued or holding a worker, and on a class that does not
 // exist. An entry added again is fresh, its join marks cleared, so the pool
-// adds again none whose joined callers have not left.
+// adds again none whose joined callers have not left. An entry marked Past is
+// admitted whatever its queue's length and the waiter bound, which it may
+// pass; its queue's length does not count it, but the half's next calls are
+// judged at the bound until it drains.
 func (s *Sched) Add(e *Entry) (victims []*Entry, err error) {
 	if e.state != idle || e.Class >= classes {
 		panic(fmt.Sprintf("sched: Add of an entry in state %d, class %d", e.state, e.Class))
@@ -550,14 +572,27 @@ func (s *Sched) Add(e *Entry) (victims []*Entry, err error) {
 
 	fc := &fl.fc[e.Class]
 
-	v, err := s.admit(fl, e.Class, fc.len-fc.kept >= s.cfg.QueueLen)
-	if err != nil {
-		return nil, err
+	var v *Entry
+	if !e.Past {
+		v, err = s.admit(fl, e.Class, fc.len-fc.kept-fc.pasts >= s.cfg.QueueLen)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	e.fc, e.state, e.Refused, e.n.v, e.sn.v = fc, waiting, None, e, e
-	e.joined, e.converted = false, false
+	e.joined, e.converted, e.pastFC = e.Past, false, nil
+	if e.Past {
+		e.pastFC = fc
+		fc.joined++
+		fc.pasts++
+	}
+
 	s.enqueue(e)
+
+	if e.Past {
+		fc.shared++
+	}
 
 	if fc.len == 1 {
 		s.runnable(fc)
@@ -1428,7 +1463,7 @@ func (s *Sched) drop(fc *flowClass) {
 func (s *Sched) enqueue(e *Entry) {
 	e.fc.queue.push(&s.ops, &e.n)
 	e.fc.len++
-	s.wait(e.fc.f, 1, false)
+	s.wait(e.fc.f, 1, e.pastFC != nil)
 
 	if e.Class == Speculation {
 		s.spec.push(&s.ops, &e.sn)
@@ -1442,7 +1477,7 @@ func (s *Sched) unqueue(e *Entry) {
 	e.fc.len--
 
 	if !e.converted {
-		s.wait(e.fc.f, -1, e.kept)
+		s.wait(e.fc.f, -1, e.kept || e.pastFC != nil)
 	}
 
 	switch {
@@ -1451,6 +1486,12 @@ func (s *Sched) unqueue(e *Entry) {
 		e.kept = false
 	case e.joined:
 		e.fc.shared--
+	}
+
+	if e.pastFC != nil {
+		e.pastFC.joined--
+		e.pastFC = nil
+		e.fc.pasts--
 	}
 
 	if e.sn.next != nil {

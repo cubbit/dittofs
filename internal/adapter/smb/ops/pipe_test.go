@@ -177,7 +177,7 @@ func utf16le(s string) []byte {
 }
 
 // What a file takes and a pipe does not is refused with no service call: a LOCK,
-// a QUERY_INFO, a QUERY_DIRECTORY, and every control code of a file.
+// a QUERY_INFO, a SET_INFO, a QUERY_DIRECTORY, and every control code of a file.
 func TestAPipeIsNoFile(t *testing.T) {
 	f := onPipes(t)
 	id := f.pipe(t, "srvsvc")
@@ -191,6 +191,7 @@ func TestAPipeIsNoFile(t *testing.T) {
 		"an unlock":         lockOf(id, 0, element{0, 1, unlock}),
 		"a LOCK of nothing": lockOf(id, 0),
 		"a QUERY_INFO":      command(uint16(wire.CommandQueryInfo), query...),
+		"a SET_INFO":        sets{ofFile, setBasic, basicOf(0, 0, 1, 0, 0)}.of(id),
 	} {
 		if status, _ := f.row(t, msg); status != statusNotSupported {
 			t.Errorf("%s on a pipe is answered %#x, want %#x", name, uint32(status), uint32(statusNotSupported))

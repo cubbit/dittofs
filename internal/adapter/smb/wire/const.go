@@ -61,6 +61,7 @@ const (
 	CommandQueryDirectory = 0x000E
 	CommandChangeNotify   = 0x000F
 	CommandQueryInfo      = 0x0010
+	CommandSetInfo        = 0x0011
 	CommandOplockBreak    = 0x0012
 )
 
@@ -109,6 +110,7 @@ const replyFlags = FlagRelatedOperations | 0x00000070 /* PRIORITY_MASK */ | 0x10
 const (
 	FileDirectoryFile    = 0x00000001
 	FileWriteThrough     = 0x00000002
+	FileSequentialOnly   = 0x00000004
 	FileNonDirectoryFile = 0x00000040
 	// FileCreateTreeConnection is refused as FileReserveOpfilter is: MS-SMB2
 	// leaves the bit undefined.
@@ -131,18 +133,30 @@ const (
 	FileInternalInfo       = 6
 	FileEaInfo             = 7
 	FileAccessInfo         = 8
+	FileRenameInfo         = 10
+	FileLinkInfo           = 11
+	FileDispositionInfo    = 13
 	FilePositionInfo       = 14
 	FileFullEaInfo         = 15
 	FileModeInfo           = 16
 	FileAlignmentInfo      = 17
 	FileAllInfo            = 18
+	FileAllocationInfo     = 19
+	FileEndOfFileInfo      = 20
 	FileAlternateNameInfo  = 21
 	FileStreamInfo         = 22
+	FilePipeInfo           = 23
 	FileCompressionInfo    = 28
+	FileObjectIDInfo       = 29
+	FileQuotaInfo          = 32
 	FileNetworkOpenInfo    = 34
 	FileAttributeTagInfo   = 35
+	FileValidDataLenInfo   = 39
+	FileShortNameInfo      = 40
 	FileNormalizedNameInfo = 48
 	FileIDInfo             = 59
+	FileDispositionInfoEx  = 64
+	FileRenameInfoEx       = 65
 )
 
 // The directory information classes the server answers, and the first and the
@@ -159,15 +173,20 @@ const (
 	FileIDAllExtdBothDirectoryInfo = 81
 )
 
-// The file system information classes the server answers (MS-FSCC 2.5).
+// The file system information classes the server tells from every other (MS-FSCC
+// 2.5).
 const (
-	FileFsVolumeInfo     = 1
-	FileFsSizeInfo       = 3
-	FileFsDeviceInfo     = 4
-	FileFsAttributeInfo  = 5
-	FileFsFullSizeInfo   = 7
-	FileFsObjectIDInfo   = 8
-	FileFsSectorSizeInfo = 11
+	FileFsVolumeInfo      = 1
+	FileFsLabelInfo       = 2
+	FileFsSizeInfo        = 3
+	FileFsDeviceInfo      = 4
+	FileFsAttributeInfo   = 5
+	FileFsControlInfo     = 6
+	FileFsFullSizeInfo    = 7
+	FileFsObjectIDInfo    = 8
+	FileFsDriverPathInfo  = 9
+	FileFsVolumeFlagsInfo = 10
+	FileFsSectorSizeInfo  = 11
 )
 
 // The FileSystemAttributes the server reports (MS-FSCC 2.5.1).
@@ -199,6 +218,8 @@ const (
 	StatusBufferOverflow         = 0x80000005
 	StatusNoMoreFiles            = 0x80000006
 	StatusNoMoreEAs              = 0x80000012
+	StatusInvalidEaName          = 0x80000013
+	StatusEaListInconsistent     = 0x80000014
 	StatusStoppedOnSymlink       = 0x8000002D
 	StatusInvalidInfoClass       = 0xC0000003
 	StatusInfoLengthMismatch     = 0xC0000004
@@ -216,6 +237,7 @@ const (
 	StatusObjectPathNotFound     = 0xC000003A
 	StatusObjectPathSyntaxBad    = 0xC000003B
 	StatusSharingViolation       = 0xC0000043
+	StatusEAsNotSupported        = 0xC000004F
 	StatusEaTooLarge             = 0xC0000050
 	StatusNonexistentEaEntry     = 0xC0000051
 	StatusNoEAsOnFile            = 0xC0000052

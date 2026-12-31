@@ -390,8 +390,8 @@ suites:
       - { sh: 'fs=$(git ls-files -o --exclude-standard -- ":(glob)**/testdata/fuzz/**") || exit 1; test -n "$fs" || exit 0; printf "%s\n" "$fs" | while IFS= read -r f; do mkdir -p {out}/"$(dirname "$f")" && cp "$f" {out}/"$f" || exit 1; done' }
     timeout: { test: 15m, cell: 20m }
   # The weekly fuzz campaign: every target of fuzz, the NFSv3 codec, DCE/RPC, a CREATE's
-  # contexts and SMB's paths, masks, search patterns and security descriptors for an hour, the
-  # NFSv4 codec for two, one cell per owner and shard. Its tests are
+  # contexts, SMB's paths, masks, search patterns and security descriptors and what a SET_INFO
+  # carries for an hour, the NFSv4 codec for two, one cell per owner and shard. Its tests are
   # test/fuzz-weekly/tests.txt, a line per target: its package directory and name, owner= for who
   # triages what it finds, a limit of its own where it runs longer, and after -- its own go test
   # flags, which come after the -fuzztime here and so win.

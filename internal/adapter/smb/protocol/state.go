@@ -265,10 +265,14 @@ type Open struct {
 	// ponytail: it is a name, 255 bytes at most, and charged to nothing. RFC 24
 	// §4.6's cost of an open covers it once that is charged.
 	LastEA []byte
-	// Directory says the open is a directory's, and Listing is then its
-	// enumeration, which Add makes.
-	Directory bool
-	Listing   *Listing
+	// Position and SequentialOnly are what the client said of its reads, kept to
+	// answer its own queries (MS-FSA 2.1.5.15.8, 2.1.5.15.10).
+	Position       uint64
+	SequentialOnly bool
+	// Directory and Symlink are the type of the open's file, which never changes.
+	Directory, Symlink bool
+	// Listing is the enumeration of a directory's open, which Add makes.
+	Listing *Listing
 
 	cost *resources.Reservation // what Path is charged, one for every copy; nil: nothing
 }
