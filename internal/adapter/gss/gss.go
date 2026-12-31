@@ -99,8 +99,11 @@ func (c *Context) size() int64 {
 }
 
 // IdentitySize is the bytes c takes to say who the client is, its name and its
-// SIDs, which a session set up by c keeps for as long as it lasts.
+// SIDs, which a session set up by c keeps for as long as it lasts; 0 with none.
 func (c *Context) IdentitySize() int64 {
+	if c == nil {
+		return 0
+	}
 	n := len(c.Evidence.Name) + len(c.Guest)
 	for _, s := range c.Evidence.SIDs {
 		n += sidCost + subAuthorityCost*len(s.SubAuthorities)

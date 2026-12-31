@@ -33,17 +33,18 @@ const sessionSetupLen = 8
 // The first starts a session, whose ID the reply names, and the last sets it up,
 // under the identity SignIn established and in its client's record, and ends the
 // session the client had before it, where it names one of the same user's. A sign-in
-// that fails leaves no session, and is never made a guest's or an anonymous one.
+// that fails leaves no session, and is never made a guest's or an anonymous one. A
+// leg on a session that is set up already is signInAnew's.
 func (h *Handlers) sessionSetup(ctx context.Context, r *core.Request, a sessionSetupRequest) (sessionSetupResponse, error) {
 	st := r.State.(*protocol.State)
-	if a.Flags&flagBinding != 0 || st.Session != nil {
-		return sessionSetupResponse{}, fmt.Errorf("%w: a SESSION_SETUP of a session that is set up", core.ErrNotSupported)
+	switch {
+	case a.Flags&flagBinding != 0:
+		return sessionSetupResponse{}, fmt.Errorf("%w: a SESSION_SETUP that binds a session", core.ErrNotSupported)
+	case st.Session != nil:
+		return h.signInAnew(ctx, r, st, a)
 	}
-	client := r.Conn.Remote()
 	on := st.Conn.Sessions
-	s, token, c, err := on.SignIn(ctx, st.SessionID(), func() gss.Mechanism {
-		return gss.SPNEGO(h.VFS, vfs.SignInStep{Service: vfs.ServiceCIFS, Transport: vfs.TransportSMB, Client: client}, rand.Reader)
-	}, a.SecurityBuffer)
+	s, token, c, err := on.SignIn(ctx, st.SessionID(), h.mechanism(r, nil), a.SecurityBuffer)
 	switch {
 	case errors.Is(err, core.ErrNoSession), errors.Is(err, protocol.ErrTooManySessions), errors.Is(err, gss.ErrTooManyExchanges):
 		return sessionSetupResponse{}, err
@@ -58,20 +59,11 @@ func (h *Handlers) sessionSetup(ctx context.Context, r *core.Request, a sessionS
 		return sessionSetupResponse{SecurityBuffer: token}, errMoreProcessing
 	}
 
-	// The context without its keys: nothing needs them past this.
-	s.Proof = &gss.Context{Evidence: c.Evidence, Proof: c.Proof, Guest: c.Guest}
+	s.Kind, s.Proof = proven(c)
 	held, n := protocol.Held{Session: s}, st.Conn.Negotiated.Load()
-	var flags uint16
-	var keyless vfs.KeylessOutcome
-	switch {
-	case c.Proof != vfs.ProofNone:
-		s.Kind = protocol.SessionAuthenticated
+	if s.Kind == protocol.SessionAuthenticated {
 		key := protocol.NewSessionKey(c.Keys.Session)
 		held.Signer, held.Sealer = key.Signer(n, st.Preauth()), key.Sealer(n, st.Preauth())
-	case c.Guest != "":
-		s.Kind, flags, keyless = protocol.SessionGuest, flagIsGuest, vfs.KeylessGuest
-	default:
-		s.Kind, flags, keyless = protocol.SessionNull, flagIsNull, vfs.KeylessAnonymous
 	}
 	if s.Kind != protocol.SessionNull { // which opens no file, so it has no client
 		call := r.Call
@@ -93,10 +85,104 @@ func (h *Handlers) sessionSetup(ctx context.Context, r *core.Request, a sessionS
 	}
 	st.Made(s.ID, held.Signer)
 	r.Conn.Established()
-	if c.Proof == vfs.ProofNone { // which made no SignIn, that would have recorded it
-		h.VFS.Keyless(ctx, vfs.KeylessSetup{Outcome: keyless, Name: c.Guest, Client: client})
+	h.recordKeyless(ctx, r, s, true)
+	return sessionSetupResponse{SessionFlags: sessionFlags[s.Kind], SecurityBuffer: token}, nil
+}
+
+// signInAnew runs one leg of a sign-in on the session st's request runs on, which
+// renews the proof of who it is (RFC 22 §4.1, RFC 18 §3.8). The last leg puts the
+// identity it established in the place of the session's, for every request that
+// starts after it, and leaves the session its keys, its trees and its opens. It must
+// be the same user's, or a guest's or an anonymous one as the session is. Any other,
+// and one that fails, ends the session as a LOGOFF does, so that no session outlives
+// a failed proof.
+//
+// decision: a leg there is no room to hold for the next, or for the groups the last
+// one names, leaves the session as it was, since no proof failed. Overturned if RFC 22 has a busy server end the
+// sessions it cannot renew.
+func (h *Handlers) signInAnew(ctx context.Context, r *core.Request, st *protocol.State, a sessionSetupRequest) (sessionSetupResponse, error) {
+	on, s := st.Conn.Sessions, *st.Session
+	token, c, err := on.SignInAnew(ctx, s.ID, h.mechanism(r, &s.Proof.Evidence), a.SecurityBuffer)
+	switch {
+	case errors.Is(err, gss.ErrTooManyExchanges):
+		return sessionSetupResponse{}, err
+	case err != nil: // whose cause goes on as text alone, as sessionSetup's does
+		err = fmt.Errorf("%w: %v", vfs.ErrLogonFailure, err)
+	case c == nil:
+		st.OwnBody = true // the token, as a first sign-in's
+		return sessionSetupResponse{SecurityBuffer: token}, errMoreProcessing
+	default:
+		kind, user := s.Kind, s.Proof.Evidence.Principal
+		s.Kind, s.Proof = proven(c)
+		same := s.Kind == kind && s.Proof.Evidence.Principal == user
+		h.recordKeyless(ctx, r, &s, same)
+		if !same {
+			err = fmt.Errorf("%w: a session signed in anew as another user", vfs.ErrAccess)
+		}
 	}
-	return sessionSetupResponse{SessionFlags: flags, SecurityBuffer: token}, nil
+	if err != nil {
+		if gone := on.End(ctx, s.ID, true); gone != nil {
+			return sessionSetupResponse{}, gone // it ended while the leg ran, which fails the leg
+		}
+		return sessionSetupResponse{}, err
+	}
+	if err := on.Renew(&s); err != nil {
+		return sessionSetupResponse{}, err
+	}
+	st.Session = &s
+	if a.PreviousSessionID != 0 {
+		on.EndPrevious(ctx, a.PreviousSessionID, &s)
+	}
+	return sessionSetupResponse{SessionFlags: sessionFlags[s.Kind], SecurityBuffer: token}, nil
+}
+
+// mechanism makes the server's side of a sign-in by r's client. current is what the
+// session it renews has proven, nil for a new one.
+func (h *Handlers) mechanism(r *core.Request, current *vfs.Evidence) func() gss.Mechanism {
+	return func() gss.Mechanism {
+		return gss.SPNEGO(h.VFS, vfs.SignInStep{
+			Service: vfs.ServiceCIFS, Transport: vfs.TransportSMB, Client: r.Conn.Remote(), Context: current,
+		}, rand.Reader)
+	}
+}
+
+// proven is the kind of the session that a sign-in established c for, and c without
+// its keys, which nothing needs once the session has its own.
+func proven(c *gss.Context) (protocol.SessionKind, *gss.Context) {
+	kind := protocol.SessionAuthenticated
+	switch {
+	case c.Proof != vfs.ProofNone:
+	case c.Guest != "":
+		kind = protocol.SessionGuest
+	default:
+		kind = protocol.SessionNull
+	}
+	return kind, &gss.Context{Evidence: c.Evidence, Proof: c.Proof, Guest: c.Guest}
+}
+
+// sessionFlags is the SessionFlags that tell a client the kind of its session.
+var sessionFlags = map[protocol.SessionKind]uint16{
+	protocol.SessionGuest: flagIsGuest,
+	protocol.SessionNull:  flagIsNull,
+}
+
+// recordKeyless records a sign-in of s where SignIn's own record does not say how it
+// ended (RFC 18 §3.6): one that proved no user, since it made no SignIn, as s's kind
+// if it was accepted; and one that proved a user and was refused all the same.
+func (h *Handlers) recordKeyless(ctx context.Context, r *core.Request, s *protocol.Session, accepted bool) {
+	k := vfs.KeylessSetup{Outcome: vfs.KeylessInvalid, Client: r.Conn.Remote()}
+	switch {
+	case s.Kind == protocol.SessionAuthenticated && accepted:
+		return
+	case s.Kind == protocol.SessionAuthenticated:
+		k = s.Proof.Refused(k.Client)
+	case !accepted:
+	case s.Kind == protocol.SessionGuest:
+		k.Outcome, k.Name = vfs.KeylessGuest, s.Proof.Guest
+	default:
+		k.Outcome = vfs.KeylessAnonymous
+	}
+	h.VFS.Keyless(ctx, k)
 }
 
 // sessionSetupRequest is MS-SMB2 2.2.5's SESSION_SETUP request. Its security

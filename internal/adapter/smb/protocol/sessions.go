@@ -67,6 +67,7 @@ type Registry struct {
 type registered struct {
 	session *Session // nil while it is being set up
 	charge  resources.Reservation
+	user    int64           // of charge, what is for who its user is
 	on      []*ConnSessions // the connections that hold it, none once it is ending
 	ended   chan struct{}   // closed once its cleanup is done
 }
@@ -88,8 +89,11 @@ func NewRegistry(ids *atomic.Uint64, epoch func() uint64, room *resources.Budget
 func (r *Registry) Connect(client netip.Addr) *ConnSessions {
 	c := &ConnSessions{r: r, client: client, held: map[uint64]*Held{}}
 	c.signIns = gss.NewHeldExchanges(maxSetups, setupWait, r.room, client, func(k gss.Key) {
-		// The client went away: nothing is left at the service, so this waits for nothing.
-		_ = r.End(context.Background(), binary.BigEndian.Uint64([]byte(k)), false)
+		id := binary.BigEndian.Uint64([]byte(k))
+		if h := c.Held(id); h != nil && h.setup != nil { // and not one that is signed in anew, which stays as it is
+			// The client went away: nothing is left at the service, so this waits for nothing.
+			_ = r.End(context.Background(), id, false)
+		}
 	})
 	return c
 }
@@ -109,18 +113,22 @@ func (r *Registry) Find(session uint64) (*Session, bool) {
 
 // Renew puts s, a session signed in anew, in the place of the one of its ID on
 // every connection that holds it, which keeps its keys and its opens. s takes its
-// epoch, its address, its trees and its lookups from that one. It is false for a session that
-// is not set up, or is ending.
+// epoch, its address, its trees and its lookups from that one. It is
+// core.ErrNoSession for a session that is not set up, or is ending. With no room
+// for who s is, it is ErrTooManySessions, and the one before s stays.
 //
 // decision: a session signed in anew is a new Session, put in place whole, so a
 // request runs under one identity from its start to its end (RFC 20 §4.4).
 // Overturned if a sign-in must reach the requests that already run.
-func (r *Registry) Renew(s *Session) bool {
+func (r *Registry) Renew(s *Session) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	e := r.byID[s.ID]
 	if e == nil || e.session == nil || len(e.on) == 0 {
-		return false
+		return core.ErrNoSession
+	}
+	if err := r.identified(e, e.session.Addr, s.Proof.IdentitySize()); err != nil {
+		return err
 	}
 	s.Epoch, s.Addr, s.Trees, s.Lookups = e.session.Epoch, e.session.Addr, e.session.Trees, e.session.Lookups
 	e.session = s
@@ -129,7 +137,23 @@ func (r *Registry) Renew(s *Session) bool {
 		h.Session = s
 		c.put(s.ID, &h)
 	}
-	return true
+	return nil
+}
+
+// identified charges e for the n bytes it takes to say who its user is, for addr,
+// until its cleanup is done. A session signed in anew is charged what that takes more
+// than it did before, and given nothing back. The caller holds r.mu.
+func (r *Registry) identified(e *registered, addr netip.Addr, n int64) error {
+	if n <= e.user {
+		return nil
+	}
+	more, err := r.room.ReserveFor(addr, n-e.user)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrTooManySessions, err)
+	}
+	e.charge.Merge(&more)
+	e.user = n
+	return nil
 }
 
 // End ends a session: no connection holds it from then on, and End returns once
@@ -270,7 +294,8 @@ func (c *ConnSessions) SignIn(ctx context.Context, session uint64, newMech func(
 	return s, out, done, nil
 }
 
-// charge charges session n bytes more, until its cleanup is done.
+// charge charges session, in setup, for the n bytes its sign-in takes to say who the
+// user is.
 func (c *ConnSessions) charge(session uint64, n int64) error {
 	c.r.mu.Lock()
 	defer c.r.mu.Unlock()
@@ -278,13 +303,22 @@ func (c *ConnSessions) charge(session uint64, n int64) error {
 	if e == nil {
 		return core.ErrNoSession // it ended while the leg ran
 	}
-	more, err := c.r.room.ReserveFor(c.client, n)
-	if err != nil {
-		return fmt.Errorf("%w: %w", ErrTooManySessions, err)
-	}
-	e.charge.Merge(&more)
-	return nil
+	return c.r.identified(e, c.client, n)
 }
+
+// SignInAnew runs one leg of a sign-in of session, which is set up, on the client's
+// token in. It returns the server's token and, from the last leg, what the sign-in
+// established, for Renew. newMech makes the mechanism of the first leg. A session
+// has one such sign-in at a time on each connection, which waits for its next leg as
+// long as one of a session in setup does, outside their count, and leaves the
+// session as it is when none comes. gss.ErrTooManyExchanges is no room for it to
+// wait in, and any other error a sign-in that failed: neither ends the session.
+func (c *ConnSessions) SignInAnew(ctx context.Context, session uint64, newMech func() gss.Mechanism, in []byte) (out []byte, done *gss.Context, err error) {
+	return c.signIns.StepEstablished(ctx, signInKey(session), newMech, in)
+}
+
+// Renew is Registry.Renew.
+func (c *ConnSessions) Renew(s *Session) error { return c.r.Renew(s) }
 
 // End ends a session the connection holds, in setup or set up, as Registry.End
 // does. It is core.ErrNoSession for one the connection does not hold.
@@ -292,17 +326,16 @@ func (c *ConnSessions) End(ctx context.Context, session uint64, logoff bool) err
 	if c.Held(session) == nil {
 		return core.ErrNoSession
 	}
-	c.signIns.Drop(signInKey(session))
 	return c.r.End(ctx, session, logoff)
 }
 
 // EndPrevious ends session previous, whatever connections hold it, as the loss of
 // them all does, if the user s signed in signed that one in too (MS-SMB2
-// 3.3.5.5.3), and returns once its cleanup is done. It leaves any other as it is
-// and says nothing of it, since a client may name a session it only guessed.
+// 3.3.5.5.3), and returns once its cleanup is done. It leaves any other as it is, s
+// too, and says nothing of it, since a client may name a session it only guessed.
 func (c *ConnSessions) EndPrevious(ctx context.Context, previous uint64, s *Session) {
 	p, _ := c.r.Find(previous)
-	if p == nil || p.Kind != SessionAuthenticated || s.Kind != SessionAuthenticated {
+	if p == nil || previous == s.ID || p.Kind != SessionAuthenticated || s.Kind != SessionAuthenticated {
 		return
 	}
 	if by := s.Proof.Evidence.Principal; by == (vfs.Principal{}) || by != p.Proof.Evidence.Principal {
@@ -395,11 +428,13 @@ func (c *ConnSessions) put(session uint64, h *Held) {
 	c.held[session] = h
 }
 
+// drop has the connection hold session no more, nor a sign-in of it.
 func (c *ConnSessions) drop(session uint64) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	delete(c.held, session)
 	c.carried = slices.DeleteFunc(c.carried, func(id uint64) bool { return id == session })
+	c.mu.Unlock()
+	c.signIns.Drop(signInKey(session))
 }
 
 // Carried is the sessions the connection carries now, as core.Conn's SetSession has
