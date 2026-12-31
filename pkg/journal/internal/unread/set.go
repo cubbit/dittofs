@@ -284,6 +284,29 @@ func (s *Set) FileRefs(id core.FileID, tag core.ShareTag) []Ref {
 	return out
 }
 
+// Files returns the files of share tag whose gate a header-only record holds,
+// read since or not (FilesUnread), each once, in no order: a file whose every
+// record is one of them has nothing in the index.
+func (s *Set) Files(tag core.ShareTag) []core.FileID {
+	if s.fileGates.Load() == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	seen := map[core.FileID]bool{}
+	var out []core.FileID
+	for _, offs := range s.entries {
+		for _, ref := range offs {
+			if ref.Kind != HeaderOnly || ref.File == (core.FileID{}) || ref.Tag != tag || seen[ref.File] {
+				continue
+			}
+			seen[ref.File] = true
+			out = append(out, ref.File)
+		}
+	}
+	return out
+}
+
 // ContentRefs returns every Content ref of file id the set holds, verified
 // or not, in no order. The caller judges which of them live — a ref whose
 // extent another record superseded is dead (RFC 28 section 3.3's own rule),

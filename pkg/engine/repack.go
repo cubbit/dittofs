@@ -161,11 +161,8 @@ func (e *Engine) repack(ctx context.Context, b *binding, scope journal.RepackSco
 // cannot deadlock on it. A share other than own whose handle is closed is
 // being dropped, since Drop closes the handle before it marks the binding
 // removed: its files are skipped, as they are not this refusal's to free and
-// its closed handle would fail the refused share's write.
-//
-// The journal's Files is a stub that yields no file until the index lands, so
-// over the real journal this syncs nothing yet; the figures it is meant to
-// move are read from Stats afterwards either way.
+// its closed handle would fail the refused share's write. An unread file is
+// skipped too.
 func (e *Engine) syncScope(ctx context.Context, own *binding, bound []*binding) error {
 	for _, sb := range bound {
 		var ids []journal.FileID
@@ -178,11 +175,33 @@ func (e *Engine) syncScope(ctx context.Context, own *binding, bound []*binding) 
 			continue
 		}
 
-		if err := e.sync(ctx, sb, ids...); err != nil {
+		if err := e.syncReadable(ctx, sb, ids); err != nil {
 			if sb != own && errors.Is(err, journal.ErrClosed) {
 				continue // being dropped: its files are not this refusal's to free
 			}
 
+			return err
+		}
+	}
+
+	return nil
+}
+
+// syncReadable syncs ids but for the unread ones. The journal syncs nothing for
+// a Sync that names an unread file, so one such file would keep every other
+// file's superseded bytes.
+//
+// ponytail: once a file is unread, each of ids is synced on its own, one after
+// the other. Have the journal name the unread files, and sync the rest at once,
+// when a share with an unread file shows slow capacity steps.
+func (e *Engine) syncReadable(ctx context.Context, b *binding, ids []journal.FileID) error {
+	err := e.sync(ctx, b, ids...)
+	if !errors.Is(err, journal.ErrUnreadable) {
+		return err
+	}
+
+	for _, id := range ids {
+		if err := e.sync(ctx, b, id); err != nil && !errors.Is(err, journal.ErrUnreadable) {
 			return err
 		}
 	}

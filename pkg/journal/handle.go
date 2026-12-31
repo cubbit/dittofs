@@ -416,7 +416,8 @@ func (h *Handle) Extents(id FileID) ([]Extent, error) {
 }
 
 // Files yields the share's files that hold an extent, an unsettled removal
-// marker or an unsettled synced loss.
+// marker, an unsettled synced loss or a header-only record that is unread or
+// waits for the next open to apply it, for which Since answers ErrUnreadable.
 func (h *Handle) Files() iter.Seq[FileID] {
 	return slices.Values(h.j.core.Files(h.s))
 }

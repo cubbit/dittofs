@@ -40,12 +40,13 @@ type unreadCrop struct {
 
 func plantUnreadCrop(t *testing.T) *unreadCrop {
 	t.Helper()
-	return plantUnreadCropOf(t, fileOf(1))
+	return plantUnreadCropOf(t, fileOf(1), fileOf(1))
 }
 
-// plantUnreadCropOf is plantUnreadCrop with v2 written to v2File, so the
-// crop's two unread records may belong to two files.
-func plantUnreadCropOf(t *testing.T, v2File FileID) *unreadCrop {
+// plantUnreadCropOf is plantUnreadCrop with v1 written to v1File and v2 to
+// v2File, so the crop's two unread records may belong to two files, and the
+// truncate may be the one record of its own.
+func plantUnreadCropOf(t *testing.T, v1File, v2File FileID) *unreadCrop {
 	t.Helper()
 	f := seededJournal(t)
 	file := fileOf(1)
@@ -64,7 +65,7 @@ func plantUnreadCropOf(t *testing.T, v2File FileID) *unreadCrop {
 		b = append(b, r.Bytes()...)
 		return at
 	}
-	v1At := write(file, 100, 1, 0, 16, 0x11)
+	v1At := write(v1File, 100, 1, 0, 16, 0x11)
 
 	truncAt := len(b)
 	trunc := raw.Record{Kind: 4, FileID: file.Bytes(), Offset: 6, Length: 0, // truncate to 6
@@ -75,7 +76,7 @@ func plantUnreadCropOf(t *testing.T, v2File FileID) *unreadCrop {
 	v2At := write(v2File, 102, 3, 4, 16, 0x22) // v2 over [4,20), past the truncate's size
 
 	ents := [][raw.CatalogEntrySize]byte{
-		raw.Entry{FileID: file.Bytes(), Offset: 0, RecordOffset: uint32(v1At), Length: 16,
+		raw.Entry{FileID: v1File.Bytes(), Offset: 0, RecordOffset: uint32(v1At), Length: 16,
 			Seq: 100, Version: raw.Version{Counter: 1}, Kind: 1, Tag: 1}.Bytes(),
 		raw.Entry{FileID: file.Bytes(), Offset: 6, RecordOffset: uint32(truncAt), Length: 0,
 			Seq: 101, Version: raw.Version{Counter: 2}, Kind: 4, Tag: 1}.Bytes(),
@@ -594,7 +595,7 @@ func TestVerifyBesideAnUnreadRecord(t *testing.T) {
 // per unread range, each range carrying its own record's file in range order.
 func TestSegmentsNameTheFileOfAnUnreadRange(t *testing.T) {
 	second := fileOf(3)
-	c := plantUnreadCropOf(t, second)
+	c := plantUnreadCropOf(t, fileOf(1), second)
 	j, _ := c.open(t, nil)
 
 	var found bool
@@ -618,5 +619,49 @@ func TestSegmentsNameTheFileOfAnUnreadRange(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("no segment reports unread ranges, want the crop's")
+	}
+}
+
+// Files lists a file with an unread truncate, once, whether that record is all
+// the journal has of it or the file holds a write too, and to its own share
+// alone. It still does once the record reads, for the marker the truncate then
+// leaves, so whoever walks Files after an open meets the file either way.
+func TestFilesListsAFileWithAnUnreadTruncate(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		before, after FileID // the files of the writes around the truncate
+	}{
+		{"the truncate alone", fileOf(5), fileOf(6)},
+		{"a write before it", fileOf(1), fileOf(6)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := plantUnreadCropOf(t, tc.before, tc.after)
+			j, h := c.open(t, nil)
+			listed := func(h *Handle) (n int) {
+				for id := range h.Files() {
+					if id == c.file {
+						n++
+					}
+				}
+				return n
+			}
+
+			if n := listed(h); n != 1 {
+				t.Errorf("Files lists the file %d times while its truncate is unread, want 1", n)
+			}
+			if n := listed(shareOf(t, j, 2)); n != 0 {
+				t.Errorf("Files of another share lists the file %d times, want 0", n)
+			}
+
+			c.clear()
+			for _, err := range h.Since(t.Context(), c.file, Version{}) {
+				if err != nil {
+					t.Fatalf("Since once the truncate reads: %v", err)
+				}
+			}
+			if n := listed(h); n != 1 {
+				t.Errorf("Files lists the file %d times once its truncate read, want 1", n)
+			}
+		})
 	}
 }

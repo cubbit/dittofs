@@ -79,15 +79,32 @@ func (c *Core) Extents(s *Share, id core.FileID) ([]core.Extent, error) {
 	return out, nil
 }
 
-// Files returns the share's files that hold an extent or an unsettled marker,
-// in no order; nothing once the handle is closed.
+// Files returns the share's files that hold an extent, an unsettled marker or
+// an unread header-only record, each once, in no order; nothing once the
+// handle is closed. The unread set is read before the index: a record that
+// reads puts its marker in the index before it leaves the set, so its file is
+// never missed between the two.
 func (c *Core) Files(s *Share) []core.FileID {
 	exit, err := s.enter()
 	if err != nil {
 		return nil
 	}
 	defer exit()
-	return c.index.Files(s.Tag)
+	unread := c.unread.Files(s.Tag)
+	files := c.index.Files(s.Tag)
+	if len(unread) == 0 {
+		return files
+	}
+	listed := make(map[core.FileID]bool, len(files))
+	for _, id := range files {
+		listed[id] = true
+	}
+	for _, id := range unread {
+		if !listed[id] {
+			files = append(files, id)
+		}
+	}
+	return files
 }
 
 // Unsynced returns what of id no completed sync covers yet, with an unread
