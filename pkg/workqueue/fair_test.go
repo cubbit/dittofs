@@ -886,8 +886,9 @@ func TestJoinerMatchesTheLastBatch(t *testing.T) {
 }
 
 // A tenant held at its bound with entries due keeps its turn: once its run
-// returns it goes before the tenants served meanwhile. One with only that run
-// had nothing to dispatch, so it joins like an idle one.
+// returns it goes before the tenants served meanwhile, for the two batches this
+// source may owe it, and then takes every second one. One with only that run had
+// nothing to dispatch, so it joins like an idle one.
 func TestOnlyDueWorkKeepsTheTurn(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -896,7 +897,7 @@ func TestOnlyDueWorkKeepsTheTurn(t *testing.T) {
 		queued bool // C has entries due while it is held, not only its run
 		want   int  // of the 20 dispatches after C's run returns
 	}{
-		{"a run and entries due", true, 20},
+		{"a run and entries due", true, 11},
 		{"a run and nothing queued", false, 10},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -943,6 +944,208 @@ func TestOnlyDueWorkKeepsTheTurn(t *testing.T) {
 
 			if got != c.want {
 				t.Errorf("C took %d of 20 dispatches after its run returned, want %d", got, c.want)
+			}
+		})
+	}
+}
+
+// While others catch up on the turns they were owed, a tenant with an entry due
+// waits for a bounded number of runs to return: for each of them, the batches the
+// source may owe it and one more. Every hold here passes that limit, so a longer
+// one adds nothing to the wait. What they are owed under the limit they get back
+// first (RFC 8 §6.1.1).
+func TestCatchUpIsBounded(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	const slots = 4
+
+	for _, c := range []struct {
+		name   string
+		batch  int
+		held   int // tenants held at their bound while the light ones are served
+		light  int // tenants that take rounds batches each meanwhile
+		weight int // of the held and the light ones, 1 for any other
+		rounds int
+		steady bool // a tenant of weight 1 has a run in flight throughout
+		thin   bool // a held tenant never has more than one entry due
+		back   bool // the one that waits is a light one that drained
+		fewest int  // returns until the one that waits is served
+		most   int
+	}{
+		{"batches of 1", 1, 2, 2, 1, 20, false, false, false, 7, 10},
+		{"batches of 1, held 10 times longer", 1, 2, 2, 1, 200, false, false, false, 7, 10},
+		{"batches of 8", 8, 2, 2, 1, 20, false, false, false, 7, 10},
+		{"batches of 8, held 5 times longer", 8, 2, 2, 1, 100, false, false, false, 7, 10},
+		// The limit counts items, which batches of one would take 8 times longer
+		// to give back.
+		{"batches of 8 with one entry", 8, 2, 2, 1, 20, false, true, false, 1, 10},
+		// The limit follows the lightest tenant, so weight 8 is owed 8 times more.
+		{"weight 8", 1, 1, 1, 8, 60, true, false, false, 32, 33},
+		{"weight 8 in batches of 8", 8, 1, 1, 8, 60, true, false, false, 32, 33},
+		// The one that waits has weight 1, but no work during the hold.
+		{"weight 8 beside an idle weight 1", 1, 1, 1, 8, 60, false, false, false, 1, 5},
+		// It may not have paid for its last batch yet, so each goes once more.
+		{"a tenant that comes back", 1, 2, 2, 1, 20, false, false, true, 7, 12},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newLimitedRig(t, newWorkload(), limits(slots, c.batch, 1))
+			ids := tenants[:c.held+c.light]
+			waiting := tenantE
+
+			if c.back {
+				waiting = ids[c.held]
+			}
+
+			isHeld := func(b *batch) bool {
+				return slices.Contains(ids[:c.held], b.tenant())
+			}
+
+			// Enough for one held tenant to keep the waiting one past most on its
+			// own, or one entry behind its run.
+			queued := (slots + c.most + 1) * c.batch
+			if c.thin {
+				queued = c.batch + 1
+			}
+
+			r.setWeight(r.src, tenantE, 1)
+
+			free := slots
+			if c.steady {
+				free--
+
+				r.setWeight(r.src, tenantD, 1)
+				r.queue(r.src, tenantD, 0, 1, 0)
+			}
+
+			for i, id := range ids {
+				r.setWeight(r.src, id, c.weight)
+
+				if i < c.held {
+					r.queue(r.src, id, 0, queued, 0)
+				} else {
+					r.queue(r.src, id, 0, c.rounds*c.batch, 0)
+				}
+			}
+
+			r.s.Start()
+
+			var held, light []*batch
+
+			keep := func(b *batch) {
+				if !isHeld(b) {
+					light = append(light, b)
+
+					return
+				}
+
+				held = append(held, b)
+
+				if c.thin {
+					queued++
+					r.queue(r.src, b.tenant(), queued, 1, 0)
+				}
+			}
+
+			for range slots {
+				if b := r.batch(); !c.steady || b.tenant() != tenantD {
+					keep(b)
+				}
+			}
+
+			// Once the light ones have nothing queued, their last runs return, and
+			// the held ones get those slots.
+			for left := c.light*c.rounds - len(light); len(light) > 0; {
+				b := light[0]
+				light = light[1:]
+
+				b.finish()
+
+				if left > 0 {
+					next := r.batch()
+					keep(next)
+
+					if !isHeld(next) {
+						left--
+					}
+				}
+			}
+
+			for len(held) < free {
+				keep(r.batch())
+			}
+
+			r.queue(r.src, waiting, c.rounds*c.batch, 1, 0)
+
+			for returns := 1; ; returns++ {
+				b := held[0]
+				held = held[1:]
+
+				b.finish()
+
+				next := r.batch()
+				if next.tenant() != waiting {
+					keep(next)
+
+					continue
+				}
+
+				if returns < c.fewest || returns > c.most {
+					t.Errorf("served after %d runs returned, want %d to %d",
+						returns, c.fewest, c.most)
+				}
+
+				return
+			}
+		})
+	}
+}
+
+// Tenants that always have work share a source of several slots by weight: the
+// limit on what a held tenant is owed takes nothing from the heavy one.
+func TestTenantsShareByWeightAcrossSlots(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	const (
+		slots   = 4
+		returns = 1100
+		want    = 800 // 8 of every 11
+	)
+
+	for _, size := range []int{1, 8} {
+		t.Run(fmt.Sprintf("batches of %d", size), func(t *testing.T) {
+			r := newLimitedRig(t, newWorkload(), limits(slots, size, 1))
+			r.setWeight(r.src, tenantA, 8)
+			r.queue(r.src, tenantA, 0, (want+10)*size, 0)
+
+			for _, id := range []workqueue.TenantID{tenantB, tenantC, tenantD} {
+				r.setWeight(r.src, id, 1)
+				r.queue(r.src, id, 0, returns/8*size, 0)
+			}
+
+			r.s.Start()
+
+			var running []*batch
+
+			for range slots {
+				running = append(running, r.batch())
+			}
+
+			got := 0
+
+			for range returns {
+				running[0].finish()
+
+				b := r.batch()
+				if b.tenant() == tenantA {
+					got++
+				}
+
+				running = append(running[1:], b)
+			}
+
+			if !near(got, want, 1) {
+				t.Errorf("weight 8 beside three of 1 took %d of %d, want %d within 1",
+					got, returns, want)
 			}
 		})
 	}
