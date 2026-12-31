@@ -156,6 +156,15 @@ func withOwner(ctx context.Context, o *ownerState) context.Context {
 	return context.WithValue(ctx, retryingOwner{}, o)
 }
 
+// retriedFile is the file whose removal a context's store calls retry.
+type retriedFile struct{}
+
+// withRetried is ctx marked as retrying file f's removal, so a failure of a call
+// that names no file is f's.
+func withRetried(ctx context.Context, f entity.FileID) context.Context {
+	return context.WithValue(ctx, retriedFile{}, f)
+}
+
 // release ends o's failing, if it is, so an owner that stops leaves no
 // failing behind. A retrying owner's loop calls it as it returns, and Close
 // for the removal lists once it ended them, after the last store call, so an
@@ -336,7 +345,14 @@ type fencedExistence struct {
 func (x fencedExistence) Probe(ctx context.Context, journal [16]byte) error {
 	x.f.begin()
 	err := x.Existence.Probe(ctx, journal)
-	x.f.end(ctx, err, journal)
+
+	var item any = journal
+	if f, ok := ctx.Value(retriedFile{}).(entity.FileID); ok {
+		item = f // the removal's that asked, so it leaves the count with it
+	}
+
+	x.f.end(ctx, err, item)
+
 	return err
 }
 

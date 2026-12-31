@@ -816,7 +816,7 @@ func (e *Engine) beginClone(ctx context.Context, c *cloneRun) (*removal, error) 
 // clone; from CloneTarget on it never fails: what attempt cannot finish, the
 // destination's removal runs retry, the guard held.
 func (e *Engine) runClone(c *cloneRun) {
-	ctx := c.db.gc.queue.removalCtx()
+	ctx := withRetried(c.db.gc.queue.removalCtx(), c.dst)
 
 	var r *removal
 

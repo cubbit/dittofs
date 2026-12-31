@@ -22,11 +22,18 @@ func TestUnbindEndsACloneWaitingForAParkedTruncate(t *testing.T) {
 	x := &refusedRemove{}
 	u := cloneUnitWith(t, unitConfig{deps: []func(*engine.Deps){onRemove(x.remove)}})
 	x.clock = u.clock
-	src, f := u.committedFile(t, "src", fill(mib, 's')), u.truncatable(t, "f")
+	// The source is another share's, so only the destination's Unbind ends it.
+	other := u.bindShare(t, "other", u.share.Namespace)
+	src := (&rig{starter: &starter{fs: u.fs}}).fileIn(t, engine.Share{ID: other}, "src")
+	if _, err := u.e.Write(t.Context(), other, src, 0, fill(16, 's'), engine.WriteOpts{Done: func() {}}); err != nil {
+		t.Fatal(err)
+	}
+	f := u.truncatable(t, "f")
 	u.conflicted(t, x, f)
 
 	// Below the size the truncate cuts to, so the two do not overlap.
-	cloned := u.startClone(t.Context(), src, f, vfserr.Extent{Len: 2})
+	cloned := make(chan error, 1)
+	go func() { cloned <- u.e.Clone(t.Context(), other, src, u.share.ID, f, vfserr.Extent{Len: 2}) }()
 	eventually(t, "the clone is registered", func() bool {
 		_, d := u.e.Registrations(f)
 		return d == 1

@@ -487,7 +487,7 @@ func (l *removalLists) runRemovals(
 		return itemDone, kind, nil
 	}
 
-	ctx, end := l.span(ctx, kind)
+	ctx, end := l.span(ctx, list.f, kind)
 	defer end(nil)
 
 	defer l.steps.Add(1)
@@ -540,13 +540,14 @@ func (l *removalLists) runRemovals(
 	return a, kind, why
 }
 
-// span begins the span of one part of a run, whose store calls name the lists'
-// owner.
+// span begins the span of one part of a run over f's removals, whose store calls
+// name the lists' owner and f.
 func (l *removalLists) span(
 	ctx context.Context,
+	f entity.FileID,
 	kind entity.RemovalKind,
 ) (context.Context, func(error)) {
-	return l.e.d.Tracer(withOwner(ctx, l.owner), "engine.removal_batch",
+	return l.e.d.Tracer(withRetried(withOwner(ctx, l.owner), f), "engine.removal_batch",
 		slog.String("kind", kind.String()))
 }
 
@@ -747,9 +748,7 @@ func (q *journalQueue) joinRemovals(ctx context.Context, b *binding) error {
 
 // forgetParked ends the self-fence's failures of the removals b's Unbind left
 // in the lists, whose runs have returned: nothing tries them again before Drop
-// ends them. The journal's probe goes with them, since a run makes it for its
-// removal: one another share's removal still fails is counted again at its
-// next try.
+// ends them.
 func (q *journalQueue) forgetParked(b *binding) {
 	if q == nil {
 		return
@@ -762,7 +761,7 @@ func (q *journalQueue) forgetParked(b *binding) {
 
 	for k, list := range l.lists {
 		if shardOf(k.Tenant) == b.share.Shard {
-			l.e.fence.forget(l.owner, list.f, b.gc.marks.journal)
+			l.e.fence.forget(l.owner, list.f)
 		}
 	}
 }

@@ -129,7 +129,7 @@ func (l *removalLists) runObligations(
 			return s
 		}
 
-		a := l.runObligation(ctx, o)
+		a := l.runObligation(ctx, list.f, o)
 
 		if a == itemRetry && runEnded(ctx) {
 			a = itemRetryUncounted
@@ -159,9 +159,9 @@ func runEnded(ctx context.Context) bool {
 	return callerEnded(ctx) && !errors.Is(context.Cause(ctx), context.DeadlineExceeded)
 }
 
-// runObligation is one run of o, in its own span.
-func (l *removalLists) runObligation(ctx context.Context, o *obligation) answer {
-	ctx, end := l.span(ctx, o.kind)
+// runObligation is one run of o, f's, in its own span.
+func (l *removalLists) runObligation(ctx context.Context, f entity.FileID, o *obligation) answer {
+	ctx, end := l.span(ctx, f, o.kind)
 	defer end(nil)
 
 	return o.run(ctx)
