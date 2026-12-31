@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/cubbit/dittofs/test/harness/registry"
 )
 
 // kdcTestTimeout bounds the whole test: the image's build, the KDC's start
@@ -106,6 +108,54 @@ func TestKDC(t *testing.T) {
 	stopped = true
 	if err := exec.CommandContext(ctx, "docker", "inspect", k.name).Run(); err == nil {
 		t.Errorf("the KDC's container %s is still there after stop", k.name)
+	}
+}
+
+// With Kerberos, {server} is the machine's name where the fixture serves SMB,
+// since Samba's client asks for no ticket to an address, and stays the address
+// where it serves NFS alone. The keytab holds {server}'s principals either way,
+// and in a container that mounts {hosts} the name resolves to the address the
+// server listens on, even where the machine gives it a loopback one.
+func TestKDCServerName(t *testing.T) {
+	ctx := buildKDC(t)
+	bin := buildDfs(t)
+	name, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		serves string
+		f      registry.Fixture
+		named  bool
+	}{
+		{"SMB", registry.Fixture{SMB: registry.SMB{Enabled: true}}, true},
+		{"NFS", registry.Fixture{NFS: registry.NFS{Version: "export"}}, false},
+	} {
+		t.Run(tc.serves, func(t *testing.T) {
+			tc.f.Profile, tc.f.Kerberos = "badger", true
+			s := startFixture(t, ctx, bin, tc.f)
+			vals, want := s.Placeholders(), s.server
+			if tc.named {
+				want = strings.ToLower(name)
+			}
+			if vals["server"] != want {
+				t.Errorf("{server} = %q, want %q", vals["server"], want)
+			}
+			in := func(argv ...string) string {
+				t.Helper()
+				got, err := exec.CommandContext(ctx, "docker", argv...).CombinedOutput()
+				if err != nil {
+					t.Fatalf("docker %s: %v\n%s", strings.Join(argv, " "), err, got)
+				}
+				return string(got)
+			}
+			if keytab := in("exec", s.kdc.name, "klist", "-k", "/keytabs/"+keytabFile); !strings.Contains(keytab, "cifs/"+want+"@"+Realm) {
+				t.Errorf("the keytab holds no cifs/%s@%s; klist -k:\n%s", want, Realm, keytab)
+			}
+			if got := in("run", "--rm", "--network", Network(), "-v", vals["hosts"]+":/etc/hosts", "--entrypoint", "getent", KDCImage, "ahostsv4", want); !strings.HasPrefix(got, s.server+" ") {
+				t.Errorf("{server} resolves in a container with {hosts} to\n%swant %s", got, s.server)
+			}
+		})
 	}
 }
 
