@@ -122,14 +122,14 @@ cited by number and title and not copied.
 
 | Rule | Subtasks | How |
 | --- | --- | --- |
-| rule 1, independent unit tests ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | all | over the first part's in-memory journal (`FakeJournal`, whose handle gains `DirtyFiles` with an "agrees with the journal" test, T14.2) or the real journal, `kvstore` over the in-memory `kv.KV`, the real scheduler and a real `*monitor.Watchdog`, both on the fixture's injected clock. No offload component is composed: nothing here carves or puts |
-| rule 2, fuzz the key and ref decoders the queue's rebuild reads | T14.8 | the unfinished-removal index key, the removal record and the ref record, each a target in `kvstore`, seeded with the undecodable ref of "§8.1 removal wedge" |
+| rule 1, independent unit tests ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | all | over the first part's in-memory journal (`FakeJournal`, whose handle gains `DirtyFiles` with an "agrees with the journal" test, T14.2) or the real journal, the store in `pkg/metadata` over the in-memory `kv.KV`, the real scheduler and a real `*monitor.Watchdog`, both on the fixture's injected clock. No offload component is composed: nothing here carves or puts |
+| rule 2, fuzz the key and ref decoders the queue's rebuild reads | T14.8 | the unfinished-removal index key, the removal record and the ref record, each a target in `pkg/metadata`, seeded with the undecodable ref of "§8.1 removal wedge" |
 | rule 3, observability follows RFC 25 | T14.1, T14.3, T14.5, T14.6 | `JournalStats.Work`, `WorkLimits` and `QueueEvents`, `ShareStats.RemovalsPending` and `OldestRemoval`, `Stats.WorkQueueLockWaits`, the first part's `RemovalRuns` and its `engine.removal_batch` span; the `engine_queue_*` and `engine_work_*` figures are the scheduler's own `Stats`, which the engine converts by shard and never labels per operation by share |
 | rule 4, profiling | T14.1, T14.6, T14.7, T14.10 | tests run under the fixture's `prof.Watch`, which fails a goroutine left by a stopped instance, an age tick or a rescan timer; no allocation assertion, since neither of the rule's two hot paths is touched |
 | rule 5, public interface and internals ([`CLAUDE.md`, "Verifying a change"](../CLAUDE.md#verifying-a-change)) | all | each event is asserted where it is consumed: a dispatched key at the source's `Run`, a removal at the store's records, a guard at the capture it holds off, liveness at the watchdog's `Live`, the fence at the node's fenced answer |
 | rule 6, known failures shrink | T14.9 | `TestRFC8B_AStuckRun` leaves `test/engine/offload-known.yaml`; `TestRFC8B_RemovalWedgeUndecodableRef` leaves it if epic 12 left it there |
 | rule 7, v2 ignores v1, and the engine imports only what RFC 0 §1.2 allows | T14.1 | `Deps.Watch` replaces RFC 8 §2.6's `*health.Watchdog`, so the queue adds no `pkg/health` import (D1); the engine's existing one is #5775's; the walk already allows `pkg/workqueue` (epic 11) |
-| rule 8, real dependencies for properties of those dependencies | T14.10 | the rebuild check crashes the real journal on a real directory beside `kvstore`, since it asserts what a restart re-derives from durable state |
+| rule 8, real dependencies for properties of those dependencies | T14.10 | the rebuild check crashes the real journal on a real directory beside the store in `pkg/metadata`, since it asserts what a restart re-derives from durable state |
 | rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T14.3, T14.5, T14.6, and as §4 names | RFC 8 §6.1's removal-key `decision:` at the removal source and D6's fail-closed `decision:` at start step 4 (T14.5); §15.3's `ponytail:` at the work queue's keys (T14.3); the first part's loop `ponytail:` deleted with the loop, and its `decision:`s kept at the sites they move to (T14.6); each §4 decision's marker. The prune `ponytail:` is epic 16's (D9) |
 | rule 10, a test must be able to fail | all | each test names the break it catches; the moved removal tests keep failing on their own planted breaks, each run against the source before the loop is deleted |
 | rule 11, a symbol is exported only if the RFC's interface uses it | T14.1, T14.7 | the one exported addition is `Deps.Watch` with the `Loop` it returns, RFC 8 §2.6 as amended; the one exported change is D6's start bound on `Content.UnfinishedRemovals`, a signature the offload plan froze at S1; the sources, events and work list are unexported |
@@ -307,7 +307,7 @@ the scheduler itself guarantees is epic 13's, held by its tests; a row here stat
   RFC 24 for the weights. Prior art: none found.
 - **D6, the unfinished-removal listing takes a start bound and reports a bad entry and goes on;
   start step 4 fails on one.** The
-  rescan resumes at a per-shard cursor, and `kvstore`'s listing starts at the shard's first entry. It
+  rescan resumes at a per-shard cursor, and `pkg/metadata`'s listing starts at the shard's first entry. It
   gains a (file, version) to start after, through the `after` key `pages` already takes, and the
   engine's declared `Content` follows. And an entry whose record is missing or does not decode no
   longer ends the listing: it is yielded with its error and the listing goes on. Start step 4 fails
@@ -399,7 +399,7 @@ pkg/engine/
   enginetest/work.go      T14.1  Liveness over that watchdog
   enginetest/work.go      T14.9  BlockNextRun for "removal"
   conformance/            T14.9  the stuck-run and wedge rows green; T14.10 the rebuild check
-pkg/metadata/kvstore/
+pkg/metadata/
   removal.go              T14.5  per-entry errors; T14.7 the start bound
   removal_fuzz_test.go    T14.8  the index key, removal record and ref targets, with seeds
 internal/node/
@@ -613,7 +613,7 @@ docs/internals/rfcs/rfc-8-engine.md  this pull request: §2.6's Watch and Loop (
   saw each. For a tenant `Start` or a late attach adds, it posts the files start step 4 listed for the
   shard, so the index is listed once; for a runtime `Bind`, which runs no step 4, it lists the shard's
   index itself, as `collectRemovals` does now, and answers a bad entry as the rescan does (D6). Start
-  step 4 keeps its listing, and clones not done are still rebuilt there, before serving. `kvstore`'s
+  step 4 keeps its listing, and clones not done are still rebuilt there, before serving. `pkg/metadata`'s
   listing yields a bad entry with its error and goes on (D6), and start step 4 fails on it, naming
   the share, the file and the version. `Run` runs each key's
   durable part, a bounded `Resume` and the prune of the newest done removal, under the
@@ -632,7 +632,7 @@ docs/internals/rfcs/rfc-8-engine.md  this pull request: §2.6's Watch and Loop (
   - An index entry whose removal record does not decode, or is missing, fails `Start`, naming the
     file; a ref record that does not decode stalls only its file's removal, while start and every
     other removal of the shard run.
-- **Tests:** over `kvstore` on the in-memory `kv.KV` and the unit fixture, on the injected clock: the
+- **Tests:** over the store in `pkg/metadata` on the in-memory `kv.KV` and the unit fixture, on the injected clock: the
   first part's phase-2 and prune tests in `removals_test.go` and `removals_start_test.go` moved onto
   the source, each still failing on its own planted break (rule 10); a store failing a file's
   `Resume` once, after which it runs again no sooner than `offload.retry_min`, and an `Apply` lowering
@@ -724,7 +724,7 @@ docs/internals/rfcs/rfc-8-engine.md  this pull request: §2.6's Watch and Loop (
 
 - **Track:** A. **Depends on:** T14.5, T14.6.
 - **Covers:** R4, R5, R14, R22, R23, R24, R27, R28, R37, R41.
-- **Deliverables:** `kvstore`'s `UnfinishedRemovals` gains a (file, version) to start after, through
+- **Deliverables:** `pkg/metadata`'s `UnfinishedRemovals` gains a (file, version) to start after, through
   `pages`' `after` key (D6), the declared `Content` and the rebuild following. The rescan per journal
   on the injected clock, re-armed every `RemovalRescan` as `Settings` holds it at that moment, and at
   once when the removal source's `Dropped` has risen past the count read when the last scan ended,
@@ -750,7 +750,7 @@ docs/internals/rfcs/rfc-8-engine.md  this pull request: §2.6's Watch and Loop (
   the next period (R14), and with the shard still full that scan, stopped by its own refused post,
   is followed by none before the next period or the next drop (catches a rescan that triggers itself
   in a loop); an `Apply` halving `RemovalRescan` makes the next scan come at the new period
-  (R24); a `kvstore` test over the in-memory `kv.KV` that the start bound lists only the entries after
+  (R24); a `pkg/metadata` test over the in-memory `kv.KV` that the start bound lists only the entries after
   it. No double but the clock.
 
 ### T14.8 Fuzz targets for the rebuild's decoders
@@ -760,7 +760,7 @@ docs/internals/rfcs/rfc-8-engine.md  this pull request: §2.6's Watch and Loop (
 - **Track:** A. **Depends on:** none.
 - **Covers:** none of R1 to R49: plan rule 2 and `CLAUDE.md`'s fuzz rule, consumed by T14.5's and
   T14.7's reads and by "§8.1 removal wedge" (T14.9).
-- **Deliverables:** in `pkg/metadata/kvstore/removal_fuzz_test.go`, `FuzzRemovalIndexKey` (the
+- **Deliverables:** in `pkg/metadata/removal_fuzz_test.go`, `FuzzRemovalIndexKey` (the
   index key's file and version after its prefix), `FuzzRemovalRecord` (`decodeRemoval`) and
   `FuzzRef` (`decodeRef`), each asserting no panic, every length read inside the buffer, and decode,
   re-encode, decode equal; seeds: a valid entry of each kind, a truncated one, and the undecodable
@@ -799,7 +799,7 @@ docs/internals/rfcs/rfc-8-engine.md  this pull request: §2.6's Watch and Loop (
 - **Track:** A. **Depends on:** T14.3, T14.7.
 - **Covers:** R7, R10, R28, R43, R44.
 - **Deliverables:** in `engine-offload` (epic 12's D9), the rebuild check,
-  the queue's half, over the real journal on a real directory and `kvstore`; in `unit`, the starvation check's legs without puts, with
+  the queue's half, over the real journal on a real directory and the store in `pkg/metadata`; in `unit`, the starvation check's legs without puts, with
   the instance's totals sized down (D5).
 - **Acceptance criteria:**
   - After a crash, every dirty file is dispatched, every removal resumes, every done one is pruned and
@@ -834,7 +834,7 @@ flowchart TD
 ```
 
 T14.1 and T14.2 are the blockers. T14.3 and T14.4 wait on epic 15's `offloadDue`; the removal path,
-T14.5 to T14.7 and T14.9, needs nothing of epic 15 and runs meanwhile. T14.8 touches only `kvstore`
+T14.5 to T14.7 and T14.9, needs nothing of epic 15 and runs meanwhile. T14.8 touches only `pkg/metadata`
 and can run at any point.
 
 ## 8. Suggested pull requests
