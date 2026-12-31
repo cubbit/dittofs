@@ -1076,7 +1076,8 @@ suites:
     needs: [linux, docker]
     options:
       # The suite's options, with Kerberos required. smbtorture finds the KDC in the fixture's
-      # krb5.conf, and asks it for a ticket to cifs/{server}, a name here. Its tests are session
+      # krb5.conf, and asks it for a ticket to cifs/{server}, a name here, which the fixture's
+      # hosts file gives the server's address. Its tests are session
       # setup, and read and lock, where a truncated or garbled session key shows too.
       # smb2.create isn't one: known-kerberos.yaml doesn't list its known failures.
       kerberos:
@@ -1085,11 +1086,12 @@ suites:
           --option=netbiosname=localhost --option=clientminprotocol=SMB2_02
           --option=clientmaxprotocol=SMB3 --option=torture:smbd=false
           --option=torture:maxopenfiles=2000 --option=torture:acl_xattr_name=security.NTACL {test}
-        volumes: { "{krb5-conf}": /etc/krb5.conf }
+        volumes: { "{krb5-conf}": /etc/krb5.conf, "{hosts}": /etc/hosts }
         tests: [smb2.session, smb2.read, smb2.lock]
         timeout: { test: 20m }
         matrix: {}
-        fixture: { profile: badger-s3, smb: true, shares: test/smb-conformance/shares.yaml, kerberos: true }
+        # decision: badger, as the suite's own cells are, until dt serves an S3 profile.
+        fixture: { profile: badger, smb: true, shares: test/smb-conformance/shares.yaml, kerberos: true }
         known: test/smb-conformance/smbtorture/known-kerberos.yaml
         tier: merge
         shards: 1                       # its three tests in one cell

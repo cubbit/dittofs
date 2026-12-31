@@ -93,7 +93,7 @@ func Start(ctx context.Context, f registry.Fixture, bin, out string, w io.Writer
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{f: f, data: filepath.Join(out, "dfs"), server: server, shares: shares, smbFlags: smbFlags,
+	s := &Server{f: f, data: filepath.Join(out, "dfs"), server: server, host: server, shares: shares, smbFlags: smbFlags,
 		out: w, cell: filepath.Base(out), bin: bin, password: secret(), userPassword: secret(), users: map[string]string{}, shareIDs: map[string]string{}}
 	if s.log, err = os.Create(filepath.Join(out, "dfs.log")); err != nil {
 		return nil, err
@@ -756,8 +756,18 @@ func (s *Server) kerberos(ctx context.Context, out string) error {
 	if err != nil {
 		return err
 	}
-	if s.kdc, err = startKDC(ctx, filepath.Join(s.home, "kdc"), s.server, s.userPassword, port, out); err != nil {
+	if s.f.SMB.Enabled {
+		name, err := os.Hostname()
+		if err != nil {
+			return err
+		}
+		s.host = strings.ToLower(name) // Samba's client asks for no ticket to an address
+	}
+	if s.kdc, err = startKDC(ctx, filepath.Join(s.home, "kdc"), s.host, s.userPassword, port, out); err != nil {
 		return fmt.Errorf("the KDC: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(s.kdc.dir, hostsFile), hosts(s.server, s.host), 0o644); err != nil {
+		return err
 	}
 	keytab, err := os.ReadFile(filepath.Join(s.kdc.dir, keytabFile))
 	if err != nil {
@@ -772,7 +782,7 @@ func (s *Server) kerberos(ctx context.Context, out string) error {
 	if err := s.kdc.ticket(ctx, s.userPassword); err != nil {
 		return err
 	}
-	_, _ = fmt.Fprintf(s.out, "[dt] fixture: KDC for %s on port %d, %s's ticket in %s\n", strings.Join(principals(s.server), " "), port, User, ccacheFile)
+	_, _ = fmt.Fprintf(s.out, "[dt] fixture: KDC for %s on port %d, %s's ticket in %s\n", strings.Join(principals(s.host), " "), port, User, ccacheFile)
 	return nil
 }
 
@@ -905,7 +915,7 @@ func (s *Server) removeShare(ctx context.Context, id string) error {
 // Placeholders returns what the server gives a cell's commands, by name, as
 // its current start decided them.
 func (s *Server) Placeholders() map[string]string {
-	vals := map[string]string{"server": s.server, "share": s.shares[0], "user": User, "user2": User2, "password": s.userPassword}
+	vals := map[string]string{"server": s.host, "share": s.shares[0], "user": User, "user2": User2, "password": s.userPassword}
 	if s.nfsPort > 0 {
 		vals["nfs-port"] = strconv.Itoa(s.nfsPort)
 	}

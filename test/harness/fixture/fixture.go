@@ -77,7 +77,8 @@ const haltGrace = 3 * time.Minute
 type Server struct {
 	f       registry.Fixture
 	data    string
-	server  string    // {server}
+	server  string    // the address its adapters listen on
+	host    string    // {server}: that address, or the name an SMB client with Kerberos connects to
 	shares  []string  // the shares' names; the first is {share}
 	nfsPort int       // 0 when the fixture serves no NFS
 	smbPort int       // 0 when the fixture serves no SMB

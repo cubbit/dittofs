@@ -552,8 +552,7 @@ of its own with `dt run CELL --ci`. A new suite in the registry reaches CI with 
 - **The data-path skip:** until the adapters serve the data path, `tests.yml` skips the suites
   that need it, on every run, a PR stacked on another branch included: the suites `wpts`,
   `clients` and `fio-verify`, the `badger-s3` cells of `pjdfstest`, `pynfs`, `smbtorture`,
-  `cthon04` and `nfstest`, and the cells `smbtorture/kerberos`, `e2e/cross-protocol` and
-  `unit/windows`. It also skips
+  `cthon04` and `nfstest`, and the cells `e2e/cross-protocol` and `unit/windows`. It also skips
   `e2e/system`, which needs the dedicated host, whose own runs set its status. The
   other `e2e` cells and the `badger` cells run: the node serves what they mount. `bench-smoke`
   runs too: it mounts nothing.
@@ -1000,7 +999,7 @@ Localstack. The table comes from the registry:
 | `pynfs/reboot` | NFS | `badger` | minor: `0`, `1` | `nightly` | [`test/nfs-conformance/pynfs/known-reboot.yaml`](../../test/nfs-conformance/pynfs/known-reboot.yaml) |
 | `wpts` | SMB | `badger-s3` | none | `pr` | [`test/smb-conformance/known.yaml`](../../test/smb-conformance/known.yaml) |
 | `smbtorture` | SMB | `badger`, `badger-s3` | none | `pr` | [`test/smb-conformance/smbtorture/known.yaml`](../../test/smb-conformance/smbtorture/known.yaml) |
-| `smbtorture/kerberos` | SMB | `badger-s3` | none | `merge` | [`test/smb-conformance/smbtorture/known-kerberos.yaml`](../../test/smb-conformance/smbtorture/known-kerberos.yaml) |
+| `smbtorture/kerberos` | SMB | `badger` | none | `merge` | [`test/smb-conformance/smbtorture/known-kerberos.yaml`](../../test/smb-conformance/smbtorture/known-kerberos.yaml) |
 | `cthon04` | NFS | `badger`, `badger-s3` | mount-options: `default`, `v3`, `v3-rdirplus`, `v3-nordirplus`, `v4.0`, `v4.1`, `v4.1-noac`, `v4.1-smallio` | `pr` | [`test/nfs-mount/cthon04/known.yaml`](../../test/nfs-mount/cthon04/known.yaml) |
 | `nfstest` | NFS | `badger`, `badger-s3` | mount-options: `default`, `v3`, `v3-rdirplus`, `v3-nordirplus`, `v4.0`, `v4.1`, `v4.1-noac`, `v4.1-smallio` | `nightly` | [`test/nfs-mount/nfstest/known.yaml`](../../test/nfs-mount/nfstest/known.yaml) |
 | `fs-fuzz` | none | none | none | `nightly` | [`test/fsfuzz/known-skip.yaml`](../../test/fsfuzz/known-skip.yaml) |

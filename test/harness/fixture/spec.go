@@ -93,7 +93,7 @@ func NotSetUp(f *registry.Fixture, goos string) string {
 // program that has dt change the share's squash mode, {nfs-port} when it
 // serves NFS, {smb-port} when it serves SMB, {mount} when it mounts the
 // share, {bucket} on an S3 profile, {client2} with a second client, and
-// {realm}, {krb5-conf} and {krb5-ccache} with Kerberos.
+// {realm}, {krb5-conf}, {krb5-ccache} and {hosts} with Kerberos.
 func Placeholders(f registry.Fixture) []string {
 	if f.Server == "knfsd" {
 		return []string{"server", "nfs-port"} // the kernel's server has no users, runs no {bin}, and isn't restarted
@@ -115,7 +115,7 @@ func Placeholders(f registry.Fixture) []string {
 		names = append(names, "client2")
 	}
 	if f.Kerberos {
-		names = append(names, "realm", "krb5-conf", "krb5-ccache")
+		names = append(names, "realm", "krb5-conf", "krb5-ccache", "hosts")
 	}
 	return names
 }
