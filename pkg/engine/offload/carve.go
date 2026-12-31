@@ -30,10 +30,20 @@ import (
 // not carved, and a run is not split at a hold mark, because no snapshot cut
 // exists to mark one: the journal offers none until snapshots land. Carve
 // them, in version order before the newer content, when snapshots do.
-func carve(ctx context.Context, d Deps, p Pass, offers []journal.Offer, emit func(carver.ChunkInfo) error, hold func(entity.FileID, entity.Extent)) error {
+func carve(ctx context.Context, d Deps, p Pass, t *PipelineStats, offers []journal.Offer, emit func(carver.ChunkInfo) error, hold func(entity.FileID, entity.Extent)) (err error) {
 	b := d.Store.Budget()
 	c := &carveState{d: d, p: p, budget: b, emit: emit, hold: hold, buf: make([]byte, p.Settings.Max())}
-	defer func() { p.Stats.addCarver(p.Namespace, c.stats) }()
+	began := d.Clock.Now()
+	defer func() {
+		p.Stats.addCarver(p.Namespace, c.stats)
+		// The state's time is the carve's whole, covering lookups included,
+		// less what emit spent folding and landing blocks.
+		t.observe(stateCarve, d.Clock.Now().Sub(began)-c.emitted)
+		// A failed emit is the fold's or a block's, not the carve's.
+		if err != nil && c.stats.EmitErrors == 0 {
+			t.retry(stateCarve)
+		}
+	}()
 	// Unreachable over the metadata store, whose floor holds one replaced
 	// ref; a Store below it would leave stops making no progress.
 	if b.Replaced < 1 {
@@ -69,14 +79,15 @@ func carve(ctx context.Context, d Deps, p Pass, offers []journal.Offer, emit fun
 // carveState is one pass's Carve state: its one buffer of Max bytes, and the
 // series it has gathered.
 type carveState struct {
-	d      Deps
-	p      Pass
-	budget entity.Budget
-	emit   func(carver.ChunkInfo) error
-	hold   func(entity.FileID, entity.Extent) // a tail held at a file's young end
-	buf    []byte
-	most   int // the most refs one chunk's commit may replace, within K with its block's and file's keys
-	stats  CarverStats
+	d       Deps
+	p       Pass
+	budget  entity.Budget
+	emit    func(carver.ChunkInfo) error
+	hold    func(entity.FileID, entity.Extent) // a tail held at a file's young end
+	buf     []byte
+	most    int // the most refs one chunk's commit may replace, within K with its block's and file's keys
+	stats   CarverStats
+	emitted time.Duration // spent in emit across the pass: not carve time
 }
 
 // run carves dirty stretch s of offer o, the file's next stretch starting at
@@ -223,7 +234,9 @@ func (c *carveState) cut(f File, o journal.Offer, start, stop int64, realEnd boo
 			}
 			at := c.d.Clock.Now()
 			emitErr = c.emit(info)
-			emitted += c.d.Clock.Now().Sub(at)
+			spent := c.d.Clock.Now().Sub(at)
+			emitted += spent
+			c.emitted += spent
 			if emitErr != nil {
 				return emitErr
 			}
@@ -253,10 +266,12 @@ func (c *carveState) cut(f File, o journal.Offer, start, stop int64, realEnd boo
 
 // covering is the covering lookup of [off, off+n) of file id.
 func (c *carveState) covering(ctx context.Context, id entity.FileID, off, n int64) ([]entity.Span, error) {
+	ctx, release := bounded(ctx, c.d.Clock, metadataDeadline, stateCarve)
+	defer release()
 	var out []entity.Span
 	for s, err := range c.d.Store.CoveringRecords(ctx, c.p.Share, id, off, n) {
 		if err != nil {
-			return nil, fmt.Errorf("offload: covering lookup of file %s: %w", id, err)
+			return nil, fmt.Errorf("offload: covering lookup of file %s: %w", id, past(ctx, err))
 		}
 		out = append(out, s)
 	}

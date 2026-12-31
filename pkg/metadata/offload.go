@@ -19,7 +19,7 @@ import (
 var (
 	// ErrNoIntent is a commit of a block name with no put intent: it was
 	// abandoned, or never recorded.
-	ErrNoIntent = errors.New("metadata: put intent absent")
+	ErrNoIntent = entity.ErrNoIntent
 	// ErrInconsistent is a store that contradicts itself: a block record
 	// already present for a freshly minted name, or a count about to go
 	// negative.
@@ -127,7 +127,7 @@ func (c Content) Intend(ctx context.Context, ns entity.NamespaceID, name entity.
 // released file are all absent from the result alike. The caller must keep
 // an absent file dirty, so a file left out at K is offered again; a hidden
 // or released one has nothing left to offer, and costs the caller one
-// counted retry. Report the files left out at K apart when that retry
+// retry, backed off but not counted as a failed pass. Report the files left out at K apart when that retry
 // starts to matter to the pipeline's backoff.
 func (c Content) Commit(ctx context.Context, bc BlockCommit) (CommitResult, error) {
 	var out CommitResult

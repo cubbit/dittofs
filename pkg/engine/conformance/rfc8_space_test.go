@@ -116,8 +116,8 @@ func TestRFC8B_RefusalLoop(t *testing.T) {
 			t.Errorf("a write at capacity over dirty content: %v, want it accepted after offload, eviction and repack", err)
 		}
 		after := f.E.Stats()
-		if after.OffloadPasses["ok"] <= before.OffloadPasses["ok"] {
-			t.Errorf("engine_offload_passes_total{result=ok} is %d, want above %d", after.OffloadPasses["ok"], before.OffloadPasses["ok"])
+		if after.OffloadPasses["done"] <= before.OffloadPasses["done"] {
+			t.Errorf("engine_offload_passes_total{result=done} is %d, want above %d", after.OffloadPasses["done"], before.OffloadPasses["done"])
 		}
 		if after.EvictedBytes <= before.EvictedBytes {
 			t.Errorf("engine_evicted_bytes_total is %d, want above %d", after.EvictedBytes, before.EvictedBytes)

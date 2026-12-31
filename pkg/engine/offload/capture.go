@@ -18,14 +18,16 @@ type captured struct {
 
 // capture commits the files' pending existence under their guards. On an
 // error it holds nothing.
-func capture(ctx context.Context, p Pass) (*captured, error) {
+func capture(ctx context.Context, clk Clock, p Pass) (*captured, error) {
 	ids := make([]entity.FileID, len(p.Files))
 	for i, f := range p.Files {
 		ids[i] = f.ID
 	}
-	throughs, unlock, err := p.Capture(ctx, ids)
+	bctx, release := bounded(ctx, clk, metadataDeadline, stateCapture)
+	throughs, unlock, err := p.Capture(bctx, ids)
+	release()
 	if err != nil {
-		return nil, err
+		return nil, past(bctx, err)
 	}
 	return &captured{throughs: throughs, unlock: unlock}, nil
 }

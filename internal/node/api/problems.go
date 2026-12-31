@@ -105,6 +105,7 @@ var components = []struct {
 	// The write path's answers: a release of a held file, and a sync marks
 	// write another journal open replaced or that kept conflicting.
 	{entity.ErrFileHeld, answerOf{http.StatusConflict, "file_held", false}},
+	{entity.ErrNoIntent, answerOf{http.StatusConflict, "no_intent", false}},
 	{entity.ErrOpenGenMoved, answerOf{http.StatusConflict, "open_gen_moved", false}},
 	{entity.ErrSyncMarks, answerOf{http.StatusServiceUnavailable, "sync_marks", true}},
 

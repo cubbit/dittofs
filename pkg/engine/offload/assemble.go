@@ -40,13 +40,16 @@ type assembly struct {
 	held     map[entity.FileID][]entity.Extent
 	taken    map[entity.FileID][]entity.Extent
 	failed   failures
+	clock    Clock
+	tally    *PipelineStats // the pass's series
+	folding  time.Duration  // spent in the fold: the pass's assemble time
 }
 
 // assemble starts the pass's fold over the store's key budget, the share's
 // block target and maximum age, and the block format's count cap. Each plan
 // the fold puts out within K is handed to p's planned hook, then to land,
 // which commits it and marks through report what committed.
-func assemble(d Deps, p Pass, report func(journal.FileID, []journal.Extent) error, land func(carver.BlockPlan) error) (*assembly, error) {
+func assemble(d Deps, p Pass, t *PipelineStats, report func(journal.FileID, []journal.Extent) error, land func(carver.BlockPlan) error) (*assembly, error) {
 	b := d.Store.Budget()
 	fold, err := d.Carver.NewFold(carver.AssemblerConfig{
 		BlockTarget: p.BlockTarget,
@@ -57,17 +60,20 @@ func assemble(d Deps, p Pass, report func(journal.FileID, []journal.Extent) erro
 		MaxAge:      p.MaxAge,
 	})
 	if err != nil {
+		t.retry(stateAssemble)
 		return nil, fmt.Errorf("offload: the pass's fold: %w", err)
 	}
 	return &assembly{fold: fold, budget: b, planned: p.planned, land: land, report: report,
 		reported: map[entity.FileID][]entity.Extent{}, held: map[entity.FileID][]entity.Extent{},
-		taken: map[entity.FileID][]entity.Extent{}, failed: failures{}}, nil
+		taken: map[entity.FileID][]entity.Extent{}, failed: failures{}, clock: d.Clock, tally: t}, nil
 }
 
 // add folds in the next chunk, in file order, and takes on each plan it
 // closed.
 func (a *assembly) add(c carver.ChunkInfo) error {
+	began := a.clock.Now()
 	closed, _ := a.fold.Add(c) // a disposition counts only once its plan commits
+	a.folding += a.clock.Now().Sub(began)
 	for _, pl := range closed {
 		if err := a.take(pl); err != nil {
 			return err
@@ -82,6 +88,7 @@ func (a *assembly) add(c carver.ChunkInfo) error {
 // §5.4).
 func (a *assembly) finish(now time.Time) error {
 	last, held := a.fold.Finish(now)
+	a.folding += a.clock.Now().Sub(now)
 	if last == nil {
 		return nil
 	}
@@ -111,6 +118,7 @@ func (a *assembly) finish(now time.Time) error {
 func (a *assembly) take(pl carver.BlockPlan) error {
 	if n := planKeys(pl, a.budget); n > a.budget.K {
 		a.taking(pl)
+		a.tally.retry(stateAssemble)
 		a.failed.add(pl, fmt.Errorf("%w: %d refs commit %d keys, over K %d", errOverK, len(pl.Refs), n, a.budget.K))
 		return nil
 	}
@@ -120,7 +128,13 @@ func (a *assembly) take(pl carver.BlockPlan) error {
 		}
 	}
 	a.taking(pl)
-	a.failed.add(pl, a.land(pl))
+	err := a.land(pl)
+	a.failed.add(pl, err)
+	// A queued put's cut ends the pass, plans an Add closed after it
+	// included, which stay Dirty: see account's decision.
+	if errors.Is(err, errQueued) {
+		return err
+	}
 	return nil
 }
 

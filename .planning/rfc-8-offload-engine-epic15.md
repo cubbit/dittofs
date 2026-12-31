@@ -157,7 +157,7 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
 | R6 | `offloadDue` is an unexported function of the journal's statistics, the clock and the shares' views; it does no I/O, holds no component, is not folded with another policy function, and is table-tested alone | MUST NOT | RFC 8 §3.1 | T15.1 |
 | R7 | A file is eligible when its dirty bytes reach the block target, its oldest dirty byte reaches the share's `offload.max_age`, or the journal is under capacity pressure, which makes every file with dirty bytes eligible; a client's request for durability is not a trigger | MUST | RFC 8 §6.2 | T15.1 |
 | R8 | A pass offers at most `upload_workers` block targets of dirty bytes across its files, through `limit`; small files are gathered into one pass up to that bound | MUST | RFC 8 §6.2 | T15.1 |
-| R9 | A file with a failed pass is offered in passes of its own while it backs off, so no block shared with other files carries it; its consecutive failed passes are counted by file in the binding's policy state, and a skipped pass or a `Throttled` refusal never counts | MUST | RFC 8 §6.3 O6 | T15.1, T15.10 |
+| R9 | A file with a failed pass is offered in passes of its own while it backs off, so no block shared with other files carries it; its consecutive failed passes are counted by file in the binding's policy state, and a skipped pass, a `Throttled` refusal or a put the pass's end cut while it waited in the syncer's queue never counts | MUST | RFC 8 §6.3 O6 | T15.1, T15.10 |
 
 **Capture**
 
@@ -230,8 +230,8 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R47 | Every step has a deadline and fails past it: Capture and Commit by the metadata deadline, Put by the offload maximum age for its queue wait plus a transfer bound proportional to the block's size | MUST | RFC 8 §6.3 (O1) | T15.10 |
-| R48 | Every offload failure ends with the extent reported offloaded or **Dirty** and its file backed off by the scheduler alone, through the pass's result, or re-derived if its tenant's reservation shrank; the pipeline retries nothing across passes itself | invariant | RFC 8 §6.3 (O2), RFC 8 E22; §6.1.1 | T15.10 |
+| R47 | Every step has a deadline and fails past it: Capture, Intent and Commit by the metadata deadline, Put by the syncer's bounds (RFC 3 §2.4) and the run's deadline; as built, the waits that take or read no context are excepted (O1; the offload plan's §6.1 ledger; amended 2026-12-30) | MUST | RFC 8 §6.3 (O1) | T15.10 |
+| R48 | Every offload failure ends with the extent reported offloaded or **Dirty** and its file backed off by the scheduler alone, through the pass's result, or re-derived if its tenant's reservation shrank; the pipeline retries nothing across passes itself; E22 holds with R47's exception (amended 2026-12-30) | invariant | RFC 8 §6.3 (O2), RFC 8 E22; §6.1.1 | T15.10 |
 
 **The store**
 
@@ -398,8 +398,9 @@ other row has a test here.
   from `NewFailures()`, which makes the map, so a zero value is never used and the mutex never
   copied; `go vet`'s copylocks check holds the second. Rejected: one owner goroutine receiving the
   changes, a goroutine and a channel per binding for three map operations. `Run` increments a
-  file's count when its pass returns `Retry` for a cause other than `remote.ErrThrottled`, and resets
-  it at `Done`; a `Throttled` outcome leaves it as it is. A file whose only unreported extents are in
+  file's count when its pass returns `Retry` with an error, and resets it at `Done`; a `Throttled`
+  outcome, or a `Retry` with no error (an offer the limit cut, a file a commit left out at `K`),
+  leaves it as it is (amended by T15.10's as-built note). A file whose only unreported extents are in
   the held last plan returns `Done`, its extents left **Dirty**, so it is not backed off or counted,
   and `offloadDue` offers it again when its bytes reach the target or its age the maximum age (the
   RFC 2 plan's ledger row "A held plan's outcome"). `WaitOffloaded` and the upload drain judge by
@@ -1052,12 +1053,12 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
 
 - **Track:** B. **Depends on:** T15.9.
 - **Covers:** R5, R9 (the count), R46 (the O6 and re-offer rows), R47, R48, R51, R52, R53, R60, R63, R64.
-- **Deliverables:** in `run.go`, each state's deadline on the injected clock, Capture's and
-  Commit's from the metadata deadline, Put's from `MaxAge` plus a transfer bound proportional to the
-  block's size; a state past its deadline failing as one failure; the outcome per file (D11's count
+- **Deliverables:** in `run.go`, each state's deadline on the injected clock, Capture's,
+  Intent's and Commit's from the metadata deadline, and none for Put, whose transfer the syncer
+  bounds; a state past its deadline failing as one failure; the outcome per file (D11's count
   updated through `Failures`' methods, under its lock); the pipeline's series into `offload.Stats`, one field for each of epic 11's
   (`OffloadPasses`, `PipelineStateSeconds`, `PipelineRetries`, `AttemptsAbandoned`,
-  `IntentsAbandoned`, `FailingFiles`, `IntentMissing`, `StageBusy`), which epic 16 copies (D14); a root span per pass through `Deps.Tracer`. In
+  `IntentsAbandoned`, `FailingFiles`, `IntentMissing`, `StageBusy`), which epic 16 copies (D14), `StageBusy` kept as each stage's cumulative busy time, whose ratio over its window epic 16 computes; a root span per pass through `Deps.Tracer`. In
   `engine-offload` (epic 12's D9),
   `TestRFC8A_OffloadSurvivesACrashInEachState`, O1's crash leg over the real journal on a real
   directory and `kvstore`, with its entry in `test/engine/offload-known.yaml` (`fix: planned`, its
@@ -1065,7 +1066,12 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
   to the real journal's `journal: not implemented`; `issue:` the journal plan's epic 9b issue, which
   turns it green at S6).
 - **Acceptance criteria:**
-  - No state waits past its deadline: a hang in any state ends the pass within its bound.
+  - No state waits past its deadline: a hang in any state whose calls take a context ends the pass
+    within its bound. Except: a hang inside the `OffloadMany` callback (a report, an offered read,
+    the fold) and a call stalled inside the embedded store, which take or read no context,
+    end at no deadline until they take one (the work queue counts their run overdue; the offload
+    plan's §6.1 ledger rows);
+    the put takes the syncer's bounds and the run's deadline (amended 2026-12-30).
   - After any fault clears, every extent is offloaded within the maximum age plus the backoff cap.
 - **Tests:** at `Run`'s results and the in-memory journal: RFC 8 §6.3's "O1, O2 every step", per
   state a failure, failures past the bound, a hang (a fault wrapper's delay, advanced on the test
@@ -1087,6 +1093,43 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
   offer the limit cut (once T16.3 answers it `Done`), is not counted toward O6, and `offloadDue` offers it again when its bytes reach the target or its age
   the maximum age (handed here by T15.9's as-built note, R46, D11).
 - **Rules:** rule 6, the new entry; rule 8, the crash leg's real journal.
+- **As built, first half (2026-12-30):** `Failures` (`Failed`, `Reset`, `Count`, each under its
+  lock) is a `Pass` field beside `Stats`, and `Run` updates it from each file's result: `Done`
+  resets the count, and a `Retry` counts only when it carries an error, so an offer the limit
+  may have cut and a file a commit left out at `K`, `Retry` with no error, are not counted, and
+  a throttled put alone is `Throttled`, never `Retry` (a `decision:` at `account`; RFC 8 §6.3
+  O6 amended). The work queue still backs every `Retry` off. `offload.Stats.Pipeline()` holds
+  seven of the eight series, named for epic 11's fields: passes by `done`, `retry` or
+  `throttled`, each state's time as a count and a sum on the pass's clock, failed tries by
+  state, attempts abandoned once their intent was tried and the abandonments that succeeded,
+  the failing files as a gauge read from `Failures` (epic 16's offload source `Reset`s a file it removes; until then a removed failing file stays counted), and the commits refused
+  `entity.ErrNoIntent`, which moves to `entity` with an alias in `pkg/metadata`. `Deps.Tracer`
+  opens `engine.offload_pass` with no attribute, so an unsampled span allocates nothing. The O1
+  crash row's legs are subtests, each with its own entry under epic 16's issue, since the
+  journal plan's epic 9b issue is closed and the row fails at the syncer's refusal. Each state
+  whose calls take a context is bounded on the pass's clock: Capture, Carve's covering lookup,
+  Intent (its pin, material check and three tries together) and Commit (its guards included) by
+  `metadataDeadline`, 30 s, a constant with a `ponytail:` until a setting is asked for; a call the
+  deadline cuts answers `context.DeadlineExceeded`, so `kv.Observed` counts an intent, a commit
+  or a lookup it cut as the store's failure. Put takes no bound of the pipeline's: the syncer
+  bounds each try once a worker runs it (RFC 3 §2.4's floor, stall, trickle and first-byte rules
+  and its retry bound), and the run's deadline bounds the wait for a worker (a `decision:` at the
+  `Upload` call). A put the pass's end cut before any worker ran it is `errQueued`, which counts
+  no failed pass toward O6, and ends the pass with it, so no later state fails on the ended context;
+  every other failure counts, a pass the run's deadline cut included.
+  A hang inside the `OffloadMany` callback (a `report`, an offered read, the fold) and a call
+  stalled inside the embedded store end at no deadline until they take a context, the work queue
+  counting the run overdue at twice its deadline (a
+  `decision:` at `bounded`; RFC 8 O1 amended; two rows of the offload plan's §6.1 ledger, #9348). A pass-wide
+  error counts against every file of the pass, as D11 asks. The pass span ends with the pass's
+  error or, failing that, its first file's that is no throttled put's. `StageBusy()` is each stage's cumulative busy time, derived from
+  its state's series; epic 16 divides by its window. The crash row's first leg crashes before any
+  pass (`before-pass`). The O6 poison-file row needs the offload source running passes from the
+  scheduler, which a test-local source would fake with nothing to hold it to the real one, so it
+  lands red in `engine-offload` under epic 16's issue, as the crash row does. The fault table's
+  failures past a bound, hangs and crashes in Carve's reads, Assemble and Mark, and the crash row's
+  carve, assemble, intent and put legs, wait on epic 16's fixture seams and on context-taking
+  journal ports.
 
 ## 7. Order of work
 
