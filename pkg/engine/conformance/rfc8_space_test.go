@@ -1,4 +1,4 @@
-//go:build engine_offload
+//go:build engine_conformance
 
 package conformance
 
@@ -158,7 +158,7 @@ func TestRFC8B_RepackReserveOverReleasedSegments(t *testing.T) {
 	var released []entity.FileID
 	for i := int64(0); i*fileSize < max/2-fileSize; i++ {
 		_, id := f.File("released" + string(rune('a'+i)))
-		offWrite(t, f, id, 0, pattern(fileSize, 330+uint64(i)))
+		write(t, f, id, 0, pattern(fileSize, 330+uint64(i)))
 		released = append(released, id)
 	}
 	ageOut(f)
@@ -255,7 +255,7 @@ func TestRFC8B_RemovalDuringAReconcile(t *testing.T) {
 	_, s1 := f.File("s1")
 	_, s2 := f.File("s2")
 	for _, id := range []entity.FileID{s1, s2} {
-		offWrite(t, f, id, 0, []byte("on S"))
+		write(t, f, id, 0, []byte("on S"))
 	}
 	if err := f.E.Bind(ctx, f.Second); err != nil {
 		t.Fatalf("Bind T: %v", err)
@@ -319,7 +319,7 @@ func TestRFC8B_NoCrossShareSlowdownColdReads(t *testing.T) {
 		t.Fatalf("offload the loaded share: %v", err)
 	}
 	_, warm := f.File("warm")
-	offWrite(t, f, warm, 0, pattern(samples*pageSize, 380))
+	write(t, f, warm, 0, pattern(samples*pageSize, 380))
 
 	baseW, baseR, baseWaits := latencies(t, f, warm)
 	gets := countGets(t, f.Remote())
@@ -433,14 +433,14 @@ func fillWithFilled(t *testing.T, f *enginetest.Fixture) {
 	var ids []entity.FileID
 	for i := uint64(0); int64(len(ids)+1)*fileSize <= max; i++ {
 		_, id := f.File("filled" + string(rune('a'+i)))
-		offWrite(t, f, id, 0, pattern(fileSize, 400+i))
+		write(t, f, id, 0, pattern(fileSize, 400+i))
 		ageOut(f)
 		offPass(t, f)
 		evictMarked(t, f, id, fileSize)
 		ids = append(ids, id)
 	}
 	for _, id := range ids {
-		offRead(t, f, id, 0, fileSize)
+		read(t, f, id, 0, int(fileSize))
 	}
 }
 
@@ -510,7 +510,7 @@ func latencies(t *testing.T, f *enginetest.Fixture, id entity.FileID) (writes, r
 	before := f.E.Stats().FileStateLockWaits
 	for i := range int64(samples) {
 		start := time.Now()
-		offWrite(t, f, id, i*pageSize, p)
+		write(t, f, id, i*pageSize, p)
 		writes = append(writes, time.Since(start))
 		start = time.Now()
 		if _, err := f.E.Read(bounded(t), f.Share.ID, id, i*pageSize, buf); err != nil {

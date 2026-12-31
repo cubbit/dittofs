@@ -1,4 +1,4 @@
-//go:build engine_offload
+//go:build engine_conformance
 
 package conformance
 
@@ -62,7 +62,7 @@ func delayed(err error, cause vfserr.DelayCause) bool {
 func cold(t *testing.T, f *enginetest.Fixture, name string, p []byte) entity.FileID {
 	t.Helper()
 	_, id := f.File(name)
-	offWrite(t, f, id, 0, p)
+	write(t, f, id, 0, p)
 	ageOut(f)
 	offPass(t, f)
 	evictMarked(t, f, id, int64(len(p)))
@@ -150,11 +150,11 @@ func TestRFC8A_StaleRef(t *testing.T) {
 	first := pattern(n, 50)
 	id := cold(t, f, "a", first)
 	over := pattern(mebi, 51)
-	offWrite(t, f, id, mebi, over)
+	write(t, f, id, mebi, over)
 	if _, _, err := f.E.Commit(t.Context(), f.Share.ID, id, mebi, mebi); err != nil {
 		t.Fatalf("Commit of the overwrite: %v", err)
 	}
-	dropAsCorrupt(t, f, over)
+	corrupt(t, f, over)
 	f.Crash()
 
 	gets, stop := refuseGets(t, f.Remote())
@@ -163,10 +163,10 @@ func TestRFC8A_StaleRef(t *testing.T) {
 	}
 	noGet(t, gets, "the read of the lost overwrite")
 	stop()
-	if got := offRead(t, f, id, 0, mebi); !bytes.Equal(got, first[:mebi]) {
+	if got := read(t, f, id, 0, int(mebi)); !bytes.Equal(got, first[:mebi]) {
 		t.Error("[0, 1 MiB) reads other than the first write")
 	}
-	if got := offRead(t, f, id, 2*mebi, n-2*mebi); !bytes.Equal(got, first[2*mebi:]) {
+	if got := read(t, f, id, 2*mebi, int(n-2*mebi)); !bytes.Equal(got, first[2*mebi:]) {
 		t.Error("[2, 4 MiB) reads other than the first write")
 	}
 }
@@ -179,7 +179,7 @@ func TestRFC8A_TheOrderOfAReadsSteps(t *testing.T) {
 	f := offloadFixture(t)
 	_, id := f.File("a")
 	p := pattern(mebi, 52)
-	offWrite(t, f, id, 0, p)
+	write(t, f, id, 0, p)
 	ageOut(f)
 
 	entered, release := f.HoldBetweenReadSteps()
@@ -238,7 +238,7 @@ func TestRFC8A_FillCannotFailARead(t *testing.T) {
 	p := pattern(mebi, 54)
 	id := cold(t, f, "a", p)
 	fired := f.FailNextFill(errors.New("fixture: the fill failed"))
-	if got := offRead(t, f, id, 0, mebi); !bytes.Equal(got, p) {
+	if got := read(t, f, id, 0, int(mebi)); !bytes.Equal(got, p) {
 		t.Error("the read whose fill failed returned other than the fetched bytes")
 	}
 	recv(t, fired, "the failing fill") // else the read was served with no fill to fail
@@ -252,20 +252,20 @@ func TestRFC8A_FillLosesToAWrite(t *testing.T) {
 	id := cold(t, f, "a", p)
 
 	entered, release := holdCalls(t, f.Remote(), "get", 0)
-	read := goRead(t, f, id, 0, make([]byte, mebi))
+	reading := goRead(t, f, id, 0, make([]byte, mebi))
 	recv(t, entered, "the cold read's fetch")
 	w := pattern(pageSize, 56)
 	if err := boundedWrite(t, f, f.Share.ID, id, 0, w); err != nil {
 		t.Fatalf("the write while a fetch is stalled: %v", err)
 	}
 	release()
-	if err := recv(t, read, "the read whose fetch was stalled"); err != nil {
+	if err := recv(t, reading, "the read whose fetch was stalled"); err != nil {
 		t.Fatalf("the read whose fetch was stalled: %v", err)
 	}
-	if got := offRead(t, f, id, 0, pageSize); !bytes.Equal(got, w) {
+	if got := read(t, f, id, 0, int(pageSize)); !bytes.Equal(got, w) {
 		t.Error("after the fill the written extent reads other than the write: the fill installed over it")
 	}
-	if got := offRead(t, f, id, pageSize, mebi-pageSize); !bytes.Equal(got, p[pageSize:]) {
+	if got := read(t, f, id, pageSize, int(mebi-pageSize)); !bytes.Equal(got, p[pageSize:]) {
 		t.Error("after the fill the rest of the file reads other than the offloaded bytes")
 	}
 }
@@ -349,11 +349,11 @@ func TestRFC8A_Reresolution(t *testing.T) {
 func TestRFC8A_ZeroRefUnderAnOverwrite(t *testing.T) {
 	f := offloadFixture(t)
 	_, id := f.File("a")
-	offWrite(t, f, id, 0, make([]byte, mebi))
+	write(t, f, id, 0, make([]byte, mebi))
 	ageOut(f)
 	offPass(t, f)
 	over := pattern(pageSize, 60)
-	offWrite(t, f, id, 0, over)
+	write(t, f, id, 0, over)
 	if _, _, err := f.E.Commit(t.Context(), f.Share.ID, id, 0, pageSize); err != nil {
 		t.Fatalf("Commit: %v", err)
 	}
@@ -413,13 +413,13 @@ func TestRFC8A_CloneKeepsWritesOutsideItsExtentOffloaded(t *testing.T) {
 		t.Fatalf("Clone: %v", err)
 	}
 
-	if got := offRead(t, f, dst, 0, 3*n); !bytes.Equal(got, want) {
+	if got := read(t, f, dst, 0, int(3*n)); !bytes.Equal(got, want) {
 		t.Error("after the clone the destination reads other than the clone over its acknowledged writes")
 	}
 	ageOut(f)
 	offPass(t, f)
 	evictMarked(t, f, dst, 3*n)
-	if got := offRead(t, f, dst, 0, 3*n); !bytes.Equal(got, want) {
+	if got := read(t, f, dst, 0, int(3*n)); !bytes.Equal(got, want) {
 		t.Error("offloaded and evicted, the destination reads other than the clone over its acknowledged writes")
 	}
 }
@@ -431,18 +431,18 @@ func TestRFC8A_NoPreCloneFill(t *testing.T) {
 	f := offloadFixture(t)
 	_, src := f.File("src")
 	s := pattern(mebi, 65)
-	offWrite(t, f, src, 0, s)
+	write(t, f, src, 0, s)
 	dst := cold(t, f, "dst", pattern(mebi, 66))
 
 	entered, release := holdCalls(t, f.Remote(), "get", 0)
-	read := goRead(t, f, dst, 0, make([]byte, mebi))
+	reading := goRead(t, f, dst, 0, make([]byte, mebi))
 	recv(t, entered, "the demand read's fetch")
 	if err := f.E.Clone(bounded(t), f.Share.ID, src, f.Share.ID, dst, vfserr.Extent{Len: mebi}); err != nil {
 		t.Fatalf("the clone over a stalled fetch: %v", err)
 	}
 	release()
-	recv(t, read, "the demand read") // it may answer either content: the clone raced it
-	if got := offRead(t, f, dst, 0, mebi); !bytes.Equal(got, s) {
+	recv(t, reading, "the demand read") // it may answer either content: the clone raced it
+	if got := read(t, f, dst, 0, int(mebi)); !bytes.Equal(got, s) {
 		t.Error("after the stalled fetch the destination reads other than the source: its fill installed")
 	}
 }
@@ -457,25 +457,25 @@ func TestRFC8A_LostSourceRunCarried(t *testing.T) {
 	first := pattern(n, 67)
 	src := cold(t, f, "src", first)
 	over := pattern(mebi, 68)
-	offWrite(t, f, src, mebi, over)
+	write(t, f, src, mebi, over)
 	if _, _, err := f.E.Commit(t.Context(), f.Share.ID, src, mebi, mebi); err != nil {
 		t.Fatalf("Commit of the overwrite: %v", err)
 	}
-	dropAsCorrupt(t, f, over)
+	corrupt(t, f, over)
 	f.Crash()
 
 	_, dst := f.File("dst")
-	offWrite(t, f, dst, 0, pattern(n, 69))
+	write(t, f, dst, 0, pattern(n, 69))
 	if err := f.E.Clone(bounded(t), f.Share.ID, src, f.Share.ID, dst, vfserr.Extent{Len: n}); err != nil {
 		t.Fatalf("the clone of a source with a Lost run: %v, want it to complete", err)
 	}
 	if _, err := readInto(t, f, dst, mebi, make([]byte, mebi)); !errors.Is(err, vfserr.ErrLost) {
 		t.Errorf("the destination's [1, 2 MiB) = %v, want ErrLost, never zeros or the stale ref", err)
 	}
-	if got := offRead(t, f, dst, 0, mebi); !bytes.Equal(got, first[:mebi]) {
+	if got := read(t, f, dst, 0, int(mebi)); !bytes.Equal(got, first[:mebi]) {
 		t.Error("the destination's [0, 1 MiB) reads other than the source")
 	}
-	if got := offRead(t, f, dst, 2*mebi, n-2*mebi); !bytes.Equal(got, first[2*mebi:]) {
+	if got := read(t, f, dst, 2*mebi, int(n-2*mebi)); !bytes.Equal(got, first[2*mebi:]) {
 		t.Error("the destination's [2, 4 MiB) reads other than the source")
 	}
 }
@@ -504,10 +504,10 @@ func TestRFC8A_OneSourceState(t *testing.T) {
 		const far, tail = n / 10 * 9, n - mebi
 		s := pattern(n, 70)
 		_, src := f.File("src")
-		offWrite(t, f, src, 0, s[:tail])
+		write(t, f, src, 0, s[:tail])
 		ageOut(f)
 		offPass(t, f)
-		offWrite(t, f, src, tail, s[tail:]) // dirty, for the pass during the clone
+		write(t, f, src, tail, s[tail:]) // dirty, for the pass during the clone
 		carvedAtLeast(t, f, src, tail, 4)
 		_, dst := f.File("dst")
 
@@ -536,7 +536,7 @@ func TestRFC8A_OneSourceState(t *testing.T) {
 		if err := recv(t, cloned, "the clone"); err != nil {
 			t.Fatalf("Clone: %v", err)
 		}
-		if got := offRead(t, f, dst, 0, n); !bytes.Equal(got, s) {
+		if got := read(t, f, dst, 0, int(n)); !bytes.Equal(got, s) {
 			t.Error("the destination differs from the source as it was at the clone's start")
 		}
 	})
@@ -546,13 +546,13 @@ func TestRFC8A_OneSourceState(t *testing.T) {
 		f := newF(t)
 		p := pattern(12*mebi, 72)
 		_, id := f.File("f")
-		offWrite(t, f, id, 0, p)
+		write(t, f, id, 0, p)
 		ageOut(f)
 		offPass(t, f)
 		if err := f.E.Clone(bounded(t), f.Share.ID, id, f.Share.ID, id, vfserr.Extent{DstOff: 8 * mebi, Len: 4 * mebi}); err != nil {
 			t.Fatalf("the self-clone: %v", err)
 		}
-		if got := offRead(t, f, id, 8*mebi, 4*mebi); !bytes.Equal(got, p[:4*mebi]) {
+		if got := read(t, f, id, 8*mebi, int(4*mebi)); !bytes.Equal(got, p[:4*mebi]) {
 			t.Error("f[8, 12 MiB) reads other than f[0, 4 MiB) after the self-clone")
 		}
 	})
@@ -588,7 +588,7 @@ func TestRFC8A_OneSourceState(t *testing.T) {
 		if err := recv(t, cloned, "the clone"); err != nil {
 			t.Fatalf("Clone: %v", err)
 		}
-		if got := offRead(t, f, dst, 0, 4*mebi); !bytes.Equal(got, s) {
+		if got := read(t, f, dst, 0, int(4*mebi)); !bytes.Equal(got, s) {
 			t.Error("the destination reads other than the unlinked source")
 		}
 		got := recv(t, retry, "the source's release after the clone")
@@ -650,7 +650,7 @@ func TestRFC8A_OneSourceState(t *testing.T) {
 		if _, err := f.E.Delete(bounded(t), f.Share.ID, src); err == nil {
 			t.Error("the release run while Release is stalled was not refused")
 		}
-		if got := offRead(t, f, src, 0, 4*mebi); !bytes.Equal(got, s) {
+		if got := read(t, f, src, 0, int(4*mebi)); !bytes.Equal(got, s) {
 			t.Error("the source's content is not held while its Release is stalled")
 		}
 		if orphaned(f, src) {
@@ -667,7 +667,7 @@ func TestRFC8A_OneSourceState(t *testing.T) {
 		if err != nil {
 			t.Errorf("the release run once the orphan is reported = %v, want the source released with no restart", err)
 		}
-		if got := offRead(t, f, dst, 0, 4*mebi); !bytes.Equal(got, s) {
+		if got := read(t, f, dst, 0, int(4*mebi)); !bytes.Equal(got, s) {
 			t.Error("the destination reads other than the released source")
 		}
 	})

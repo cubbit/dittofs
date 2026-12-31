@@ -1,9 +1,9 @@
-//go:build engine_offload
+//go:build engine_conformance
 
 package conformance
 
-// Under engine_offload this package holds the engine's offload rows (RFC 8
-// §15); each that fails is a known failure in test/engine/offload-known.yaml.
+// The engine's offload rows (RFC 8 §15) share this tag; each that fails is a
+// known failure in test/engine/known.yaml.
 
 import (
 	"testing"

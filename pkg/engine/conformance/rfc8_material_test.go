@@ -1,4 +1,4 @@
-//go:build engine_offload
+//go:build engine_conformance
 
 package conformance
 
@@ -26,7 +26,7 @@ func TestRFC8A_DestroyedMaterial(t *testing.T) {
 		f := offloadFixture(t)
 		_, held := f.File("held")
 		p := pattern(mebi, 90)
-		offWrite(t, f, held, 0, p)
+		write(t, f, held, 0, p)
 		ageOut(f)
 		offPass(t, f)
 		evicted := cold(t, f, "evicted", pattern(mebi, 91))
@@ -37,14 +37,14 @@ func TestRFC8A_DestroyedMaterial(t *testing.T) {
 		f.DestroyDataKey(f.Share.Namespace)
 		settled(t, "the destroy notice's Unmark of the held file", func() bool { return len(f.Offloaded(held)) == 0 })
 		gets, stop := refuseGets(t, f.Remote())
-		if got := offRead(t, f, held, 0, mebi); !bytes.Equal(got, p) {
+		if got := read(t, f, held, 0, int(mebi)); !bytes.Equal(got, p) {
 			t.Error("after the destroy the held file reads other than its bytes: they left the journal")
 		}
 		noGet(t, gets, "the read of the held file after the destroy")
 		stop()
 		offPass(t, f)
 		evictMarked(t, f, held, mebi)
-		if got := offRead(t, f, held, 0, mebi); !bytes.Equal(got, p) {
+		if got := read(t, f, held, 0, int(mebi)); !bytes.Equal(got, p) {
 			t.Error("offloaded again under current material, the held file reads other than its bytes")
 		}
 		if _, err := readInto(t, f, evicted, 0, make([]byte, mebi)); !errors.Is(err, vfserr.ErrLost) || errors.Is(err, vfserr.ErrCorrupt) {
@@ -57,7 +57,7 @@ func TestRFC8A_DestroyedMaterial(t *testing.T) {
 	t.Run("master-key", func(t *testing.T) {
 		f := offloadFixture(t)
 		_, id := f.File("a")
-		offWrite(t, f, id, 0, pattern(mebi, 92))
+		write(t, f, id, 0, pattern(mebi, 92))
 		ageOut(f)
 		entered, release := f.HoldBetweenPinAndCommit()
 		passed := goPass(t, f)
@@ -80,7 +80,7 @@ func TestRFC8A_DestroyedMaterial(t *testing.T) {
 		f := offloadFixture(t)
 		_, id := f.File("a")
 		p := pattern(mebi, 93)
-		offWrite(t, f, id, 0, p)
+		write(t, f, id, 0, p)
 		ageOut(f)
 		entered, release := f.HoldBetweenPinAndCommit()
 		passed := goPass(t, f)
@@ -106,7 +106,7 @@ func TestRFC8A_DestroyedMaterial(t *testing.T) {
 			t.Errorf("after the re-offer the store holds %v, want %v and one new block", objs, abandoned[0])
 		}
 		evictMarked(t, f, id, mebi)
-		if got := offRead(t, f, id, 0, mebi); !bytes.Equal(got, p) {
+		if got := read(t, f, id, 0, int(mebi)); !bytes.Equal(got, p) {
 			t.Error("offered again under current material, the file reads other than its bytes")
 		}
 	})
@@ -118,7 +118,7 @@ func TestRFC8A_DestroyedMaterial(t *testing.T) {
 	t.Run("commit-to-mark", func(t *testing.T) {
 		f := offloadFixture(t)
 		_, id := f.File("a")
-		offWrite(t, f, id, 0, pattern(mebi, 94))
+		write(t, f, id, 0, pattern(mebi, 94))
 		ageOut(f)
 		unmark, releaseUnmark := f.HoldNextUnmark()
 		entered, release := f.HoldBetweenCommitAndMark()
@@ -140,7 +140,7 @@ func TestRFC8A_DestroyedMaterial(t *testing.T) {
 		f := offloadFixture(t)
 		_, id := f.File("a")
 		p := pattern(mebi, 95)
-		offWrite(t, f, id, 0, p)
+		write(t, f, id, 0, p)
 		ageOut(f)
 		f.DestroyCurrent(f.Share.Namespace)
 		if err := f.RunPass(bounded(t), f.Share.ID); !f.MaterialDestroyed(err) {
@@ -152,7 +152,7 @@ func TestRFC8A_DestroyedMaterial(t *testing.T) {
 		if got := f.Offloaded(id); len(got) != 0 {
 			t.Errorf("after the refused pass the journal marks %v, want the content dirty", got)
 		}
-		if got := offRead(t, f, id, 0, mebi); !bytes.Equal(got, p) {
+		if got := read(t, f, id, 0, int(mebi)); !bytes.Equal(got, p) {
 			t.Error("after the refused pass the file reads other than its held bytes")
 		}
 	})
@@ -166,7 +166,7 @@ func TestRFC8A_DestroyedMaterialCrashBeforeUnmark(t *testing.T) {
 	f := enginetest.New(t, enginetest.WithCarver(), enginetest.WithChain(), enginetest.WithSyncer(), enginetest.WithRefs())
 	_, id := f.File("a")
 	p := pattern(mebi, 96)
-	offWrite(t, f, id, 0, p)
+	write(t, f, id, 0, p)
 	ageOut(f)
 	offPass(t, f)
 	entered, release := f.HoldNextUnmark()
@@ -182,14 +182,14 @@ func TestRFC8A_DestroyedMaterialCrashBeforeUnmark(t *testing.T) {
 		t.Errorf("after the restart the journal marks %v, want the reseed to have cleared the destroyed material's bits", got)
 	}
 	gets, stop := refuseGets(t, f.Remote())
-	if got := offRead(t, f, id, 0, mebi); !bytes.Equal(got, p) {
+	if got := read(t, f, id, 0, int(mebi)); !bytes.Equal(got, p) {
 		t.Error("after the restart the file reads other than its bytes: an extent was evicted before the reseed")
 	}
 	noGet(t, gets, "the read after the restart")
 	stop()
 	offPass(t, f)
 	evictMarked(t, f, id, mebi)
-	if got := offRead(t, f, id, 0, mebi); !bytes.Equal(got, p) {
+	if got := read(t, f, id, 0, int(mebi)); !bytes.Equal(got, p) {
 		t.Error("offered again under current material, the file reads other than its bytes")
 	}
 }
@@ -204,7 +204,7 @@ func TestRFC8A_NoGateIsSafety(t *testing.T) {
 	f := enginetest.New(t, enginetest.WithoutGates(), enginetest.WithCarver(), enginetest.WithChain(), enginetest.WithSyncer())
 	p := pattern(mebi, 97)
 	id := cold(t, f, "a", p)
-	if got := offRead(t, f, id, 0, mebi); !bytes.Equal(got, p) {
+	if got := read(t, f, id, 0, int(mebi)); !bytes.Equal(got, p) {
 		t.Error("with no gate the offloaded and evicted file reads other than its bytes")
 	}
 	t.Error("the Group A rerun under no gates is not built")

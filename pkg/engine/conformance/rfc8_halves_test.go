@@ -1,4 +1,4 @@
-//go:build engine_offload
+//go:build engine_conformance
 
 package conformance
 
@@ -252,7 +252,7 @@ func TestRFC8A_RetryLaterAtTheStore(t *testing.T) {
 			lift := f.Remote().Inject(memory.Rule{Op: "put"}, memory.Fail(&remote.DeniedError{Cause: leg.cause, Code: leg.code}))
 			t.Cleanup(lift)
 			_, id := f.File("a")
-			offWrite(t, f, id, 0, pattern(mebi, 86))
+			write(t, f, id, 0, pattern(mebi, 86))
 			ageOut(f)
 			var denied *remote.DeniedError
 			if err := f.RunPass(bounded(t), f.Share.ID); !errors.As(err, &denied) || denied.Cause != leg.cause || errors.Is(err, remote.ErrInvalid) {
@@ -294,7 +294,7 @@ func TestRFC8C_SettingsPoolHalf(t *testing.T) {
 	// chunking is the boundaries the binding in force cuts p at, in a new file.
 	chunking := func(name string) []entity.Extent {
 		_, id := f.File(name)
-		offWrite(t, f, id, 0, p)
+		write(t, f, id, 0, p)
 		ageOut(f)
 		offPass(t, f)
 		return extentsOf(t, f, id, n)

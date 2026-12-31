@@ -1,4 +1,4 @@
-//go:build engine_offload
+//go:build engine_conformance
 
 package conformance
 
@@ -18,7 +18,7 @@ func TestRFC14_L9(t *testing.T) {
 	f := offloadFixture(t, atRowMax())
 	_, id := f.File("held")
 	p := pattern(fileSize, 470)
-	offWrite(t, f, id, 0, p)
+	write(t, f, id, 0, p)
 	ageOut(f)
 	offPass(t, f)
 	if len(f.Offloaded(id)) == 0 {
@@ -36,7 +36,7 @@ func TestRFC14_L9(t *testing.T) {
 	if got := journalOf(t, f).Counters.FreedBytes; got <= freed {
 		t.Errorf("the journal freed %d bytes, want above %d: the held file's segments were not reclaimed", got, freed)
 	}
-	if got := offRead(t, f, id, 0, fileSize); !bytes.Equal(got, p) {
+	if got := read(t, f, id, 0, int(fileSize)); !bytes.Equal(got, p) {
 		t.Error("the held file reads other than its bytes after its eviction")
 	}
 }
