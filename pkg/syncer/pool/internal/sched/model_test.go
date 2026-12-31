@@ -189,6 +189,9 @@ type model struct {
 	// keptReturns and releasedReturns those of a requeued entry and of a
 	// released one, judged again, as their re-home counts are kept.
 	fullReturns, ownReturns, keptReturns, releasedReturns int
+	// fullPasts and boundPasts count the Adds marked Past that found their
+	// queue full and the half at its waiter bound.
+	fullPasts, boundPasts int
 	// promotionMet counts the ends in debt S22's check at Done passed only
 	// because a promotion's move of a charge had spent the bank.
 	promotionMet int
@@ -244,6 +247,8 @@ type mEntry struct {
 	// back there by a Return, which passes the queue's length.
 	home     *mFlow
 	returned bool
+	past     bool // added Past, past its queue's length and the waiter bound
+	pastFC   *mFC // while queued from its Add: a joined caller there, outside the share
 }
 
 type mStore struct {
@@ -645,12 +650,30 @@ func (m *model) add(e *sched.Entry) ([]*sched.Entry, error) {
 
 	fc := fl.fc[e.Class]
 
-	v, err := m.admit(fl, e.Class, len(fc.queue)-keptOf(fc) >= m.cfg.QueueLen)
-	if err != nil {
-		return nil, err
+	full := len(fc.queue)-keptOf(fc)-pastIn(fc) >= m.cfg.QueueLen
+
+	var v *mEntry
+	if e.Past {
+		if full {
+			m.fullPasts++
+		}
+
+		if m.waiters >= m.cfg.Waiters {
+			m.boundPasts++
+		}
+	} else {
+		var err error
+		if v, err = m.admit(fl, e.Class, full); err != nil {
+			return nil, err
+		}
 	}
 
-	me := &mEntry{e: e, fc: fc, state: waiting}
+	me := &mEntry{e: e, fc: fc, state: waiting, past: e.Past, joined: e.Past}
+	if e.Past {
+		me.pastFC = fc
+		fc.joined++
+	}
+
 	m.entries[e] = me
 	m.enqueue(me)
 
@@ -708,7 +731,7 @@ func (f *mFlow) fresh() int {
 	n := f.waiters
 	for _, fc := range f.fc {
 		for _, me := range fc.queue {
-			if me.kept && !me.converted {
+			if (me.kept || me.pastFC != nil) && !me.converted {
 				n--
 			}
 		}
@@ -810,6 +833,11 @@ func (m *model) unqueue(me *mEntry) {
 
 	if me.e.Class == sched.Speculation && !me.kept {
 		m.spec = dropFrom(m.spec, me)
+	}
+
+	if me.pastFC != nil {
+		me.pastFC.joined--
+		me.pastFC = nil
 	}
 
 	me.kept = false
@@ -1808,7 +1836,7 @@ func (m *model) ret(e *sched.Entry, f sched.FlowKey) {
 	m.move(e, f, sched.Background)
 	me.home, me.returned = nil, true
 
-	if fc := me.fc; len(fc.queue)-keptOf(fc) > m.cfg.QueueLen {
+	if fc := me.fc; len(fc.queue)-keptOf(fc)-pastIn(fc) > m.cfg.QueueLen {
 		m.fullReturns++
 	}
 }
@@ -1852,6 +1880,11 @@ func (m *model) move(e *sched.Entry, f sched.FlowKey, c sched.Class) {
 			m.headTaken(to)
 		}
 	} else {
+		if !me.converted {
+			from.f.waiters--
+			fl.waiters++
+		}
+
 		to.queue = append(to.queue, me)
 	}
 
@@ -2494,9 +2527,10 @@ func (r *run) leave() {
 
 	var cs []caller
 
+	pasts := r.m.pastsOn()
 	for _, f := range r.open {
 		for c, fc := range r.m.flows[f].fc {
-			if fc.joined > 0 {
+			if fc.joined > pasts[fc] { // a Past entry's count leaves at its unqueue
 				cs = append(cs, caller{f, sched.Class(c)})
 			}
 		}
@@ -2855,16 +2889,28 @@ func (r *run) add() {
 
 	mb := r.m.cfg.MaxBlock
 	size := [...]int64{0, 1, mb, mb + 1, int64(r.src.intn(int(2 * mb)))}[r.src.intn(5)]
-	r.doAdd(f, sched.Class(r.src.intn(nClasses)), size)
+	c := sched.Class(r.src.intn(nClasses))
+	r.doAdd(f, c, size, r.joins && r.src.intn(pastOneIn) == 0)
 }
 
-func (r *run) doAdd(f sched.FlowKey, c sched.Class, size int64) {
-	r.record(op{opAdd, int64(f), int64(c), size})
-	e := &sched.Entry{Flow: f, Class: c, Size: size}
+// pastOneIn is how rarely an Add of a run with joins is drawn Past: often
+// enough that runs pass full queues, rarely enough that most calls meet the
+// queue length. A run without joins draws none, so its source decodes to the
+// steps it did before Past existed.
+const pastOneIn = 8
+
+func (r *run) doAdd(f sched.FlowKey, c sched.Class, size int64, past bool) {
+	kind, how := opAdd, "Add"
+	if past {
+		kind, how = opAddPast, "Add Past"
+	}
+	r.record(op{kind, int64(f), int64(c), size})
+	e := &sched.Entry{Flow: f, Class: c, Size: size, Past: past}
 	r.ents = append(r.ents, e)
-	r.logf("Add(%s)", r.name(e))
+	r.logf("%s(%s)", how, r.name(e))
 
 	pre := r.admission(f, c)
+	pre.full, pre.atBound = pre.full && !past, pre.atBound && !past
 	gotV, gotErr := r.s.Add(e)
 	reasons := refusals(gotV)
 	wantV, wantErr := r.m.add(e)
@@ -3019,6 +3065,7 @@ const (
 	opRehome                    // entry index, flow
 	opPromote                   // entry index
 	opReturn                    // entry index, flow
+	opAddPast                   // flow, class, size
 )
 
 var opNames = [...]string{
@@ -3040,6 +3087,7 @@ var opNames = [...]string{
 	opRehome:      "opRehome",
 	opPromote:     "opPromote",
 	opReturn:      "opReturn",
+	opAddPast:     "opAddPast",
 }
 
 func (r *run) record(o op) { r.ops = append(r.ops, o) }
@@ -3066,8 +3114,8 @@ func replay(cfg sched.Config, ops []op) *run {
 			r.doCloseFlow(sched.FlowKey(o.a))
 		case opRemoveStore:
 			r.doRemoveStore(sched.StoreKey(o.a))
-		case opAdd:
-			r.doAdd(sched.FlowKey(o.a), sched.Class(o.b), o.c)
+		case opAdd, opAddPast:
+			r.doAdd(sched.FlowKey(o.a), sched.Class(o.b), o.c, o.kind == opAddPast)
 		case opNext:
 			r.next()
 		case opDone:
@@ -3288,7 +3336,7 @@ func (r *run) admission(f sched.FlowKey, c sched.Class) admission {
 		return a
 	}
 
-	a.full = len(fl.fc[c].queue)-keptOf(fl.fc[c]) >= m.cfg.QueueLen
+	a.full = len(fl.fc[c].queue)-keptOf(fl.fc[c])-pastIn(fl.fc[c]) >= m.cfg.QueueLen
 	a.holders = m.holders(fl)
 	a.underShare = !m.atShare(fl, a.holders)
 
@@ -3685,9 +3733,21 @@ func (r *run) check() {
 	// worker, since it allows at most the pool past the bound, and fewer
 	// while transfers run.
 	// A running converted entry is left out of the second: its join took its
-	// starter out of the bound, and a Requeue of it adds none.
-	kept, alone := 0, 0
+	// starter out of the bound, and a Requeue of it adds none. An entry added
+	// Past passes the bound, as S20 amended allows a close's refetch: both
+	// counts are widened by those not converted: the first by those queued
+	// and not requeued, the second by those queued or running. Added joined,
+	// one is never displaced, so the excess leaves with it.
+	kept, alone, past, queuedPast := 0, 0, 0, 0
 	for _, me := range m.entries {
+		if me.past && !me.converted && me.state != idle {
+			past++
+
+			if !me.kept && me.state != granted {
+				queuedPast++
+			}
+		}
+
 		if me.kept && !me.converted {
 			kept++
 		}
@@ -3697,11 +3757,20 @@ func (r *run) check() {
 		}
 	}
 
-	if m.inflight > m.cfg.Pool || m.waiters-kept > m.cfg.Waiters || m.waiters+alone > m.cfg.Waiters+m.cfg.Pool {
-		r.failf("S1/S20: %d in flight of %d, %d of them not converted, %d waiters, %d of them requeued, of %d", m.inflight, m.cfg.Pool, alone, m.waiters, kept, m.cfg.Waiters)
+	if m.inflight > m.cfg.Pool || m.waiters-kept > m.cfg.Waiters+queuedPast || m.waiters+alone > m.cfg.Waiters+m.cfg.Pool+past {
+		r.failf("S1/S20: %d in flight of %d, %d of them not converted, %d waiters, %d of them requeued, %d entries added past, of %d", m.inflight, m.cfg.Pool, alone, m.waiters, kept, past, m.cfg.Waiters)
 	}
 
 	r.checkWaiters()
+
+	pasts := m.pastsOn()
+	for _, fl := range m.flows {
+		for c, fc := range fl.fc {
+			if fc.joined < pasts[fc] {
+				r.failf("§2.9: flow %d's %s counts %d joined callers, under its %d queued Past entries", fl.key, className(sched.Class(c)), fc.joined, pasts[fc])
+			}
+		}
+	}
 
 	for _, x := range m.stores {
 		if x.bound < 1 || x.bound > m.cfg.Cap {
@@ -3742,7 +3811,7 @@ func (r *run) check() {
 	for _, fl := range m.flows {
 		for c, fc := range fl.fc {
 			if n := len(fc.queue) - keptOrReturnedOf(fc); c != int(sched.Demand) && n > m.cfg.QueueLen {
-				r.failf("S3: flow %d holds %d %s entries neither requeued nor returned, over the queue length %d", fl.key, n, className(sched.Class(c)), m.cfg.QueueLen)
+				r.failf("S3: flow %d holds %d %s entries neither requeued, returned nor added past, over the queue length %d", fl.key, n, className(sched.Class(c)), m.cfg.QueueLen)
 			}
 
 			if !fc.sc.ring.has(fc) || !m.cls[c].ring.has(fc.sc) || fc.turn || fc.deficit < 0 {
@@ -3806,12 +3875,39 @@ func (r *run) checkWaiters() {
 	}
 }
 
-// keptOrReturnedOf is how many of fc's queued entries a requeue kept or a
-// Return moved in: the ones that may pass the queue's length.
+// pastsOn is how many queued Past entries count on each flow class as
+// joined callers, counted in one pass over the entries.
+func (m *model) pastsOn() map[*mFC]int {
+	n := map[*mFC]int{}
+	for _, me := range m.entries {
+		if me.pastFC != nil {
+			n[me.pastFC]++
+		}
+	}
+
+	return n
+}
+
+// keptOrReturnedOf is how many of fc's queued entries a requeue kept, a
+// Return moved in or an Add let past: the ones that may pass the queue's
+// length.
 func keptOrReturnedOf(fc *mFC) int {
 	n := 0
 	for _, me := range fc.queue {
-		if me.kept || me.returned {
+		if me.kept || me.returned || me.past {
+			n++
+		}
+	}
+
+	return n
+}
+
+// pastIn is how many of fc's queued entries were added Past, which its queue
+// length does not count.
+func pastIn(fc *mFC) int {
+	n := 0
+	for _, me := range fc.queue {
+		if me.pastFC != nil {
 			n++
 		}
 	}
@@ -3999,7 +4095,7 @@ func TestSchedMatchesModelWithJoins(t *testing.T) {
 	}
 
 	ran, drawn := 0, map[opKind]int{}
-	var bound, requeues, unconverted, rehomes, skips, released, fullReturns, ownReturns, keptReturns, releasedReturns int
+	var bound, requeues, unconverted, rehomes, skips, released, fullReturns, ownReturns, keptReturns, releasedReturns, fullPasts, boundPasts int
 	for seed := range uint64(n) {
 		if r := runSeed(t, seed, true); r != nil {
 			ran++
@@ -4012,6 +4108,8 @@ func TestSchedMatchesModelWithJoins(t *testing.T) {
 			rehomes, skips = rehomes+r.m.keptRehomes, skips+r.m.evictSkips
 			released += r.m.releasedRehomes
 			fullReturns += r.m.fullReturns
+			fullPasts += r.m.fullPasts
+			boundPasts += r.m.boundPasts
 			ownReturns += r.m.ownReturns
 			keptReturns += r.m.keptReturns
 			releasedReturns += r.m.releasedReturns
@@ -4031,7 +4129,7 @@ func TestSchedMatchesModelWithJoins(t *testing.T) {
 	for _, rule := range []struct {
 		name string
 		n    int
-	}{{"joins refused at their flow's cap", bound}, {"requeues of a converted entry", requeues}, {"requeues of an entry joined after its dispatch", unconverted}, {"re-homes of a requeued entry", rehomes}, {"evictions past joined speculation", skips}, {"re-homes of a released entry judged again", released}, {"returns past a full queue", fullReturns}, {"returns of a promoted entry within its flow", ownReturns}, {"returns of a requeued entry", keptReturns}, {"returns of a released entry judged again", releasedReturns}} {
+	}{{"joins refused at their flow's cap", bound}, {"requeues of a converted entry", requeues}, {"requeues of an entry joined after its dispatch", unconverted}, {"re-homes of a requeued entry", rehomes}, {"evictions past joined speculation", skips}, {"re-homes of a released entry judged again", released}, {"returns past a full queue", fullReturns}, {"returns of a promoted entry within its flow", ownReturns}, {"returns of a requeued entry", keptReturns}, {"returns of a released entry judged again", releasedReturns}, {"adds past a full queue", fullPasts}, {"adds past a full waiter bound", boundPasts}} {
 		if rule.n == 0 {
 			t.Errorf("over %d seeds with joins, no %s, want some", ran, rule.name)
 		}
@@ -4624,7 +4722,7 @@ func TestModelJudgesAnOwedParkBesideACappedStore(t *testing.T) {
 	}
 	for f := range slowFlows {
 		for range each {
-			r.doAdd(sched.FlowKey(f+1), sched.Background, block)
+			r.doAdd(sched.FlowKey(f+1), sched.Background, block, false)
 		}
 	}
 	for range 4 {
@@ -4634,7 +4732,7 @@ func TestModelJudgesAnOwedParkBesideACappedStore(t *testing.T) {
 	r.doAddStore(rate)
 	r.doAddFlow(2)
 	for range fastQueue {
-		r.doAdd(sched.FlowKey(slowFlows+1), sched.Background, block)
+		r.doAdd(sched.FlowKey(slowFlows+1), sched.Background, block, false)
 	}
 
 	s2 := r.entry(second)

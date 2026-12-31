@@ -87,10 +87,12 @@ func (s *Sched) Recover(st StoreKey) (limit int) {
 // throttling reply on, backoff included, and keeps the admission it was
 // given: it is checked against neither the queue length nor the waiter bound
 // and never displaces, and a new call's queue length counts only its flow's
-// entries not requeued. Only a throttling reply adds a waiter past the bound,
-// and it moves a transfer from a worker to a queue, while a new call is
-// admitted only below the bound or in a refused entry's place: so waiters and
-// running transfers together never pass the bound plus the pool, whatever the
+// entries not requeued. Only a throttling reply, and a close's refetch added
+// as a Past entry, add a waiter past the bound. A throttling reply moves a
+// transfer from a worker to a queue, a refetch is at most one at a time for
+// each caller the close cut or refused, and a new call is admitted only below the bound
+// or in a refused entry's place: so waiters and running transfers together
+// never pass the bound plus the pool plus the close's refetches, whatever the
 // number of flows. Counting it a waiter only once its backoff ended would not
 // hold that: each returned worker takes another flow's entry, which can be
 // throttled in turn, so a pool of 4 could leave dozens in backoff to rejoin

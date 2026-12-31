@@ -171,7 +171,8 @@ type Retries struct {
 }
 
 // Detached counts detached callers by reason: one that fell behind the
-// fetch it joined, and one whose flow closed.
+// fetch it joined, and one cut because the flow that started its fetch
+// closed.
 type Detached struct {
 	Behind, FlowClosed uint64
 }

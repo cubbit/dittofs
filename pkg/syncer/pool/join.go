@@ -18,6 +18,10 @@ import (
 // to a flight's by its hash alone, the bytes a hash names being one, wherever
 // in the block the call found it.
 
+// errCapped is join's answer to a close's refetch refused at its flow's cap of
+// joined callers: attach starts it a fetch of its whole run instead.
+var errCapped = errors.New("pool: a close's refetch at its flow's cap of joined callers")
+
 // flightKey names the flights of one block on one store: one name can exist
 // on two stores.
 type flightKey struct {
@@ -33,16 +37,41 @@ type flightKey struct {
 // again: on its own after a failure it may not read (another chunk's
 // corruption, its own chunk's at another range, or a corruption or invalid
 // range naming no chunk), and joining one another's after another flow's
-// close. Any other error or refusal is yielded once and ends the call.
+// close. After that close the rest of the call, unless a guess's, is admitted
+// past its queue's length and the waiter bound, and through a direction
+// turned unhealthy when served (see gate; RFC 3 §4.3): it was let in once,
+// and a close detaches it without failing it, save a call cut from a fetch
+// still queued in a turned direction, refused as that fetch would have
+// been; a refused guess fails no reader. Any other error or refusal is
+// yielded once and ends the call.
+//
+// decision: past the queue's length and the half's waiter bound alike, as the
+// caller it replaces rode the closed flow's fetch (RFC 3 §2.9, S20 amended):
+// one refetch at a time for each caller a close cut, and no bound past that.
+// Queued, the refetch counts against its flow's cap of joined callers, so its
+// flow joins no more while it waits; but a cut caller leaves its join at the
+// cut and is added again only once its reader moves on, and a starter whose
+// fetch another flow's demand moved held no join at all, so repeated closes
+// can stack refetches past the cap. The pass holds for the rest of the call,
+// however attach splits it and through a later failure, so a close fails no
+// reader for the queue, the bound or a direction that turned under its get;
+// past the chunks the cut run wanted, that rest is one get at a time the
+// closed flow's fetch would not have made. Narrow the pass to the cut run's
+// chunks if cut calls are seen spending a turned store's retry budget. Keep
+// the cut caller's join, or the starter's entry, until its refetch takes it
+// over if closes are seen holding halves past the bound.
 //
 // ponytail: a call spanning several flights pays one latency per run, each
 // run looked up only once the run before it ended, so a flight may pass a
 // later run's chunks meanwhile and that run is fetched again. Attach every
 // run at call time if a profile of mixed reads shows it.
 func (h *half) fetch(ctx context.Context, f *flow, c sched.Class, name remote.Name, want []remote.ChunkRange, census remote.Census, yield func(remote.Chunk, error) bool) {
-	own := false
+	// past and served are set once a close cut the call: its rest is
+	// admitted past, and when served through a turned direction (see the
+	// decision and gate).
+	own, past, served := false, false, false
 	for {
-		cr := &caller{flow: f, class: c, ch: make(chan remote.Chunk), next: make(chan struct{}, 1), gone: make(chan struct{})}
+		cr := &caller{flow: f, class: c, ctx: ctx, ch: make(chan remote.Chunk), gone: make(chan struct{}), past: past, served: served}
 		fl, run, err := h.attach(ctx, cr, name, want, census, own)
 		if err != nil {
 			yield(remote.Chunk{}, err)
@@ -53,9 +82,10 @@ func (h *half) fetch(ctx context.Context, f *flow, c sched.Class, name remote.Na
 		}
 		switch {
 		case cr.again:
-			// The flight's error was not this run's: what it was not
-			// handed is fetched again. After another flow's close it may
-			// join the fetch another caller of the closed one starts.
+			// The flight's error was not this run's, or the run was cut
+			// by the close of the flow that owns the flight: what it was
+			// not handed is fetched again. After another flow's close it
+			// may join the fetch another caller of the closed one starts.
 			//
 			// decision: after a failure it may not read (see foreign:
 			// another chunk's corruption or invalid range, its own chunk's at
@@ -66,10 +96,11 @@ func (h *half) fetch(ctx context.Context, f *flow, c sched.Class, name remote.Na
 			// corrupt block's many readers are seen multiplying gets.
 			if len(want) == 0 && cr.got > 0 {
 				// A whole-block run goes on by the block's index (see
-				// foreign), read once the flight ended.
+				// foreign), reported before any chunk was handed.
 				want = fl.index
 			}
-			want, own = want[cr.got:], !errors.Is(fl.err, errFlowClosed)
+			// Sticky: a pass a close gave holds for the call's rest.
+			want, own, past, served = want[cr.got:], cr.alone, past || cr.past, served || cr.served
 			if len(want) == 0 && cr.got > 0 {
 				return // all handed: an empty want would ask for the whole block
 			}
@@ -112,6 +143,10 @@ func (h *half) attach(ctx context.Context, cr *caller, name remote.Name, want []
 	if !own {
 		for _, fl := range h.flights[key] {
 			n, err := h.join(fl, cr, want)
+			if err == errCapped {
+				own = true // every flight's join would meet the same cap
+				break
+			}
 			if err != nil {
 				return nil, 0, cr.flow.refusal(err)
 			}
@@ -119,6 +154,8 @@ func (h *half) attach(ctx context.Context, cr *caller, name remote.Name, want []
 				return fl, n, nil
 			}
 		}
+	}
+	if !own {
 		// Its own run stops at the first chunk a flight brings: each of
 		// want's hashes past the first maps to its lowest index, built at
 		// the first ranged flight that may bring one, and the joinable
@@ -160,8 +197,9 @@ func (h *half) attach(ctx context.Context, cr *caller, name remote.Name, want []
 }
 
 // joinable reports whether a caller of class c may join fl at all: its entry
-// is queued or holds a worker, and a background caller never joins a queued
-// guess. The caller holds the lock.
+// is queued or holds a worker, the flow that started it is open, since its
+// close cuts the other flows' callers (see cutClosed), and a background caller
+// never joins a queued guess. The caller holds the lock.
 //
 // decision: only a demand re-homes or promotes, so a background caller
 // joining a queued speculative fetch would wait in the speculation class: it
@@ -171,7 +209,7 @@ func (h *half) attach(ctx context.Context, cr *caller, name remote.Name, want []
 // waiting behind guesses of the blocks they copy.
 func (h *half) joinable(fl *flight, c sched.Class) bool {
 	e := &fl.cl.e
-	if !e.Busy() {
+	if !e.Busy() || fl.starter.flow.closed.Load() {
 		return false
 	}
 	_, queued := h.waiting[e]
@@ -184,7 +222,8 @@ func (h *half) joinable(fl *flight, c sched.Class) bool {
 // closed and the direction's health first, then its flow's cap of joined
 // callers per class, the queue length, outside the half's waiter bound, so
 // no flow's joins refuse another flow's call (RFC 3 §2.9); its refusal is
-// returned with nothing attached. A demand joining a queued speculative or
+// returned with nothing attached, but a close's refetch at its flow's cap,
+// answered errCapped. A demand joining a queued speculative or
 // background entry re-homes it to its own flow in the demand class, and one
 // joining a running one promotes it. The caller holds the lock.
 func (h *half) join(fl *flight, cr *caller, want []remote.ChunkRange) (int, error) {
@@ -198,9 +237,16 @@ func (h *half) join(fl *flight, cr *caller, want []remote.ChunkRange) (int, erro
 		return 0, nil
 	}
 	f, e := cr.flow, &fl.cl.e
-	err := h.gate(f)
+	err := h.gate(f, cr.served)
 	if err == nil {
-		if err = h.s.Join(sched.FlowKey(f.id), cr.class, e); err != nil {
+		err = h.s.Join(sched.FlowKey(f.id), cr.class, e)
+		if err == sched.QueueFull && cr.past {
+			// It fetches its whole run on its own instead, past its
+			// queue's length.
+			fl.mu.Unlock()
+			return 0, errCapped
+		}
+		if err != nil {
 			err = h.refused(f, err)
 		}
 	}
@@ -214,6 +260,7 @@ func (h *half) join(fl *flight, cr *caller, want []remote.ChunkRange) (int, erro
 	cr.base = fl.handed
 	fl.callers = append(fl.callers, cr)
 	fl.mu.Unlock()
+	fl.signal() // a demand waiting may preempt a guess holding a chunk (see hold)
 
 	// A join that converts the entry leaves its starter among its flow's
 	// callers waiting, in the entry's class, so the starter's flow's
@@ -236,17 +283,20 @@ func (h *half) join(fl *flight, cr *caller, want []remote.ChunkRange) (int, erro
 //
 // decision: its flow stays the starter's for its refusals and its retries'
 // backoff, which read the same store, budget and health, so a close of the
-// starter's flow still ends it once it is dispatched, not only one of f, and
-// each caller of another flow then fetches again (see foreign): one more get
-// for the chunks they share, and one for each run no other caller brings,
-// against a fetch that moves whole to f (RFC 3 §4.3). The close does not
-// reach it while it is queued on f or waits out a throttled backoff: the
-// scheduler closes only the entries on the starter's flow, and the backoff
-// waits on its clock, its wake-up and its ctx. Its callers then wait for f's
-// dispatch of it, or for the backoff's end, before the close's refusal sends
-// them on. Move the flow with the entry if starters closing under re-homed
-// fetches show in the get count, and have the starter's close refuse the
-// entries it started on other flows if their callers are seen waiting.
+// starter's flow cuts its callers of other flows at once, each fetching again
+// on its own flow (see cutClosed): one more get for the chunks they share, and
+// one for each run no other caller brings, against a fetch that moves whole
+// to f (RFC 3 §4.3). The entry itself stays queued on f, or in its throttled
+// backoff, for the starter's own callers, since the scheduler closes only the
+// entries on the starter's flow and the backoff waits on its clock, its
+// wake-up and its ctx; its dispatch or its next try refuses them. A guess not
+// dispatched yet, its starter its one caller left once the cut ones leave, is
+// refused at the close itself, as demote admits it again on the closed flow.
+// Until then it holds f's demand queue, so the cut callers' own fetches on f wait behind
+// it, up to the backoff's end. Move the flow with the entry if starters
+// closing under re-homed fetches show in the get count, and refuse the entries
+// the starter queued on other flows at its close if callers are seen waiting
+// for that refusal.
 //
 // decision: what its throttled tries owed before the move, cl.owed, moves
 // with it, so f pays at Done for the hold its starter's loop body took past

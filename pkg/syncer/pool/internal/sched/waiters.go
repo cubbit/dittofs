@@ -112,6 +112,9 @@ func (s *Sched) evictable() *Entry {
 // throttled is not refused, nor displaced from, sooner for them. So the
 // flows' fresh waiters can sum to under a full bound, and no flow need be at
 // its share when a call finds the bound full; that call is then refused.
+//
+// An entry added Past counts as requeued here too: it was admitted once, as
+// a caller joined to the closed flow's transfer, and is counted as joined.
 func (fl *flow) fresh() int { return fl.waiters - fl.kept }
 
 // holders is the flows holding waiters not requeued, with caller's counted

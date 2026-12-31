@@ -183,7 +183,7 @@ cite them. Sections are RFC 3's unless named.
 | R17 | One caller leaving does not cancel a joined fetch, which runs while any caller still waits on it; the first reader's timeout never fails the others | MUST NOT | §4.3; §7.2, "§4.3 joining" | T6.4, T6.6 |
 | R18 | A failure reaches every caller attached and is not kept: the next demand after it starts a fresh fetch. A failure a caller's own get may not read (a verification failure or invalid range of another chunk, of its own chunk at a range not its own, or naming no chunk) sends that caller on to fetch its want again | invariant | §4.3; §7.2, "§4.3 joining" | T6.4, T6.6 |
 | R19 | A demand joining a speculative fetch, queued or running, promotes it, and from then on it is a demand: a reader never waits at speculative priority because a guess got there first | MUST NOT | §4.3; §4.4; §7.2, "§4.3 joining" | T6.3, T6.4, T6.6 |
-| R20 | *(Amended 2026-12-26, the user's choice.)* Joined callers are capped per flow and class at the queue length, outside the half's waiter bound, so no flow's joins refuse another flow's call for the bound; an entry a caller joined is never displaced | invariant | §2.9; §2.10, "waiter bound"; §6, RFC 3 S20; E3's D7 | T6.3, T6.4 |
+| R20 | *(Amended 2026-12-26, the user's choice.)* Joined callers are capped per flow and class at the queue length, outside the half's waiter bound, so no flow's joins refuse another flow's call for the bound, save once a close turns them into refetches *(RFC 3 amended 2026-12-30)*; an entry a caller joined is never displaced | invariant | §2.9; §2.10, "waiter bound"; §6, RFC 3 S20; E3's D7 | T6.3, T6.4 |
 
 **Holding back and detaching**
 
@@ -191,17 +191,17 @@ cite them. Sections are RFC 3's unless named.
 | --- | --- | --- | --- | --- |
 | R21 | A chunk is released once every attached caller has moved past it, and nothing is buffered for a caller that is behind | invariant | §4.3; §2.3 | T6.2, T6.5 |
 | R22 | A joined caller that has not taken the next chunk within the detach bound, 5 s, is detached: its stream ends with an error saying so, and the transfer fails for no other caller | invariant | §2.4; §2.10, "detach bound"; §4.3; §7.2, "§4.3 joining" | T6.5, T6.6 |
-| R23 | A speculative caller is detached as soon as it is the only one holding a demanded caller back | invariant | §4.3 | T6.5, T6.6 |
-| R24 | Closing the flow that owns a fetch detaches the callers of other flows joined to it, each at the chunk it has reached, and fails none of them | invariant | §1.3; §4.3; §7.2, "§4.3 re-home and close" | T6.5, T6.6 |
+| R23 | A speculative caller is detached as soon as it is the only one holding a demanded caller back, which it is once it held its chunk past a grace of a second or two while the demand waits *(RFC 3 amended 2026-12-30)* | invariant | §4.3 | T6.5, T6.6 |
+| R24 | Closing the flow that owns a fetch detaches the callers of other flows joined to it, each at the chunk it has reached, and fails none of them but a guess, admitted again as a new guess, a whole-block caller handed chunks before the index was reported, and a caller not yet served cut from a fetch still queued in a turned get direction, refused as that fetch would have been at its dispatch: the refetch of a demand or background caller passes the queue length, the waiter bound (S20 amended) and, once served (its fetch's get was in the store, or an earlier close served the call), a direction turned unhealthy, counts as a joined caller while queued, and is never displaced or evicted, and so does the rest of its call *(RFC 3 amended 2026-12-30)* | invariant | §1.3; §4.3; §7.2, "§4.3 re-home and close" | T6.5, T6.6 |
 | R25 | A detached caller keeps its chunk: its bytes stay valid until its next iteration while the fetch goes on in a fresh buffer, and no buffer is reused under a caller still reading it | invariant | §4.3; §7.2, "§4.3 re-home and close" | T6.1, T6.5, T6.6 |
 | R26 | Detached buffers are at most one per detached caller, each at most the fetcher's per-worker figure, released at that caller's next iteration or when its `ctx` ends | invariant | §2.2 | T6.5 |
-| R27 | Detached buffers never exceed the fetch pool's size: a fetch that would detach a caller while the half holds that many takes no fresh buffer, and waits for the oldest to be released | MUST NOT | §2.2; §2.10, "detached-buffer cap"; §6, RFC 3 S2 (its detached term); §7.2, "§2.2 detached-buffer cap" | T6.5, T6.6 |
+| R27 | Detached buffers never exceed the fetch pool's size: a fetch that would detach a caller while the half holds that many takes no fresh buffer, and waits for the oldest to be released; a caller that leaves its loop holding a chunk keeps it outside the count *(RFC 3 amended 2026-12-30)* | MUST NOT | §2.2; §2.10, "detached-buffer cap"; §6, RFC 3 S2 (its detached term); §7.2, "§2.2 detached-buffer cap" | T6.5, T6.6 |
 
 **Speculation**
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R28 | A speculative fetch never delays a demanded one: no flow's guess is dispatched while any flow's reader waits, which E3's class order and eviction hold, and a guess a demand joined runs as a demand (R16, R19) | MUST NOT | §4.4; §6, RFC 3 S13; §7.2, "§4.4 priority" | T6.4, T6.6 |
+| R28 | A speculative fetch never delays a demanded one: no flow's guess is dispatched while any flow's reader waits, which E3's class order and eviction hold, and a guess a demand joined runs as a demand (R16, R19); a guess one fetch serves beside a demand holds it back for R23's grace only, two watchdog ticks or the first once held past the detach bound *(RFC 3 amended 2026-12-30)* | MUST NOT | §4.4; §6, RFC 3 S13; §7.2, "§4.4 priority" | T6.4, T6.6 |
 | R29 | A speculative fetch can be abandoned at any point without failing any read: cancelling a `Prefetch`, or leaving its loop, fails no caller joined to its fetch | MUST | §4.4; §4.5; §7.2, "§4.4 abandonable" | T6.4, T6.6 |
 | R30 | The speculation surface is mechanism only, `Prefetch` and cancellation through its `ctx`: the fetcher takes no hint about what to fetch next and keeps no access history | invariant | §4.5 | T6.2 |
 
@@ -315,8 +315,9 @@ T4.7), which this epic runs on the flight unchanged.
   `Join(f, c, to)` counts a caller of flow `f` and class `c` joined to entry `to`, at most the
   queue length of them per flow and class, and returns only its refusal: `Closed` for a flow not
   open, `QueueFull` past the cap. A joined caller takes no slot of the waiter bound, so one flow's
-  joins never cause another flow's call to be refused as `WaitersFull`, and a join displaces and
-  evicts nothing. `Leave` drops it. A queued entry's own waiter, unless it is converted (below),
+  joins never cause another flow's call to be refused as `WaitersFull`, save once a close turns
+  them into refetches, which pass the bound and the cap (T6.5's note; RFC 3 S20
+  amended 2026-12-30), and a join displaces and evicts nothing. `Leave` drops it. A queued entry's own waiter, unless it is converted (below),
   is its starter's caller. Displacement passes over every entry with a caller joined to it, since
   refusing the entry would refuse its joined callers. Eviction passes over them too, as RFC 3
   §2.9 states: it takes only queued speculation no caller has joined, and a demand that finds only
@@ -368,20 +369,36 @@ T4.7), which this epic runs on the flight unchanged.
   that flight has moved past the chunk and waits for the next, so no timer is made per chunk.
   Callers that are all slow hold nobody back: detaching every one would cancel the flight and have
   each fetch again; `ponytail:` a detach comes up to a second late, upgrade to a timer per flight if a stalled
-  reader's extra second shows in a read's latency. A speculative caller is detached at once, at the
-  join or release that leaves it the only one holding a waiting demand back (R23), counted under both
+  reader's extra second shows in a read's latency. A speculative caller is detached once it has held
+  its chunk while only guesses hold it and a demand waits at two of the watchdog's ticks in a row
+  (R23), between one and two seconds, or at the first once the chunk is held past the detach bound, the watchdog marking it as it marks the detach bound, so a guess whose loop body
+  merely runs second is not cut; counted under both
   `behind` and `syncer_speculation_preempted_total`. A flight whose callers are all detached has
   none left and is cancelled. A `decision:` marker names both rules. Prior art: Linux's
   `fq_codel`, which drops from the flow that holds the queue, not the one that arrived (from memory).
-- **D6, a detach ends the stream with an error wrapping `remote.ErrTransient`.** The error names
-  the store and the reason, behind or flow closed. E1's D1 lets the syncer return only RFC 4's
-  errors, and a detached caller is told to fetch again, which is what `ErrTransient` means to it. A
-  caller of a closing flow that is joined to another flow's fetch is refused as closed, wrapping
-  `remote.ErrInvalid`, like that flow's queued work (E3's D6). No outcome reaches E5's hook: a
-  detach says nothing about the store. A `decision:` marker says so. Prior art: none found.
+- **D6, a caller detached for falling behind is ended with an error wrapping
+  `remote.ErrTransient`; one a close detaches fetches again.** *(Corrected 2026-12-30 to match RFC 3
+  §4.3.)* A caller detached at the detach bound, or a guess
+  preempted, that no close marked first and that was not already handed every chunk it asked for is ended with an error naming the store and the reason. E1's D1 lets the syncer return
+  only RFC 4's errors, and a detached caller is told to fetch again, which is what `ErrTransient`
+  means to it. A caller of another flow that the close of the flow owning its fetch detaches is
+  counted under `flow_closed` and fetches the rest of its want again inside its call, on its own
+  flow, with no error, as RFC 3 §4.3 says ("fetch again on their own flows"); only a caller whose
+  rest cannot be named, a whole-block caller handed chunks before the index was reported, is ended
+  with the `ErrTransient` error. A demand or background caller's refetch is admitted past its flow's
+  queue length, the waiter bound (RFC 3 S20 amended, the user's choice) and, when the fetch it was
+  cut from had its get in the store, or an earlier close already served the call, a direction turned unhealthy; one cut from a queued fetch and not
+  served is refused there at once, as that fetch would have been at its dispatch. The pass holds
+  for the whole rest of the call, every run and through later failures (RFC 3 amended 2026-12-30). Once
+  queued it is never displaced or evicted, counted as one of its flow's joined callers. A guess's refetch is admitted as a new guess, which may be refused: a refused guess fails
+  no reader. A caller of a closing flow that is joined to another
+  flow's fetch is refused as closed, wrapping `remote.ErrInvalid`, like that flow's queued work
+  (E3's D6). No outcome reaches E5's hook: a detach says nothing about the store. A `decision:`
+  marker says each. Prior art: none found.
 - **D7, a detach keeps the chunk, under a semaphore of the fetch pool's size.** Before it detaches
-  a caller, the flight takes a slot of a channel semaphore holding as many slots as the fetch pool
-  has workers, waiting on it, under its own `ctx` and holding no lock (E3's D12), when every slot is
+  a caller that holds a chunk (a close's cut waits until the holder moves past, so keeps none), the
+  flight takes a slot of a channel semaphore holding as many slots as the fetch pool
+  has workers (a caller that leaves its loop at a chunk is given it outside the cap, R27), waiting on it, under its own `ctx` and holding no lock (E3's D12), when every slot is
   taken (R27); it then calls the
   chunk's `Keep` (D1), so the detached caller owns the bytes and the codec decodes the next chunk
   afresh. Callers detached at one chunk share its slot and its buffer, and the slot counts them:
@@ -645,11 +662,11 @@ pkg/syncer/
   A flight's entry is joinable only while `sched.Entry.Busy`, so one done or refused but not yet
   ended is never joined. `Waiters` is the scheduler's count per flow and class, a converted entry's
   starter on its own flow, kept in atomics beside the queue depth. A caller that leaves at a chunk
-  while another is still attached is given the chunk through the codec's `Keep`, uncapped until
-  T6.5's semaphore. `AddFlow` refuses a key once closed, so `Leave` on a closed key holds.
+  while another is still attached is given the chunk through the codec's `Keep`, outside T6.5's
+  cap, since it never iterates again to let go of a slot (a `ponytail:` at `hand`). `AddFlow` refuses a key once closed, so `Leave` on a closed key holds.
   A flight that ends with an error not a caller's to yield sends that caller's run on to be fetched
   again: another flow's closed refusal, which a get ends with whenever a close stops it before a
-  try or in a retry's backoff (the refetch half of R24 ahead of T6.5's detach), after which each
+  try or in a retry's backoff (T6.5's `cutClosed` now sends them on at the close), after which each
   caller it leaves goes on from its first missing chunk, and they join one fetch again;
   or a failure a joined caller's own get may not read (a verification failure or invalid range of
   another chunk, of its own chunk at a range not its own, as a header's wrong length gives, or
@@ -659,12 +676,15 @@ pkg/syncer/
   callers make N gets of their rests. A caller's move past a chunk never waits on the flight, so its ctx
   ends its wait while an earlier caller holds the chunk. Any other error reaches every caller, as R18 says, a destroyed block's material among
   them. A re-homed fetch keeps its
-  starter's flow for refusals and backoff, so its starter's close ends it once it is dispatched
-  and its other callers fetch again (a `decision:` at `rehome`); queued on the demanding flow or
-  in a throttled backoff, it waits for that dispatch or backoff first. `Joined` counts once per run
+  starter's flow for refusals and backoff, so its starter's close refuses its starter's callers
+  once it is dispatched (a `decision:` at `rehome`); its other callers T6.5's close cuts at once,
+  each fetching again on its own flow, while it is queued on the demanding flow or in a throttled
+  backoff too, though a fetch of the demanding flow's then waits behind it in that flow's demand
+  queue until its dispatch or its backoff's end. `Joined` counts once per run
   attached, so a call whose runs join one flight twice counts twice. A call's search for a flight
   and the listing of the one it starts are one critical section. Each flow's joined callers are
-  capped at the queue length per class, outside the waiter bound (D4, amended 2026-12-26). A
+  capped at the queue length per class, outside the waiter bound (D4, amended 2026-12-26), save a
+  close's refetches (T6.5). A
   throttled guess re-homed by a demand keeps its backoff, which holds the demanding flow's demand
   queue, and its retries spend the demand reserve while a demand waits on it (RFC 3 §4.3,
   amended 2026-12-26). A guess queued
@@ -715,12 +735,29 @@ pkg/syncer/
 - **Track:** A. **Depends on:** T6.4, T6.1, E4's T4.6.
 - **Covers:** R6, R21, R22, R23, R24, R25, R26, R27, R31.
 - **Deliverables:** `detach.go` (D5, D6, D7): the detach scan on E4's per-second watchdog; the
-  speculative caller detached at once; the semaphore of the fetch pool's size, taken before a
+  speculative caller detached at the watchdog's second tick; the semaphore of the fetch pool's size, taken before a
   detach and waited on at the cap, then the chunk's `Keep`; the slot shared by the callers
   detached at one chunk, returned at the last one's next iteration or by `context.AfterFunc` on
   its `ctx`; `Flow.Close` detaching other flows' callers from its flights and
   refusing its own callers joined elsewhere as closed; `fixed.go`'s detach bound (D10); `Stats`'
   `Detached`, `SpeculationPreempted` and `DetachedBuffers`. Consumed by T6.6 and E7.
+
+  As built (2026-12-30), T6.5 differs in shape in three places. A cut is decided by
+  the flight as it waits for its callers to move past a chunk, woken by each move, leave and join
+  and by the watchdog, which marks a chunk held past the detach bound only while another caller
+  waits at that tick, so callers that all held it and move between two ticks hold nobody back. A
+  caller handed every chunk it joined for waits on nothing, so a guess beside it is not preempted.
+  `Flow.Close` cuts a holder as it moves past its chunk and any other caller at once, so it keeps
+  no buffer and takes no slot (D6 says what each is yielded), and a closed flow's fetches are
+  joined no more. The syncer's `Close` cuts
+  nobody: its running fetches finish for every caller. A close's refetch, unless a guess's, is
+  admitted past its flow's queue length and the waiter bound (`sched.Entry.Past`, added joined so
+  nothing displaces it, counted on its flow's cap of joined callers, which one close can pass by a
+  starter holding no join and closes in turn stack past) and, once served, through a turned
+  direction (`gate`): the fetch it was cut from had its get in the store, or an earlier
+  close served the call. So is the whole rest of its call, every
+  run and through later failures; no queue length counts it. A call cut from a queued fetch and not
+  served is refused at once, as that fetch would have been at its dispatch.
 - **Acceptance criteria:**
   - Of two callers, one not returning for 5 s on the clock is detached: its bytes are unchanged
     until it iterates, its stream then ends with an error wrapping `remote.ErrTransient`, and the
@@ -730,15 +767,21 @@ pkg/syncer/
   - A loop body holding chunk 0 that fetches chunk 3 of the same block (RFC 3 §1.3): at the detach
     bound the outer caller is detached and its stream ends with an error wrapping
     `remote.ErrTransient`; the inner call is yielded chunk 3, and one get is made.
-  - A `Prefetch` caller holding a chunk a demand caller has moved past is detached at once, counted
-    `behind` and preempted.
+  - A `Prefetch` caller holding a chunk a demand caller waits behind is detached once the
+    watchdog finds it so at two ticks in a row (at the first, once held past the detach bound), counted `behind` and preempted; a prefetch that
+    keeps up with a demand joining it, or trails a slow one by less than a tick, is never cut.
   - With a fetch pool of 2 and two detached buffers held, a third detach waits until one is
     released, by an iteration or a `ctx` ending, and `DetachedBuffers` never passes 2.
   - Two callers detached at one chunk: once the first iterates, `DetachedBuffers` is still 1, and
     a detach at a full cap still waits until the second iterates.
   - Closing the flow that owns a running flight: another flow's caller is detached as
-    `flow_closed`, not failed; the closing flow's own caller of another flow's flight is refused as
-    closed.
+    `flow_closed`, not failed, and is yielded every chunk once, with no error; the closing flow's
+    own caller of another flow's flight is refused as closed.
+  - A caller cut by a close from a fetch still queued, in a turned get direction, is refused at
+    once with a get-unhealthy error.
+  - A cut caller whose rest attaches and splits into runs over two fetches gets every chunk in a
+    turned direction.
+  - A whole-block holder cut by a close fetches its rest by the block's index and gets every chunk.
 - **Tests:** through `export_test.go`'s half over `codec.Store` on the in-memory store under E2's
   `Link`, in a bubble, the clock moved by the bubble only. Each criterion, with the wrong design it
   catches: a buffer reused under a detached caller (its copy differs, R25), a detach that fails the
@@ -896,8 +939,9 @@ A suggestion only: one pull request per subtask works as well.
 - **E3's per-flow and per-class deficits add `Promote` to T6.3** (D4). A running entry was charged
   to its class's deficit at dispatch, so promoting it must move that charge, or `Done` would
   correct the demand deficit for a charge the speculation deficit took.
-- **The engine must re-fetch after a detach.** D6 ends a detached stream with an error wrapping
-  `remote.ErrTransient`; RFC 3 §4.3 says the caller "fetches again or reads what a fill left". RFC 8
+- **The engine must re-fetch after a detach.** D6 ends the stream of a caller detached for falling
+  behind, and of a closed flow's whole-block caller whose rest cannot be named, with an error
+  wrapping `remote.ErrTransient`; RFC 3 §4.3 says the caller "fetches again or reads what a fill left". RFC 8
   offload plan epic 17's draft (#6002) maps every transient error of a carved run to
   `vfserr.ErrUnavailable`, which would fail a read the syncer merely detached; its breakdown should
   re-fetch the detached part once.

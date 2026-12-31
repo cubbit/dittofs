@@ -53,7 +53,8 @@ failure-window row with T5.4.
 
 Epic 5 gives each registered store a put health and a get health, derived from probes and from
 transfer outcomes, gated by one re-admission backoff, and refuses work in an unhealthy direction
-before it queues.
+before it queues, save the rest of a call a close cut once it is served, for the whole rest of
+that call (RFC 3 amended 2026-12-30).
 
 **At the end of the epic:**
 
@@ -64,7 +65,10 @@ before it queues.
   window, the re-admission backoff and its count *n*, the `ErrDenied` re-trip, the cause.
 - `Upload`, `Fetch` and `Prefetch` in an unhealthy direction fail at `admit`, right after its
   closed check, with that direction's `Flow.Health` error, taking no waiter slot and calling no
-  backend.
+  backend. The rest of a call a close cut passes once served: cut from a fetch whose get was in
+  the store, or served by an earlier close. It passes for every run
+  of that call, past the cut run's chunks one get at a time; a call cut from a fetch still queued
+  and not served is refused at once (E6's T6.5, RFC 3 amended 2026-12-30).
 - An outage writes two log lines per direction, and `Stats` reports the §2.12 health series.
 - `internal/node/content` publishes `store_put_unhealthy` and `store_get_unhealthy` as a
   `health.Source` over `Flow.Health`.
@@ -189,7 +193,7 @@ can cite them.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R23 | `Upload` to a put-unhealthy store, and `Fetch` or `Prefetch` from a get-unhealthy one, fail at once, before taking a worker or a waiter slot and without calling the backend; a transfer queued before its direction turned fails the same way when it is dispatched. A put-unhealthy store still serves fetches | MUST | RFC 3 §2.8; §2.9; §6, RFC 3 S14 | T5.2 |
+| R23 | `Upload` to a put-unhealthy store, and `Fetch` or `Prefetch` from a get-unhealthy one, fail at once, before taking a worker or a waiter slot and without calling the backend; a transfer queued before its direction turned fails the same way when it is dispatched. A put-unhealthy store still serves fetches. The rest of a call a close cut is not a new call and passes once served: cut from a fetch whose get was in the store, or served by an earlier close; it passes for the whole rest of that call, every run and through later failures, past the cut run's chunks one get at a time the closed fetch would not have made; one cut from a fetch still queued and not served is refused at once (RFC 3 amended 2026-12-30) | MUST | RFC 3 §2.8; §2.9; §6, RFC 3 S14 | T5.2 |
 | R24 | A refused call returns an error that names the store and wraps the cause: the direction's `Flow.Health` error. RFC 3 §2.8 reads "wraps the direction's cause", amended from "the probe's error" since for a direction the failure window turned the cause is a transfer's error, as E1's D1 settles (§9) | invariant | RFC 3 §2.8; E1's D1 | T5.2 |
 | R25 | A transfer already running when its store turns unhealthy is not cancelled for that reason | invariant | RFC 3 §2.8; §8.2, "Timing of a call" | T5.2 |
 | R26 | Only the flows on that store are affected; every other flow carries on | invariant | RFC 3 §2.8; §7.2, "§2.8 refusal contained" | T5.2 |
@@ -236,7 +240,9 @@ the counters T5.5 keeps as E3's D11 does.
   or an hour apart with nothing between them trip it: a store that carried nothing in between
   has shown nothing else.
   A success that ends while its direction is unhealthy can only be a try of a transfer dispatched before
-  the turn, since every later one is refused. It changes nothing: it neither re-admits nor resets
+  the turn, since every later one is refused, or of the served rest of a call a close cut, which
+  replaces such a transfer's get or, past the cut run's chunks, is one get at a time the closed
+  fetch would not have made (RFC 3 amended 2026-12-30). It changes nothing: it neither re-admits nor resets
   *n*, so a transfer in flight at a trip cannot cut a flapping store's backoff short. A try that
   started before the last re-admission and ends after it changes nothing either, success or
   failure: it too was dispatched before the turn. Re-admission

@@ -93,7 +93,7 @@ var frozen = map[string][]string{
 		"func New(c Config) *Sched",
 		"type Class uint8",
 		"type Config struct{Pool int; Cap int; QueueLen int; Waiters int; MaxBlock int64}",
-		"type Entry struct{Flow FlowKey; Class Class; Size int64; Refused Reason}",
+		"type Entry struct{Flow FlowKey; Class Class; Size int64; Past bool; Refused Reason}",
 		"type FlowKey uint64",
 		"type Reason uint8",
 		"type Sched struct{}",

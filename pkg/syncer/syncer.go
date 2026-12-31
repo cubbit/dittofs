@@ -115,7 +115,8 @@ type Flow interface {
 
 	// Close takes the flow out of the scheduler: its queued transfers are
 	// refused, its running ones finish, callers from other flows joined to
-	// one of its fetches are detached, not failed, and a call after it fails
-	// (RFC 3 §1.3, §4.3).
+	// one of its fetches are detached, not failed, its own callers joined to
+	// another flow's fetch are refused, and a call after it fails (RFC 3 §1.3,
+	// §4.3).
 	Close() error
 }
