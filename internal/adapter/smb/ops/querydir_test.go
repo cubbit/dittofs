@@ -814,7 +814,7 @@ func TestAnAnswerKeepsSoMuchAtMost(t *testing.T) {
 	if status != 0 || len(es) >= len(names) {
 		t.Fatalf("status %#x and %d entries of %d, want an answer that ends before the listing does", uint32(status), len(es), len(names))
 	}
-	if held := slices.Max(m.held); held <= most/2 || held > most+page {
+	if held := slices.Max(m.held); held <= most-page || held > most+page {
 		t.Errorf("the answer was charged %d bytes as it read, want it to go on to %d and no further", held, most)
 	}
 	got := append(namesOf(es), f.lists(t, q)...)
