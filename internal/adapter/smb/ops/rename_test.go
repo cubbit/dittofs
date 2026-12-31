@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"net/netip"
 	"strings"
 	"testing"
 
@@ -360,8 +361,7 @@ func TestAnOpenAnswersTheNameItTook(t *testing.T) {
 		}
 		answers(c.as)
 	}
-	const all = 1 << 20 // newTrees' pool
-	rest, err := f.pool.Reserve(all - f.pool.Reserved())
+	rest, err := f.pool.Reserve(f.pool.Left(netip.Addr{}))
 	if err != nil {
 		t.Fatal(err)
 	}
