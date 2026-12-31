@@ -8,7 +8,7 @@ conventions, and playbooks.
 
 DittoFS is an experimental modular virtual filesystem in Go. NFSv3/v4.0/v4.1 + SMB2/3 servers
 in userspace (no FUSE), with pluggable metadata stores. `develop` is the v2 line, and on it `dfs` serves
-NFS through RFC 20's v2 adapter, while SMB has no file operations yet (rules 2 and 4 below); the
+NFS through RFC 20's v2 adapter, while SMB serves only some file operations so far (rules 2 and 4 below); the
 released v1 line lives at the release tags on `main` (v0.37.0 is the last v1 release). **Not production ready.**
 
 Two binaries: `dfs` (server, `cmd/dfs/`) and `dfsctl` (REST client, `cmd/dfsctl/`). Both use Cobra.
@@ -164,8 +164,8 @@ for NFS):
    builds the engine, `pkg/engine` over `pkg/journal`, and `vfs.Service` over
    it (`internal/node/node.go`); `vfs.Service`'s Read, Write and Commit read and write
    content through the engine (`internal/vfs/data.go`). NFSv3's READ, WRITE and COMMIT
-   (`internal/adapter/nfs/ops/v3`) are the first protocol handlers to reach it; SMB has no
-   file operations yet (see [Data path](docs/internals/architecture.md#data-path)). The adapters reach the engine
+   (`internal/adapter/nfs/ops/v3`) are the first protocol handlers to reach it; SMB serves
+   only some file operations so far (see [Data path](docs/internals/architecture.md#data-path)). The adapters reach the engine
    only through `vfs.Service`, never directly. One engine per node runs over the node's
    journal devices (`bootstrap.journals`); shares bind to it at `engine.Start`. No remote
    store is wired yet.

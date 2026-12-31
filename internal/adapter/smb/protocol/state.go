@@ -242,6 +242,13 @@ type Session struct {
 // widens it.
 func (s *Session) Ref() vfs.SessionRef { return vfs.SessionRef{NodeEpoch: s.Epoch, ID: s.ID} }
 
+// Name is what a client record of the session's own is named: node, the one it is
+// on, the epoch and the ID, which no other session shares (RFC 22 §4.4). It is
+// longer than a machine's name, so neither is taken for the other.
+func (s *Session) Name(node [16]byte) []byte {
+	return binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint64(node[:], s.Epoch), s.ID)
+}
+
 // Tree is one tree connect: its ID, its share's ID, the share's root handle,
 // the marks the adapter enforces on every request on it, and what of the
 // share is fixed for its life. It keeps no vfs.ShareInfo, since an adapter

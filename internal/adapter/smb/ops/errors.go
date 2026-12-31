@@ -223,6 +223,7 @@ func errorTable() *core.ErrorTable {
 		{Err: ioctl.ErrNotPipes, Status: wire.StatusInvalidDeviceRequest},
 		{Err: protocol.ErrTooManySessions, Status: wire.StatusInsufficientResources},
 		{Err: gss.ErrTooManyExchanges, Status: wire.StatusInsufficientResources},
+		{Err: errNoRecord, Status: wire.StatusInsufficientResources},
 		// The control code closed the connection (MS-SMB2 3.3.5.15.12).
 		{Err: ioctl.ErrValidate, NoReply: true},
 
@@ -248,6 +249,6 @@ func receives() []error {
 		translate.ErrShareAccess, translate.ErrDisposition, translate.ErrCreateOption, translate.ErrFileAttributes, translate.ErrNoAccess,
 		translate.ErrOptionUnserved, translate.ErrImpersonation,
 		ioctl.ErrNoReferral, translate.ErrTarget, ioctl.ErrBufferTooSmall, ioctl.ErrNotReparsePoint, ioctl.ErrNoSource, ioctl.ErrRangesCut, ioctl.ErrNotPipes,
-		protocol.ErrTooManySessions, gss.ErrTooManyExchanges,
+		protocol.ErrTooManySessions, gss.ErrTooManyExchanges, errNoRecord,
 	})
 }

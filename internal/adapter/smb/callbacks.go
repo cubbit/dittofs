@@ -27,6 +27,12 @@ type callbacks struct {
 
 var _ vfs.Callbacks = (*callbacks)(nil)
 
+// newCallbacks is a new client's callbacks, and what tells them the client's ID.
+func newCallbacks() (vfs.Callbacks, func(vfs.ClientID)) {
+	c := &callbacks{}
+	return c, func(id vfs.ClientID) { c.client.Store(uint64(id)) }
+}
+
 // RecallGrant sends no break: sent is false.
 func (*callbacks) RecallGrant(
 	context.Context, vfs.SessionRef, []vfs.Principal,

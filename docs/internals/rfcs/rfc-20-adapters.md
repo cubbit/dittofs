@@ -841,9 +841,12 @@ The lower half of the drawing above:
    as absent (RFC 14 §2.1). **(single node)** the restart releases them the
    same way: a process that restarted acquires a new node epoch
    (RFC 11 §3.1), and an entry listed under the older one counts as absent
-   (RFC 14 §2.1). The retrier holds one such `Disconnect` per client record
-   per adapter; a newer one for the same client record and adapter replaces
-   the one it holds.
+   (RFC 14 §2.1). The retrier holds one such call per client record per
+   adapter. An NFSv4 client's newer `Disconnect` replaces the one it holds. An
+   SMB client's joins those it holds, sent in the order their sessions ended:
+   each closes the opens of a session of its own, and is charged to the
+   connection-state pool until the service has taken it
+   ([RFC 24 §4.5](rfc-24-resources.md#4.5%20Sessions%20and%20reply%20caches)).
 
 The service learns of a client at the protocol's own moment
 ([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations) `Connect`) — not at accept, since

@@ -45,7 +45,7 @@ not guarantee: block devices, DAX, swap files or loop devices (`generic/494`,
 the `trusted`/`security` xattr namespaces are not served over NFS; and the
 groups' `stress`, `long_rw` and `soak` tests, with `generic/127`'s six parallel
 `fsx` runs, are left out for their runtime. SMB mount coverage is not included:
-the node serves no SMB file operations yet.
+the node serves only some SMB file operations so far.
 
 ## Known failures
 

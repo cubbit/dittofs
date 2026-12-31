@@ -662,14 +662,23 @@ func TestALaterMessageOfAnEncryptedChain(t *testing.T) {
 	}
 }
 
-// A plain request related to a LOGOFF runs on no session and on no tree, whichever
-// the LOGOFF's header names, and is answered plain and unsigned. Catches one judged
-// by a tree of the session that has ended.
-func TestAPlainRequestRelatedToALogoff(t *testing.T) {
-	for _, tree := range []uint32{encryptingTree, plainTree} {
+// A plain request of a chain whose session has ended runs on no session and on no
+// tree, whichever the one before it ran on, and is answered plain and unsigned: the
+// session of a LOGOFF before it, which leaves the chain none, and one that another
+// connection ended meanwhile. Catches one judged by a tree of the session that has
+// ended, and one that runs under it.
+func TestAPlainRequestOfAnEndedSession(t *testing.T) {
+	for _, c := range []struct {
+		first uint16
+		tree  uint32
+	}{
+		{wire.CommandLogoff, encryptingTree},
+		{wire.CommandLogoff, plainTree},
+		{cmdRead, plainTree},
+	} {
 		e := newEnds()
 		e.grants(8)
-		rec := &resources.Buf{B: append(e.signs(asks(wire.CommandLogoff, 0, 72, 0, tree)), asks(cmdRead, related, 0, 1, ^uint32(0))...)}
+		rec := &resources.Buf{B: append(e.signs(asks(c.first, 0, 72, 0, c.tree)), asks(cmdRead, related, 0, 1, ^uint32(0))...)}
 		first, err := e.takes(t, rec)
 		if err != nil {
 			t.Fatal(err)
@@ -680,25 +689,26 @@ func TestAPlainRequestRelatedToALogoff(t *testing.T) {
 			t.Fatal(err)
 		}
 		e.ss.end(1)
-		*before.State.(*State) = State{Conn: e.Conn} // as the LOGOFF leaves it
+		if c.first == wire.CommandLogoff {
+			*before.State.(*State) = State{Conn: e.Conn} // as its handler leaves it
+		}
 		h, err := headerStage{e.Conn}.Decode(rec, first.Next())
 		if err != nil {
 			t.Fatal(err)
 		}
 		h, err = security{e.Conn}.Unwrap(h, rec, first)
 		if h == nil {
-			t.Fatalf("on tree %d: %v; want it answered", tree, err)
+			t.Fatalf("after command %#x on tree %d: %v; want it answered", c.first, c.tree, err)
 		}
-		if err == nil {
-			_, req, routed := r.Route(h, before)
-			if routed != nil || req.Level >= core.NeedsSession {
-				t.Errorf("on tree %d: it runs at level %d, %v; want one below a session's", tree, req.Level, routed)
-			}
-		} else if !errors.Is(err, core.ErrNoSession) {
-			t.Errorf("on tree %d: %v, want core.ErrNoSession", tree, err)
+		if err != nil {
+			t.Errorf("after command %#x on tree %d: refused with %v before it is routed, want it judged as one of no tree", c.first, c.tree, err)
+		} else if _, req, err := r.Route(h, before); c.first == wire.CommandLogoff && (err != nil || req.Level >= core.NeedsSession) {
+			t.Errorf("after a LOGOFF on tree %d: it runs at level %v, %v; want one below a session's", c.tree, req, err)
+		} else if c.first != wire.CommandLogoff && !errors.Is(err, core.ErrNoSession) {
+			t.Errorf("after another connection ended the session: %v, want core.ErrNoSession", err)
 		}
 		if v := h.(*header); v.sealer != nil || v.signer != nil {
-			t.Errorf("on tree %d: its answer has a key of the session that has ended", tree)
+			t.Errorf("after command %#x on tree %d: its answer has a key of the session that has ended", c.first, c.tree)
 		}
 	}
 }

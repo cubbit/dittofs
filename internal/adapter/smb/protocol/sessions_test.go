@@ -672,3 +672,88 @@ func TestAServersConnectionCarriesItsSessions(t *testing.T) {
 		t.Error("the connection closed and its session was not ended")
 	}
 }
+
+// Only a session the same user signed in is a sign-in's previous one, and it has
+// ended once EndPrevious returns, also where a LOGOFF is ending it already. Catches
+// a user's session ended by another's, or by one the service named nobody for, two
+// ends of one session, and a reconnect served before the cleanup of what it replaces.
+func TestThePreviousSessionIsTheSameUsers(t *testing.T) {
+	user := func(id byte) vfs.Principal {
+		var p vfs.Principal
+		p.Kind, p.ID[0] = 1, id
+		return p
+	}
+	signed := func(kind SessionKind, by vfs.Principal) *Session {
+		return &Session{Kind: kind, Proof: &gss.Context{Proof: vfs.ProofSecret, Evidence: vfs.Evidence{Principal: by}}}
+	}
+	for _, tc := range []struct {
+		name          string
+		previous, now *Session
+		ends          bool
+	}{
+		{"the same user", signed(SessionAuthenticated, user(1)), signed(SessionAuthenticated, user(1)), true},
+		{"another user", signed(SessionAuthenticated, user(1)), signed(SessionAuthenticated, user(2)), false},
+		{"two users with no name", signed(SessionAuthenticated, vfs.Principal{}), signed(SessionAuthenticated, vfs.Principal{}), false},
+		{"a guest under the user's name", signed(SessionAuthenticated, user(1)), signed(SessionGuest, user(1)), false},
+		{"a user after a guest", signed(SessionGuest, user(1)), signed(SessionAuthenticated, user(1)), false},
+	} {
+		var ended endings
+		r := serving{endingWith(ended.end)}
+		a, b := r.connect(), r.connect()
+		s := started(t, a)
+		s.Kind, s.Proof = tc.previous.Kind, tc.previous.Proof
+		a.SetUp(Held{Session: s})
+		b.EndPrevious(t.Context(), s.ID, tc.now)
+		if held := a.Held(s.ID) != nil; held == tc.ends {
+			t.Errorf("%s: the previous session is held: %v, want %v", tc.name, held, !tc.ends)
+		}
+		if tc.ends {
+			ended.are(t, tc.name, ending{s.ID, false})
+		} else {
+			ended.are(t, tc.name)
+		}
+	}
+	synctest.Test(t, func(t *testing.T) {
+		var ended endings
+		answered := make(chan struct{})
+		r := serving{endingWith(func(ctx context.Context, s *Session, logoff bool) {
+			<-answered
+			ended.end(ctx, s, logoff)
+		})}
+		a, b := r.connect(), r.connect()
+		id := r.setUp(a, Held{})
+		s, _ := r.Find(id)
+		s.Proof.Evidence.Principal = user(1)
+		go r.end(id)
+		synctest.Wait()
+		over := make(chan struct{})
+		go func() { b.EndPrevious(t.Context(), id, signed(SessionAuthenticated, user(1))); close(over) }()
+		synctest.Wait()
+		select {
+		case <-over:
+			t.Error("EndPrevious returns before the session's cleanup is done")
+		default:
+		}
+		close(answered)
+		<-over
+		ended.are(t, "a previous session that is logging off", ending{id, true})
+	})
+}
+
+// A connection ends the sessions it holds, and no other's. Catches a LOGOFF that
+// ends a session its client only guessed.
+func TestAConnectionEndsItsOwnSessions(t *testing.T) {
+	var ended endings
+	r := serving{endingWith(ended.end)}
+	a, b := r.connect(), r.connect()
+	id := r.setUp(a, Held{})
+	for _, other := range []uint64{0, id, id + 1} {
+		if err := b.End(t.Context(), other, true); !errors.Is(err, core.ErrNoSession) {
+			t.Errorf("ending session %d where it is not held answers %v, want core.ErrNoSession", other, err)
+		}
+	}
+	if err := a.End(t.Context(), id, true); err != nil {
+		t.Error(err)
+	}
+	ended.are(t, "where it is held", ending{id, true})
+}
