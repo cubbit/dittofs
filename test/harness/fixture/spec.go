@@ -22,22 +22,18 @@ func Unsupported(f *registry.Fixture, goos string) string {
 // Unserved says what of fixture f the DittoFS server dt starts can't serve
 // yet, or returns "".
 //
-// decision: a DittoFS fixture that mounts its share over SMB is refused, since
-// the node serves no SMB mount, and one on the S3 profile, since the fixture's
-// remote store is one no share's blocks could reach.
-// Each such cell would otherwise run against a server answering none of its
-// tests. A fixture with namespaced clients that serves no NFS is refused too,
-// before Start changes the host's network for clients with nothing to reach.
-// A fixture that serves SMB without a mount, or NFS, mounted at any version dt
-// mounts or not at all, from this machine or from namespaced clients, starts,
-// with its users, on every other profile. Withdraw each refusal once its part
-// serves.
+// decision: a DittoFS fixture on the S3 profile is refused, since its remote
+// store is one no share's blocks could reach, and the cell would run against a
+// server answering none of its tests. A fixture with namespaced clients that
+// serves no NFS is refused too, before Start changes the host's network for
+// clients with nothing to reach. A fixture that serves SMB or NFS, mounted at
+// any version dt mounts or not at all, from this machine or from namespaced
+// clients, starts, with its users, on every other profile. Withdraw each
+// refusal once its part serves.
 func Unserved(f *registry.Fixture) string {
 	switch {
 	case f.Server == "knfsd":
 		return ""
-	case f.SMB.Mount:
-		return "dt mounts no share over SMB yet"
 	case f.Profile == "badger-s3":
 		return "dt creates no remote store a share's blocks reach yet, so it sets up no S3 profile"
 	case f.Client != "" && !f.NFS.Serves():

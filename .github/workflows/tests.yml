@@ -168,7 +168,9 @@ jobs:
           # minors 0 and 1 and in its minor-2 and Kerberos options, and not on
           # badger-s3, for the same reason. xfstests runs on badger over
           # NFSv4.2, in the merge tier. smbtorture runs on badger, over
-          # Kerberos too, and not on badger-s3.
+          # Kerberos too, and not on badger-s3. clients mounts over SMB on
+          # Linux, at 3.1.1 and 2.1, on badger; its s3 option is on
+          # badger-s3, and macOS's and Windows's runners don't start dfs yet.
           # fio-verify
           # stays, since it mounts NFSv4.1 on the S3 profile; bench-smoke
           # runs, since it benchmarks a temporary directory and mounts
@@ -182,11 +184,10 @@ jobs:
           # after the skip keeps only the suites that have moved in (the
           # header), so a new suite runs only once it is named there.
           jq -c --arg suite "$SUITE" '[(.cells // [])[] | select($suite == "" or .suite == $suite)
-              | select((IN(.suite; "wpts",
-                  "clients", "fio-verify")
+              | select((IN(.suite; "wpts", "fio-verify")
                   or (.name | test("^(cthon04|nfstest|smbtorture)/badger-s3/"))
                   or .place == "dedicated"
-                  or IN(.name; "unit/windows", "e2e/cross-protocol",
+                  or IN(.name; "unit/windows", "e2e/cross-protocol", "clients/s3", "clients/macos", "clients/windows",
                     "fs-fuzz",
                     "pjdfstest/badger-s3/3", "pjdfstest/badger-s3/4", "pjdfstest/badger-s3/4.1",
                     "pynfs/badger-s3/0", "pynfs/badger-s3/1")) | not)
@@ -344,12 +345,12 @@ jobs:
           sudo chmod 755 /tmp/dittofs-e2e
 
       # The same for the server dt starts for pjdfstest, pynfs, cthon04, nfstest,
-      # xfstests, smbtorture and the fs-fuzz DittoFS NFS cell, whose data is under
-      # the cell's results, allocated up front for the same reason: a fixture's
+      # xfstests, smbtorture, the Linux clients and the fs-fuzz DittoFS NFS cell, whose
+      # data is under the cell's results, allocated up front for the same reason: a fixture's
       # start waits for its journal's spares, which on a sparse image a full
       # root disk stops short. lost+found goes, so the results hold only runs.
       - name: Mount a journal-grade directory for the fixture server's data
-        if: matrix.suite == 'pjdfstest' || matrix.suite == 'pynfs' || matrix.suite == 'cthon04' || matrix.suite == 'nfstest' || matrix.suite == 'xfstests' || matrix.suite == 'smbtorture' || startsWith(matrix.name, 'fs-fuzz/nfs/')
+        if: matrix.suite == 'pjdfstest' || matrix.suite == 'pynfs' || matrix.suite == 'cthon04' || matrix.suite == 'nfstest' || matrix.suite == 'xfstests' || matrix.suite == 'smbtorture' || (matrix.suite == 'clients' && runner.os == 'Linux') || startsWith(matrix.name, 'fs-fuzz/nfs/')
         run: |
           img="$RUNNER_TEMP/results.img"
           if ! fallocate -l 12G "$img"; then

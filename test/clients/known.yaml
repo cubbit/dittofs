@@ -1,0 +1,2 @@
+# What the platform clients' workloads are known to fail, each entry with its issue. An entry is
+# added only after a run shows the failure, and goes in the change that fixes it.

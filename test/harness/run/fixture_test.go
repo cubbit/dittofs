@@ -340,10 +340,10 @@ func TestRootCommandOnTheClient(t *testing.T) {
 // {bin}; Blocked, which dt list reads, says the same.
 func TestUnservedFixtureNotRun(t *testing.T) {
 	root, r := repo(t, `suites:
-  u: { cmd: "true", fixture: { profile: memory, smb: { mount: true } } }
+  u: { cmd: "true", fixture: { profile: badger-s3, smb: { mount: true } } }
 `, withBins(map[string]string{"go.mod": goModule["go.mod"]}))
 	rep, out := runTarget(t, root, r, "u", false)
-	want := "dt mounts no share over SMB yet"
+	want := "dt creates no remote store"
 	if o := rep.Outcomes[0]; o.Result != report.NotRun || !strings.HasPrefix(o.Note, want) {
 		t.Errorf("outcome %+v, want not run naming %q\n%s", o, want, out)
 	}

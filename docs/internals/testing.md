@@ -550,9 +550,10 @@ of its own with `dt run CELL --ci`. A new suite in the registry reaches CI with 
 - **Blocking or not:** `e2e`'s options, `bench-smoke` and `unit/windows` don't block a pull
   request. Everything else does.
 - **The data-path skip:** until the adapters serve the data path, `tests.yml` skips the suites
-  that need it, on every run, a PR stacked on another branch included: the suites `wpts`,
-  `clients` and `fio-verify`, the `badger-s3` cells of `pjdfstest`, `pynfs`, `smbtorture`,
-  `cthon04` and `nfstest`, and the cells `e2e/cross-protocol` and `unit/windows`. It also skips
+  that need it, on every run, a PR stacked on another branch included: the suites `wpts` and
+  `fio-verify`, the `badger-s3` cells of `pjdfstest`, `pynfs`, `smbtorture`, `cthon04` and
+  `nfstest`, and the cells `clients/s3`, `clients/macos`, `clients/windows`, `e2e/cross-protocol`
+  and `unit/windows`. It also skips
   `e2e/system`, which needs the dedicated host, whose own runs set its status. The
   other `e2e` cells and the `badger` cells run: the node serves what they mount. `bench-smoke`
   runs too: it mounts nothing.
@@ -1119,11 +1120,13 @@ it holds on. The client setup, and how to compare with the Linux kernel's server
 
 ### SMB clients
 
-`clients` mounts a share with a real SMB client and runs `files.sh`, `rename.sh` and `s3.sh` from
+`clients` mounts a share with a real SMB client and runs `files.sh` and `rename.sh` from
 [`test/clients/`](../../test/clients) on it: the Linux kernel client after a merge, and nightly SMB
-2.1 (`--smb21`), macOS's client (`--macos`) and Windows' (`--windows`).
+2.1 (`--smb21`), macOS's client (`--macos`) and Windows' (`--windows`). Its S3 option (`--s3`) runs
+`s3.sh`, which sees a block reach the bucket, once a share can have a remote store.
 
 ```bash
+test/harness/bin/dt run clients                # on Linux, as root through sudo
 test/harness/bin/dt run clients/macos          # on a Mac, against the memory profile
 ```
 

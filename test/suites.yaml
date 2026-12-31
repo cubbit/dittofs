@@ -1326,10 +1326,13 @@ suites:
   # Each platform's own client mounts the fixture's share over SMB, and the workloads run over the
   # mount. The suite itself runs on linux, and also sees its blocks reach the bucket.
   clients:
-    tests: [test/clients/files.sh, test/clients/rename.sh, test/clients/s3.sh]
-    cmd: "{test} {mount} {bucket}"   # s3.sh reads the bucket's listing; the others take the mount alone
-    fixture: { profile: badger-s3, smb: { mount: true } }
+    tests: [test/clients/files.sh, test/clients/rename.sh]
+    cmd: "{test} {mount}"
+    # decision: badger, as smbtorture is, until dt serves an S3 profile. The s3 option holds the
+    # one test that reads the bucket; put it back among the suite's own, on badger-s3, then.
+    fixture: { profile: badger, smb: { mount: true } }
     needs: [linux, root, smb-client]
+    known: test/clients/known.yaml
     # decision: Linux runs after each merge, as the SMB client workflow this replaces ran on SMB
     # changes; macOS and Windows, on scarcer runners, run nightly on develop only.
     tier: merge
@@ -1341,8 +1344,12 @@ suites:
       # the Linux one asked for it, against the server as it ships. Nightly, as WPTS already checks
       # its negotiation on every pull request.
       smb21:
-        fixture: { profile: badger-s3, smb: { mount: true, dialect: "2.1" } }
+        fixture: { profile: badger, smb: { mount: true, dialect: "2.1" } }
         tier: nightly
+      s3:
+        tests: [test/clients/s3.sh]
+        cmd: "{test} {mount} {bucket}"   # it reads the bucket's listing
+        fixture: { profile: badger-s3, smb: { mount: true } }
       macos:
         tests: [test/clients/files.sh, test/clients/xattr.sh]
         cmd: "{test} {mount}"

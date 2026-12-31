@@ -681,15 +681,20 @@ suites:
   # Each OS's own client mounts the fixture's share over SMB, and the workloads run over the mount.
   # The suite itself is the Linux run; macOS and Windows run a smoke test (§9).
   clients:
-    tests: [test/clients/files.sh, test/clients/rename.sh, test/clients/s3.sh]
-    cmd: "{test} {mount} {bucket}"     # s3.sh sees a block reach the bucket; the others take the mount alone
-    fixture: { profile: badger-s3, smb: { mount: true } }
+    tests: [test/clients/files.sh, test/clients/rename.sh]
+    cmd: "{test} {mount}"
+    fixture: { profile: badger, smb: { mount: true } }   # until dt serves an S3 profile (§4.3)
     needs: [linux, root, smb-client]
+    known: test/clients/known.yaml
     tier: merge                         # after each merge, on every branch tests.yml runs; macOS and Windows nightly
     options:                            # hosted macOS runners have no Docker, and Windows runners run Windows containers only, so no S3 there
       smb21:                            # SMB 2.1, Windows 7's newest, from a real client: Linux's, asked for it
-        fixture: { profile: badger-s3, smb: { mount: true, dialect: "2.1" } }
+        fixture: { profile: badger, smb: { mount: true, dialect: "2.1" } }
         tier: nightly
+      s3:
+        tests: [test/clients/s3.sh]
+        cmd: "{test} {mount} {bucket}"  # it sees a block reach the bucket
+        fixture: { profile: badger-s3, smb: { mount: true } }
       macos:
         tests: [test/clients/files.sh, test/clients/xattr.sh]
         cmd: "{test} {mount}"
@@ -1054,6 +1059,8 @@ Kerberos option, which ran on `memory`, move to it. The `clients` suite runs `ba
 its macOS and Windows options stay on `memory`, since their hosted runners can't run Localstack.
 Until a share can have a remote store, `dt` can't set up a `badger-s3` one, so a suite turned on
 before that has a `badger` cell too, the only one CI runs. It goes once a `badger-s3` cell runs.
+`clients`'s own cells are on `badger` until then, with the test that reads the bucket in an option
+of its own, `clients/s3`.
 
 **Blocking and non-blocking.** Within a tier, a suite or option with `blocking: false` runs and is
 reported, with its new failures annotated on the PR, but never fails the gate, and the gate doesn't

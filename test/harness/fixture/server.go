@@ -118,6 +118,9 @@ func Start(ctx context.Context, f registry.Fixture, bin, out string, w io.Writer
 	if err == nil && f.NFS.Mounts() {
 		err = s.mountShare(ctx, s.server, f.NFS)
 	}
+	if err == nil && f.SMB.Mount {
+		err = s.mountSMB(ctx, s.server, s.userPassword)
+	}
 	if err != nil {
 		_ = s.Stop()
 		return nil, err
@@ -683,14 +686,15 @@ const writableRoot = "0777"
 // mounts the share, or reaches over Kerberos a share dt does not mount, since
 // a new share's root is otherwise owned by nobody at 0755 and those callers
 // could create nothing at it; and owned by user, the ID of {user}, on a shares
-// file's shares, so {user} writes at its root. The default root otherwise.
+// file's shares and on one dt mounts over SMB, as {user}, so {user} writes at
+// its root. The default root otherwise.
 //
 // ponytail: makes it world-writable as knfsd's export directory is, since the
 // suites' callers are several users; give it an owner instead once a suite
 // needs a root that refuses some caller.
 func shareRoot(f registry.Fixture, user string) *apiv1.ShareRoot {
 	var root apiv1.ShareRoot
-	if f.Shares != "" {
+	if f.Shares != "" || f.SMB.Mount {
 		root.Owner = user
 	}
 	if slices.Contains(f.Users, "self") || f.Kerberos && f.NFS.Serves() && !f.NFS.Mounts() {
