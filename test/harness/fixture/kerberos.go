@@ -24,7 +24,7 @@ const Realm = "DITTOFS.TEST"
 const KDCImage = "dittofs-dt-kdc"
 
 // kdc is a fixture's KDC: a container on the server's network that holds the
-// server's principals and {user}'s, with {password}.
+// server's principals, and {user}'s and {user2}'s, with {password}.
 type kdc struct {
 	name   string // the container's
 	dir    string // where it writes the server's keytab, krb5.conf and {user}'s ticket cache
@@ -91,7 +91,7 @@ func startKDC(ctx context.Context, dir, host, password string, port int, out str
 	k.client = needs.Command(context.Background(), "docker", "run", "--rm", "--name", k.name, "--network", Network(), "-v", dir+":/keytabs",
 		"-e", "KRB5_REALM="+Realm, "-e", "KDC_HOST=127.0.0.1", "-e", "KDC_PORT="+strconv.Itoa(port),
 		"-e", "DITTOFS_SPN="+strings.Join(principals(host), " "), "-e", "DITTOFS_UID="+strconv.Itoa(os.Getuid()), "-e", "DITTOFS_GID="+strconv.Itoa(os.Getgid()),
-		"-e", "USER_PRINCIPAL="+User, "-e", "USER_PASSWORD", KDCImage)
+		"-e", "USER_PRINCIPAL="+User+" "+User2, "-e", "USER_PASSWORD", KDCImage)
 	k.client.Env = append(k.client.Env, "USER_PASSWORD="+password)
 	k.client.Stdout, k.client.Stderr = k.log, k.log
 	if err := k.client.Start(); err != nil {

@@ -118,14 +118,18 @@ if [ ! -f /var/lib/krb5kdc/principal ]; then
     chown "$DITTOFS_UID:$DITTOFS_GID" "$keytab"
     chmod 0400 "$keytab"
 
-    log "Adding user principal $USER_PRINCIPAL@$REALM"
-    # Pipe the password via stdin rather than embedding it in -q. This
-    # avoids kadmin argument parsing issues if the password contains
-    # whitespace or shell metacharacters, and keeps the plaintext off
-    # kadmin's command history / trace logs.
-    printf 'addprinc -pw %s %s@%s\n' \
-        "$USER_PASSWORD" "$USER_PRINCIPAL" "$REALM" \
-        | kadmin.local > /dev/null
+    # USER_PRINCIPAL names one user, or several separated by spaces, all with
+    # USER_PASSWORD.
+    for user in $USER_PRINCIPAL; do
+        log "Adding user principal $user@$REALM"
+        # Pipe the password via stdin rather than embedding it in -q. This
+        # avoids kadmin argument parsing issues if the password contains
+        # whitespace or shell metacharacters, and keeps the plaintext off
+        # kadmin's command history / trace logs.
+        printf 'addprinc -pw %s %s@%s\n' \
+            "$USER_PASSWORD" "$user" "$REALM" \
+            | kadmin.local > /dev/null
+    done
 fi
 
 log "Starting krb5kdc on port $KDC_PORT..."

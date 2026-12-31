@@ -48,10 +48,10 @@ func buildKDC(t *testing.T) context.Context {
 // cifs/ and nfs/ of the host it is given, as klist reads the keytab back;
 // ticket puts {user}'s ticket in the cache kerberosPlaceholders names, owned
 // by the user dt runs as, which klist reads; a wrong password gets no ticket
-// and fails, so a fixture that cannot get one fails its setup; and stop
-// removes the KDC's container. Catches the cifs/ principal alone, a cache
-// written where the cell doesn't look or that the cell's user can't read,
-// and a kinit failure taken for a ticket.
+// and fails, so a fixture that cannot get one fails its setup; {user2} gets
+// one with the same password; and stop removes the KDC's container. Catches
+// the cifs/ principal alone, a cache written where the cell doesn't look or
+// that the cell's user can't read, and a kinit failure taken for a ticket.
 func TestKDC(t *testing.T) {
 	ctx := buildKDC(t)
 	port, err := freePort()
@@ -102,6 +102,12 @@ func TestKDC(t *testing.T) {
 	tickets := inKDC("klist", "-c", "FILE:/keytabs/"+filepath.Base(cache))
 	if want := "Default principal: " + User + "@" + Realm; !strings.Contains(tickets, want) {
 		t.Errorf("klist -c of {user}'s cache:\n%s\nwant %q", tickets, want)
+	}
+
+	kinit := exec.CommandContext(ctx, "docker", "exec", "-i", k.name, "kinit", "-c", "FILE:/tmp/user2", User2+"@"+Realm)
+	kinit.Stdin = strings.NewReader(password + "\n")
+	if got, err := kinit.CombinedOutput(); err != nil {
+		t.Errorf("a ticket for %s with {password}: %v\n%s", User2, err, got)
 	}
 
 	k.stop()
