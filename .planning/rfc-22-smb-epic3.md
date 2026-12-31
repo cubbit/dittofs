@@ -69,7 +69,7 @@ The rules are those of [the SMB plan's §1.5](rfc-22-smb-plan.md#15-general-rule
 | R2 | An SMB1 `NEGOTIATE` naming `SMB 2.???` gets the SMB2 multi-protocol response; one that does not, `SMB 2.002` alone included, is closed. | MUST | RFC 22 §3.1 | T3.1, T3.2 |
 | R3 | A client offering only SMB 2.0.2 is answered `STATUS_NOT_SUPPORTED`. | MUST | RFC 22 §3.1, §17 S1 | T3.2 |
 | R4 | `Capabilities` holds exactly §3.1's table for the dialect; an "if asked" bit only when the request sets it. | MUST | RFC 22 §3.1 | T3.2 |
-| R5 | On 3.1.1 the server takes the first of its own order the client offers: SHA-512; AES-256-GCM, AES-128-GCM, AES-256-CCM, AES-128-CCM; AES-GMAC, AES-CMAC. 3.0, 3.0.2 and a 3.1.1 client that sends no signing context sign with AES-CMAC; 3.0 and 3.0.2 encrypt with AES-128-CCM. 2.1 signs with HMAC-SHA256. | MUST | RFC 22 §3.2; MS-SMB2 3.1.4.1, 3.1.4.3 | T3.1, T3.2, T3.3, T3.4 |
+| R5 | On 3.1.1 the server takes the first of its own order the client offers: SHA-512; AES-128-GCM, AES-256-GCM, AES-128-CCM, AES-256-CCM; AES-GMAC, AES-CMAC. 3.0, 3.0.2 and a 3.1.1 client that sends no signing context sign with AES-CMAC; 3.0 and 3.0.2 encrypt with AES-128-CCM. 2.1 signs with HMAC-SHA256. | MUST | RFC 22 §3.2; MS-SMB2 3.1.4.1, 3.1.4.3 | T3.1, T3.2, T3.3, T3.4 |
 | R6 | The netname context is read and not checked; compression, RDMA transform and transport capabilities are not offered. | MUST NOT | RFC 22 §3.2 | T3.1, T3.2 |
 | R7 | Every `NEGOTIATE` response sets `SMB2_NEGOTIATE_SIGNING_REQUIRED`. | MUST | RFC 22 §4.1 | T3.2 |
 | R8 | `MaxReadSize`, `MaxWriteSize` and `MaxTransactSize` are 8 MiB. | bound | RFC 22 §3.3 | T3.2 |
@@ -286,7 +286,7 @@ In the order of their dependencies; the ids are the SMB plan's and are kept.
   - A related member whose state holds no session, as after a `CANCEL` in its chain, leaves `Route` with the session, its `FileId` table and the tree `Unwrap` checked (unit): catches a missing session refused as a mismatch, or a tree left empty, which refuses a related `CREATE`.
   - A related member whose tree another request has disconnected, on a row that needs a tree (unit): catches `STATUS_ACCESS_DENIED` in place of `STATUS_NETWORK_NAME_DELETED`.
   - A signed, plain, asynchronous `CANCEL` on a tree that requires encryption (unit): catches a tree requirement read from a header that names no tree.
-  - A 3.0 and a 3.0.2 connection seal with AES-128-CCM (unit): catches AES-256-GCM, the head of the server's order, taken when nothing is offered.
+  - A 3.0 and a 3.0.2 connection seal with AES-128-CCM (unit): catches AES-128-GCM, the head of the server's order, taken when nothing is offered.
   - Native fuzz of the transform header: catches an over-read of a forged length.
   - Concurrent sealing from two connections of one session, before and after a re-authentication, under `-race` (unit): catches a counter kept per connection, which random fill would hide from a test that only looks for a repeat.
   - Two 3.0 sessions over one session key, with a seeded random source per session (unit): catches a sequence that starts at zero.

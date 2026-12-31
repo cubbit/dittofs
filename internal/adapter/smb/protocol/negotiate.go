@@ -68,8 +68,13 @@ const (
 )
 
 // The server's order of preference on 3.1.1 (RFC 22 §3.2).
+//
+// decision: an AES-128 cipher comes before the AES-256 one of its mode, since Linux's
+// client derives its signing key at 256 bits once an AES-256 cipher is chosen, where the
+// key is of 128, and no mount of its own then passes its first signature. Overturned
+// once the kernels in use derive it right.
 var (
-	cipherOrder  = []Cipher{CipherAES256GCM, CipherAES128GCM, CipherAES256CCM, CipherAES128CCM}
+	cipherOrder  = []Cipher{CipherAES128GCM, CipherAES256GCM, CipherAES128CCM, CipherAES256CCM}
 	signingOrder = []SigningAlg{SigningAESGMAC, SigningAESCMAC}
 )
 

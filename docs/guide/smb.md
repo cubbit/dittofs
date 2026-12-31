@@ -310,10 +310,10 @@ TLS. See [Security: SMB encryption](security.md#smb-encryption).
 |--------|---------------------|
 | AES-128-CCM | SMB 3.0, 3.0.2 |
 | AES-128-GCM | SMB 3.1.1 |
-| AES-256-CCM, AES-256-GCM | When the client prefers them |
+| AES-256-CCM, AES-256-GCM | When the client offers no AES-128 cipher of that mode |
 
-For SMB 3.1.1, DittoFS prefers AES-256-GCM, then AES-256-CCM, then the AES-128
-ciphers.
+For SMB 3.1.1, DittoFS prefers AES-128-GCM, then AES-256-GCM, AES-128-CCM and
+AES-256-CCM. It takes the first one that the client also offers.
 
 ### Server-wide mode (released server)
 
