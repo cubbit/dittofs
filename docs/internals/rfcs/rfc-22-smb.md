@@ -3260,6 +3260,13 @@ open inside it.
   > request ([RFC 20 §4.3](rfc-20-adapters.md#4.3%20A%20handler%20makes%20at%20most%20one%20mutating%20call)),
   > which could take the name and give nothing back. Overturned by a client that
   > sets it.
+
+  > decision: a link of a file marked for deletion succeeds, and so does one
+  > through a named stream's open, where MS-FSA 2.1.5.15.7 refuses both: the
+  > service's `Link` is told of no open. The cost: a file marked for deletion
+  > lives on under the new name after its last close, and a link asked of a
+  > stream names the whole file. Overturned by a client seen to need either
+  > refusal, once `Link` takes the open as `Rename` does.
 - A directory with an open file or directory directly inside it cannot be
   renamed or deleted. RFC 14 refuses it with `ErrShareViolation`
   ([RFC 14 §9.5](rfc-14-open-state.md#9.5%20Open%20children%20refuse%20an%20SMB%20rename%20or%20delete%20of%20their%20directory)),
