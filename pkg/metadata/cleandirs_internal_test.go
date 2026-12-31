@@ -55,7 +55,7 @@ var dirReads = map[string]dirRead{
 		return l.File, err
 	},
 	"Named": func(ctx context.Context, s *Store, _ entity.Identity, root, _ entity.Handle) (entity.File, error) {
-		d, _, err := s.Namespace().Named(ctx, root, []byte("d"))
+		_, d, _, err := s.Namespace().Named(ctx, root, []byte("d"))
 		return d, err
 	},
 	"EntriesPlus": func(ctx context.Context, s *Store, id entity.Identity, root, _ entity.Handle) (entity.File, error) {
@@ -118,7 +118,7 @@ func cleanReadSkips(t *testing.T, read dirRead) {
 		t.Fatal(err)
 	}
 	// The first name read loads the share's name rules, which is not d's.
-	if _, found, err := reopened.Namespace().Named(ctx, root, []byte("none")); err != nil || found {
+	if _, _, found, err := reopened.Namespace().Named(ctx, root, []byte("none")); err != nil || found {
 		t.Fatalf("Named of a missing name: found %v, %v; want not found", found, err)
 	}
 	first, firstReads := get(reopened)

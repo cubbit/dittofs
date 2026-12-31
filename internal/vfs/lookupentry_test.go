@@ -120,7 +120,7 @@ func TestLookupEntryAnswersAStagedWrite(t *testing.T) {
 
 // LookupEntry needs the listing's right on the directory, not Lookup's: a
 // caller with traverse alone is refused, and one with list alone gets the
-// name and number alone, as ReadDir answers each.
+// name, type and number alone, as ReadDir answers each.
 func TestLookupEntryIsAuthorisedAsAListing(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
@@ -146,7 +146,7 @@ func TestLookupEntryIsAuthorisedAsAListing(t *testing.T) {
 		e, err := n.LookupEntry(ctx, bob, list, []byte("f"), want)
 		n.must(t, err)
 		if e.Handle != nil || e.File != nil || !reflect.DeepEqual(e, p.Entries[0]) {
-			t.Errorf("bob's LookupEntry asking %v in the 0744 directory = %+v, want ReadDir's %+v, the name and number alone", want, e, p.Entries[0])
+			t.Errorf("bob's LookupEntry asking %v in the 0744 directory = %+v, want ReadDir's %+v, the name, type and number alone", want, e, p.Entries[0])
 		}
 	}
 	out := proven(n.fs.Admin.Principal, outside)

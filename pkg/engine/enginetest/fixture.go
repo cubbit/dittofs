@@ -543,7 +543,7 @@ func (f *Fixture) HoldBatches() {
 	f.batches.Store(&batchHold{release: make(chan struct{}), held: make(chan struct{})})
 }
 
-// HoldBetweenBatches holds the removal loop after the first batch of the next
+// HoldBetweenBatches holds the removal queue after the first batch of the next
 // clone's phase 2 has committed and before the second starts, until release
 // is called; entered is closed once the first batch has committed. It holds
 // one batch boundary only, after any hold HoldBatches set is released. Like
@@ -585,7 +585,7 @@ func (f *Fixture) WaitBatches(n int) {
 		select {
 		case <-f.ended:
 		case <-f.t.Context().Done():
-			f.t.Fatal("fixture: the removal loop ran fewer batches than the test waited for")
+			f.t.Fatal("fixture: the removal queue ran fewer batches than the test waited for")
 		}
 	}
 }
@@ -1812,11 +1812,16 @@ type fencedContent struct {
 	crashed *atomic.Bool
 }
 
-func (c fencedContent) Resume(ctx context.Context, share entity.ShareID, file entity.FileID) (bool, error) {
+func (c fencedContent) Resume(
+	ctx context.Context,
+	share entity.ShareID,
+	file entity.FileID,
+	held entity.JournalVersion,
+) (bool, error) {
 	if c.crashed.Load() {
 		return false, errCrashed
 	}
-	return c.Content.Resume(ctx, share, file)
+	return c.Content.Resume(ctx, share, file, held)
 }
 
 func (c fencedContent) PruneRemovals(ctx context.Context, share entity.ShareID, file entity.FileID, atOrBelow entity.JournalVersion) error {

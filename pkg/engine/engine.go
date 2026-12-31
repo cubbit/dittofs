@@ -99,7 +99,9 @@ type Engine struct {
 	closing     *closeRun     // the Close running, or the last one
 	ended       chan struct{} // closed, and replaced, each time a lifecycle call ends
 	opened      atomic.Uint64 // the bindings made so far, which Close undoes in reverse
-	cloning     sync.WaitGroup
+	// cloning holds the goroutine of every clone, which Close shuts and joins:
+	// a gate for the reason filling is one.
+	cloning gate
 
 	// doneMu is held for a change of done only, never with an entry's lock
 	// held, nor taken while it is held.
@@ -119,7 +121,6 @@ type Engine struct {
 	beforeTake      atomic.Pointer[func()]                          // a test's seam: run before each take of a group commit's loop
 	fullChecked     atomic.Pointer[func()]                          // a test's seam: run each time a group commit's loop judged journal_full's room
 	fullJudging     atomic.Pointer[func()]                          // a test's seam: run between a judge's reads and its verdict
-	removalArm      atomic.Pointer[func()]                          // a test's seam: run between the removal loop's read of the clock and its timer's arm
 	afterRegister   func() error                                    // a test's hook: run once a clone's registrations are installed; an error stops the clone there
 	awaiting        func()                                          // a test's hook: run by AwaitClones once it has read the clones it waits for
 
@@ -182,7 +183,8 @@ type Engine struct {
 	// work is a test's hooks on the work queues.
 	work workHooks
 	// queueWaits times every post to a journal's work queue (area
-	// work_queue), as each waits for its scheduler's lock.
+	// work_queue), as each waits for its scheduler's lock, and the waits for
+	// the lock of its removal lists.
 	queueWaits lockWaits
 
 	// workTotals, when set, is the total of each source of the work queues
@@ -487,7 +489,7 @@ func (e *Engine) publishStart(
 // publishOpened makes what start steps 1 to 5 left of one device the
 // engine's: the shares served join the table, the journal joins its journals
 // beside the other devices', the device's health replaces what it was, and the
-// removals found are posted to their loops, as is the rebuild of each clone.
+// removals found, the rebuild of each clone among them, are posted.
 // It is Start's last step for each device and a late attach's, and the caller
 // holds mu.
 func (e *Engine) publishOpened(o *opened) {
@@ -536,14 +538,18 @@ func (e *Engine) publishOpened(o *opened) {
 		delete(e.owed, o.dir)
 	}
 
-	// The removals are posted once the table is published, and the loop runs
-	// them on its own goroutine, so Start never waits for a batch.
+	// The removals are posted once the table is published, and run on other
+	// goroutines, so Start never waits for a batch.
 	for _, q := range o.removals {
-		q.b.gc.removals.enqueue(q.it)
+		q.post()
 	}
 
-	for _, run := range o.rebuilt {
-		run()
+	if o.journal != nil {
+		for _, b := range o.table {
+			if !b.removed {
+				b.gc.queue.index(b)
+			}
+		}
 	}
 }
 
@@ -646,11 +652,12 @@ func (e *Engine) startOver(
 //
 // It is a read: of the engine's locks it takes only the lifecycle mutex,
 // which no content call takes, the condition set's, which is held for no
-// call but a condition's log line, each removal loop's, held for no run and no store call (a log
-// write can make either of the last two wait), the unread raise times' and the group commits'
-// table's, held for no call, and each work scheduler's, held for no Rebuild and no Run;
-// it reads the share table and the counters without a lock and makes no I/O beyond each
-// journal's Stats. While a journal counts a suspect segment it also walks the journal's
+// call but a condition's log line, each journal's removal lists', held for no
+// run and no store call (a log write can make either of the last two wait), the
+// unread raise times' and the group commits' table's, held for no call, and
+// each work scheduler's, held for no Rebuild and no Run; it reads the share
+// table and the counters without a lock and makes no I/O beyond each journal's
+// Stats. While a journal counts a suspect segment it also walks the journal's
 // segment listing, whose rows take each durability stream's mutex.
 //
 // ponytail: the walk lists every segment to find the suspect ones. Add a journal
@@ -830,11 +837,8 @@ func (e *Engine) counters(s *Stats, table bindings) {
 		s.FillDeclines = map[string]int64{declinedLowWater: lw, declinedScan: sc, declinedBound: bd}
 	}
 
-	s.WorkQueueLockWaits = Series{
-		Count: e.queueWaits.count.Load(),
-		Total: time.Duration(e.queueWaits.total.Load()),
-	}
-	s.FileStateLockWaits = Series{Count: e.files.waits.count.Load(), Total: time.Duration(e.files.waits.total.Load())}
+	s.FileStateLockWaits = e.files.waits.series()
+	s.WorkQueueLockWaits = e.queueWaits.series()
 	for id, b := range table {
 		if b.holdsNoJournal() || b.flow == nil {
 			continue
@@ -851,12 +855,15 @@ func (e *Engine) counters(s *Stats, table bindings) {
 		}
 		seen[b.gc] = true
 		for r, name := range runResultNames {
-			s.RemovalRuns[name] += b.gc.removals.runs[r].Load()
+			if q := b.gc.queue; q != nil {
+				s.RemovalRuns[name] += q.removals.runs[r].Load()
+			}
 		}
 
-		for id, f := range b.gc.removals.byShare() {
+		for id, f := range b.gc.queue.removalFiguresOf() {
 			sh := s.Shares[id]
-			sh.RemovalsPending, sh.OldestRemoval = f.pending, f.oldest
+			sh.RemovalsPending += f.pending
+			sh.OldestRemoval = max(sh.OldestRemoval, f.oldest)
 			s.Shares[id] = sh
 			s.RemovalsPending += f.pending
 			s.OldestRemoval = max(s.OldestRemoval, f.oldest)

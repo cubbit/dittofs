@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -15,11 +16,11 @@ import (
 // clone marker (step 3); after, from the clone removal the store holds not
 // done (step 4). Both of its registrations are installed before Start
 // publishes the share table, so no call reaches either extent before the
-// clone is done, and its work is posted to the destination journal's loop
-// once Start has published it. It is one of the running clones, which a
+// clone is done, and its work is listed for the destination journal's
+// removal source once Start has published it. It is one of the running clones, which a
 // retry of it joins, and counts as work of both shares until it
 // ends, so an Unbind of either waits for it, its wait for the source's shard
-// included, which only Close cancels. A rebuilt clone ends at its loop's end,
+// included, which only Close cancels. A rebuilt clone ends when Close ends the lists,
 // leaving the marker or the removal record for the next start, as a live
 // clone's retry does.
 
@@ -48,12 +49,15 @@ func (e *Engine) rebuildRun(o *opened, db *binding, dst entity.FileID, spec jour
 		src:  entity.FileID(spec.Src.Bytes()),
 		dst:  dst,
 		spec: spec,
+		free: func() {}, // its room is taken as it is posted, its journal having no queue before
 		done: make(chan struct{}),
 	}
 	c.rs = &reg{Extent: entity.Extent{Offset: spec.SrcOff, Length: spec.Len}, run: c}
 	c.rd = &reg{Extent: entity.Extent{Offset: spec.DstOff, Length: spec.Len}, dst: true, run: c} // a retry of the clone joins it
-	c.req = cloneRequest{srcShare: entity.ShareID(spec.SrcShare), dstShare: db.share.ID, src: c.src, dst: dst,
-		ext: vfserr.Extent{SrcOff: spec.SrcOff, DstOff: spec.DstOff, Len: spec.Len}}
+	c.req = cloneRequest{
+		srcShare: entity.ShareID(spec.SrcShare), dstShare: db.share.ID, src: c.src, dst: dst,
+		ext: vfserr.Extent{SrcOff: spec.SrcOff, DstOff: spec.DstOff, Len: spec.Len},
+	}
 
 	c.enterShares() // the bindings are this start's: no Unbind has shut either gate
 
@@ -80,7 +84,7 @@ func (e *Engine) rebuildRun(o *opened, db *binding, dst entity.FileID, spec jour
 // taken and its entry given the clone's operation at v, each copy the journal
 // holds inside the destination extent, which the clone keeps, and each write
 // outside it, which phase 1 commits with the clone; then the clone's copies,
-// sync and phase 1 run from the destination journal's loop, as a live
+// sync and phase 1 run from the destination's removal runs, as a live
 // clone's retry does, making and reserving only the copies not kept.
 //
 // ponytail: a write the journal holds above the marker, outside the
@@ -130,8 +134,10 @@ func (e *Engine) rebuildMarker(ctx context.Context, o *opened, b *binding, f ent
 		// A write's recorded modification time of 0 leaves Modify alone, as
 		// one suspended through its open does, a rebuilt clone's copies
 		// included.
-		fe.insert(pendingOp{version: s.version, kind: opWrite, extent: s.extent, at: r.at,
-			setsMtime: s.mtime != 0, lost: s.lost, over: s.over, copy: copied})
+		fe.insert(pendingOp{
+			version: s.version, kind: opWrite, extent: s.extent, at: r.at,
+			setsMtime: s.mtime != 0, lost: s.lost, over: s.over, copy: copied,
+		})
 		inserted = append(inserted, s.version)
 
 		if copied {
@@ -141,7 +147,7 @@ func (e *Engine) rebuildMarker(ctx context.Context, o *opened, b *binding, f ent
 	}
 	e.files.unlock(f, fe)
 
-	o.removals = append(o.removals, queuedRemoval{b: b, it: e.cloneItem(c, r)})
+	o.removals = append(o.removals, queuedRemoval{b: b, c: c, o: e.cloneItem(c, r)})
 	e.d.Logger.Info("clone rebuilt at start from its journal marker",
 		"src", c.src, "dst", f, "kept", len(c.kept))
 
@@ -151,10 +157,12 @@ func (e *Engine) rebuildMarker(ctx context.Context, o *opened, b *binding, f ent
 // keptRuns is the source extents a copy s the journal holds covers: the
 // copy's extent but its lost runs, moved to the source's offsets.
 func keptRuns(s replayStep, spec journal.CloneSpec) []journal.Extent {
-	held := []journal.Held{{Extent: s.extent}}
-	for _, l := range s.lost {
-		held = uncovered(held, []journal.Extent{{Off: l.Offset, Len: l.Length}})
+	lost := make([]journal.Extent, len(s.lost))
+	for i, l := range s.lost {
+		lost[i] = journal.Extent{Off: l.Offset, Len: l.Length}
 	}
+
+	held := uncovered([]journal.Held{{Extent: s.extent}}, merged(lost))
 
 	out := make([]journal.Extent, len(held))
 	for i, h := range held {
@@ -164,13 +172,64 @@ func keptRuns(s replayStep, spec journal.CloneSpec) []journal.Extent {
 	return out
 }
 
-// uncovered is runs with every byte kept covers cut out.
-func uncovered(runs []journal.Held, kept []journal.Extent) []journal.Held {
-	for _, k := range kept {
-		runs = cutOut(runs, k, func(journal.Held) bool { return true })
+// merged is xs, sorted in place, with those that touch or overlap joined.
+func merged(xs []journal.Extent) []journal.Extent {
+	slices.SortFunc(xs, func(a, b journal.Extent) int {
+		return cmp.Compare(a.Off, b.Off)
+	})
+
+	out := xs[:0]
+
+	for _, x := range xs {
+		if n := len(out); n > 0 && x.Off <= opEnd(out[n-1]) {
+			out[n-1].Len = max(opEnd(out[n-1]), opEnd(x)) - out[n-1].Off
+			continue
+		}
+
+		out = append(out, x)
 	}
 
-	return runs
+	return out
+}
+
+// uncovered is runs with every byte kept covers cut out, in one pass over
+// both: runs in offset order, kept as merged leaves it.
+func uncovered(runs []journal.Held, kept []journal.Extent) []journal.Held {
+	if len(kept) == 0 {
+		return runs
+	}
+
+	var left []journal.Held
+
+	next := 0
+
+	for _, h := range runs {
+		off, end := h.Extent.Off, opEnd(h.Extent)
+
+		for next < len(kept) && opEnd(kept[next]) <= off {
+			next++
+		}
+
+		for _, k := range kept[next:] {
+			if k.Off >= end {
+				break
+			}
+
+			if off < k.Off {
+				x := journal.Extent{Off: off, Len: k.Off - off}
+				left = append(left, journal.Held{Extent: x, Version: h.Version})
+			}
+
+			off = opEnd(k)
+		}
+
+		if off < end {
+			x := journal.Extent{Off: off, Len: end - off}
+			left = append(left, journal.Held{Extent: x, Version: h.Version})
+		}
+	}
+
+	return left
 }
 
 // cutOut is runs with k cut out of each run cuts reports true for, the
@@ -228,80 +287,46 @@ func (e *Engine) rebuildRemoval(o *opened, b *binding, f entity.FileID, u entity
 		return err
 	}
 
-	r := &removal{b: b, f: f, x: c.rd.Extent, kind: entity.RemoveClone,
-		v: journal.VersionFromBytes(u.Version), at: e.d.Clock.Now()}
-	it := e.clonePhase2(c, r)
-
-	o.rebuilt = append(o.rebuilt, func() {
-		e.cloning.Add(1)
-
-		go func() {
-			defer e.cloning.Done()
-
-			e.awaitServed(c, it)
-		}()
+	r := &removal{
+		b: b, f: f, x: c.rd.Extent, kind: entity.RemoveClone,
+		v: journal.VersionFromBytes(u.Version), at: e.d.Clock.Now(),
+	}
+	o.removals = append(o.removals, queuedRemoval{
+		b: b,
+		c: c,
+		o: e.awaitingServed(c, e.clonePhase2(c, r)),
 	})
 	e.d.Logger.Info("clone rebuilt at start from its removal record", "src", c.src, "dst", f)
 
 	return nil
 }
 
-// awaitServed waits, on its own goroutine, until open state serves the
-// rebuilt clone's source shard, then posts it, its phase 2, to the
-// destination journal's loop, so the loop never holds the wait. The wait runs
-// in rounds of the loop's backoff; after five it is removal_stalled for the
-// destination, cleared once the shard is served. An Unbind of either share
-// waits it out; the loop's end ends the clone, leaving its removal for the
-// next start, and Close joins the goroutine (e.cloning), so no end runs after
-// Close returned.
-func (e *Engine) awaitServed(c *cloneRun, it *loopItem) {
-	l := c.db.gc.removals
-	it.since = e.d.Clock.Elapsed()
+// awaitingServed is o, the phase 2 of a clone rebuilt from its removal record,
+// held back until open state serves the source's shard. Each run asks once,
+// within the conflict bound, so clones waiting for their shards give the
+// source's runs back between two tries; the fifth in a row raises
+// removal_stalled for the destination, cleared once the shard is served. Close
+// ends the clone, leaving its removal for the next start.
+func (e *Engine) awaitingServed(c *cloneRun, o *obligation) *obligation {
+	o.why = "waiting for its source shard"
+	phase2, served := o.run, false
 
-	for rounds := 1; ; rounds++ {
-		err := e.servedRound(l.ctx, c.sb.share.Shard)
-		if err == nil {
-			break
+	o.run = func(ctx context.Context) answer {
+		if served {
+			return phase2(ctx)
 		}
 
-		if l.ctx.Err() != nil {
-			l.waiting(it, false, "")
-			it.end()
+		rctx, cancel := e.bounded(ctx)
+		defer cancel()
 
-			return
+		if err := e.d.Holds.Served(rctx, c.sb.share.Shard); err != nil {
+			return itemRetry
 		}
 
-		if rounds == stallAfter {
-			l.waiting(it, true, "waiting for its source shard")
-		}
+		o.why, served = "", true
+
+		return itemAdvanced
 	}
 
-	l.waiting(it, false, "")
-	l.enqueue(it)
-}
-
-// servedRound is one round of awaitServed: Holds.Served for shard s, cut
-// at the loop's backoff on the engine's clock or at ctx's end. A refusal
-// before the round's end waits the round out, so a Served that answers at
-// once is not asked again in a busy loop.
-func (e *Engine) servedRound(ctx context.Context, s entity.ShardID) error {
-	rctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	tick := e.d.Clock.After(loopBackoff)
-
-	go func() {
-		select {
-		case <-tick:
-			cancel()
-		case <-rctx.Done():
-		}
-	}()
-
-	err := e.d.Holds.Served(rctx, s)
-	if err != nil {
-		<-rctx.Done() // the round's end, or ctx's
-	}
-
-	return err
+	return o
 }

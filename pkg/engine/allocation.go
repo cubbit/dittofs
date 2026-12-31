@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -101,12 +100,12 @@ func (e *Engine) spanFrom(ctx context.Context, s entity.ShareID, f entity.FileID
 		} else {
 			a.segs = []seg{{off: cursor, end: end, hole: hole}}
 		}
-		// Only [cursor, min(end, stop)) is read back below: the runs are
-		// painted within it alone, the end of file followed whole.
+		// Only [cursor, min(end, stop)) is read back below: strokes are
+		// kept within it alone, the end of file followed whole.
 		a.lo, a.hi = cursor, min(end, stop)
-		// The operations are applied in place under the entry's lock, which
-		// a write takes too: a pass costs a walk of the entry, allocating
-		// only the few runs the window holds.
+		// The operations are walked in place under the entry's lock, which
+		// a write takes too: under it a pass only notes what each paints in
+		// the window, and settle works the runs out once it is released.
 		//
 		// ponytail: every pending operation of the file is walked on each
 		// pass, though only those over the window paint, so a write's charge
@@ -123,6 +122,7 @@ func (e *Engine) spanFrom(ctx context.Context, s entity.ShareID, f entity.FileID
 		if e.files.removals.Load() != gen {
 			continue // an operation committed mid-pass: read both again
 		}
+		a.settle()
 		at, h, ok := a.classAt(cursor)
 		if !ok {
 			return span(off, cursor, class == 1), nil
@@ -165,16 +165,23 @@ type seg struct {
 	sp       entity.Span
 }
 
-// allocation is what a file holds within the window [lo, hi): runs of hole
-// and data, and where the file ends, which is followed outside the window too.
-type allocation struct {
-	segs   []seg
-	spare  []seg // the runs paint last replaced, reused as its next output
-	eof    int64 // math.MaxInt64: past every run here
-	lo, hi int64 // the window paint keeps runs in
+// stroke is an extent an operation makes all hole or all data.
+type stroke struct {
+	off, end int64
+	hole     bool
 }
 
-// apply paints op over the runs: a write makes data, extending the file and
+// allocation is what a file holds within the window [lo, hi): runs of hole
+// and data, and where the file ends, which is followed outside the window too.
+// The operations applied show in segs once settle has run.
+type allocation struct {
+	segs    []seg    // in offset order, none overlapping
+	strokes []stroke // what the operations applied paint over segs, oldest first
+	eof     int64    // math.MaxInt64: past every run here
+	lo, hi  int64    // the window paint keeps strokes in
+}
+
+// apply notes what op paints over the runs: a write makes data, extending the file and
 // leaving a hole between its end and the write; a deallocate makes a hole
 // within the file; a truncate moves the end of file, a hole filling any
 // extension; a clone's journal step makes its extent a hole, extending the
@@ -216,33 +223,82 @@ func opEnd(x journal.Extent) int64 {
 	return entity.Extent{Offset: x.Off, Length: x.Len}.End()
 }
 
-// paint makes [o, e) all of one class, within the window. A run it splits
-// keeps its store span whole; Read clips a carved piece's Ref to the piece.
+// paint makes [o, e) all of one class, within the window, over what earlier
+// calls painted. It drops the latest strokes it hides whole, so overwrites of
+// one extent keep one stroke.
 func (a *allocation) paint(o, e int64, hole bool) {
 	o, e = max(o, a.lo), min(e, a.hi)
 	if o >= e {
 		return
 	}
-	out := a.spare[:0]
+	n := len(a.strokes)
+	for n > 0 && o <= a.strokes[n-1].off && a.strokes[n-1].end <= e {
+		n--
+	}
+	a.strokes = append(a.strokes[:n], stroke{off: o, end: e, hole: hole})
+}
+
+// settle paints the strokes over segs, in O(n log n) of the two together. The
+// ends of both cut the window into cells, each of one class; the strokes go
+// newest first, each taking the cells no newer one took. A run a stroke splits
+// keeps its store span whole; Read clips a carved piece's Ref to the piece.
+func (a *allocation) settle() {
+	if len(a.strokes) == 0 {
+		return
+	}
+	cuts := make([]int64, 0, 2*(len(a.strokes)+len(a.segs)))
+	for _, p := range a.strokes {
+		cuts = append(cuts, p.off, p.end)
+	}
 	for _, s := range a.segs {
-		if s.end <= o || s.off >= e {
-			out = append(out, s)
-			continue
+		cuts = append(cuts, s.off, s.end)
+	}
+	slices.Sort(cuts)
+	cuts = slices.Compact(cuts)
+
+	// next leads from a cell to the first one at or after it that no stroke
+	// took: a cell not taken leads to itself.
+	next := make([]int, len(cuts))
+	for i := range next {
+		next[i] = i
+	}
+	free := func(i int) int {
+		for next[i] != i {
+			next[i] = next[next[i]]
+			i = next[i]
 		}
-		if s.off < o {
-			l := s
-			l.end = o
-			out = append(out, l)
-		}
-		if s.end > e {
-			r := s
-			r.off = e
-			out = append(out, r)
+		return i
+	}
+	took := make([]int, len(cuts)) // by cell, the stroke that took it, counted from 1
+	for k, p := range slices.Backward(a.strokes) {
+		i, _ := slices.BinarySearch(cuts, p.off)
+		for i = free(i); cuts[i] < p.end; i = free(i) {
+			took[i] = k + 1
+			next[i] = i + 1
 		}
 	}
-	out = append(out, seg{off: o, end: e, hole: hole})
-	slices.SortFunc(out, func(x, y seg) int { return cmp.Compare(x.off, y.off) })
-	a.segs, a.spare = out, a.segs
+
+	out := make([]seg, 0, len(cuts)-1)
+	under := a.segs // the runs that end past the cell
+	last := 0       // the stroke that took the cell before
+	for i, k := range took[:len(took)-1] {
+		off, end := cuts[i], cuts[i+1]
+		for len(under) > 0 && under[0].end <= off {
+			under = under[1:]
+		}
+		switch {
+		case k != 0 && k == last:
+			out[len(out)-1].end = end
+		case k != 0:
+			out = append(out, seg{off: off, end: end, hole: a.strokes[k-1].hole})
+		case len(under) > 0 && under[0].off <= off:
+			s := under[0]
+			s.off, s.end = off, end
+			out = append(out, s)
+		}
+		last = k
+	}
+	a.segs, a.strokes = out, nil
 }
 
 // classAt is the run holding at, before the end of file: its index, and

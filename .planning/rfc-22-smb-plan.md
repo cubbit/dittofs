@@ -105,8 +105,9 @@ and E5 to E8, for sign-in (§3.2).
   context; RFC 21's plan's T2.4 changes `vfstest.Mutations` to keep each call's
   reference and answer. T2.1, T5.3, T5.4, T5.7, T6.5, T12.2 and T12.4.
 - **A6. RFC 22 §12.1, §16.5 and §18, RFC 14 §9.4 and L36, RFC 17 §5.4: the service refuses a
-  stream's rename and disposition.** The adapter checks no `DELETE` for either: a rename or a
-  disposition through a named stream's open is one call through that open, `Rename` or `SetAttr`,
+  stream's rename and disposition.** The adapter refuses an open without `DELETE` first, for
+  either: a rename or a disposition through a named stream's open is one call through that open,
+  `Rename` or `SetAttr`,
   which the service refuses `ErrAccess` when the open holds no `DELETE` and `ErrInvalid` when it
   does, answered `STATUS_NOT_SUPPORTED` by a new §16.5 row, which an RFC 20 §4.5 table can hold
   only once plan gap 6 settles. A rename whose target names a stream is refused from the request

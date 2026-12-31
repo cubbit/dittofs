@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"runtime"
 	"slices"
 	"sync"
@@ -718,10 +719,11 @@ func TestOnlyTheLastNameMakesTheOpensDurable(t *testing.T) {
 	}
 }
 
-// A caller who may list a directory but not traverse it gets its names and
-// numbers alone from ReadDir, no handle and no File, whichever of the two it
-// asks for, so no entry hands them what Lookup refuses; the number is the
-// file's, as POSIX readdir gives d_ino without search permission.
+// A caller who may list a directory but not traverse it gets its names, numbers
+// and types alone from ReadDir, no handle and no File, whichever of the two it
+// asks for, so no entry hands them what Lookup refuses; the number and the type
+// are the file's, as POSIX readdir gives d_ino and d_type without search
+// permission.
 func TestReadDirWithoutTraverseListsNamesAlone(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
@@ -743,6 +745,38 @@ func TestReadDirWithoutTraverseListsNamesAlone(t *testing.T) {
 		}
 		if got := p.Entries[0].Number; got != secret.File.Number {
 			t.Errorf("bob's ReadDir asking %v numbered secret %d, want its file's %d", want, got, secret.File.Number)
+		}
+		if got := p.Entries[0].Type; got != entity.Regular {
+			t.Errorf("bob's ReadDir asking %v typed secret %v, want a regular file", want, got)
+		}
+	}
+}
+
+// Every entry has its file's type, asked or not, and a symlink's File is what
+// GetAttr answers but for the target, which a listing leaves out.
+func TestAListedSymlinkHasItsTypeAndNoTarget(t *testing.T) {
+	n := newNames(t)
+	ctx := t.Context()
+	link, err := n.Create(ctx, n.admin, n.fs.Root, []byte("l"), vfs.CreateArgs{Kind: vfs.CreateSymlink, Target: []byte("a/target")})
+	n.must(t, err)
+	want, err := n.GetAttr(ctx, n.admin, link.Handle)
+	n.must(t, err)
+	if string(want.Target) != "a/target" {
+		t.Fatalf("GetAttr's target is %q", want.Target)
+	}
+	want.Target = nil
+	for _, fields := range allFields {
+		p, err := n.ReadDir(ctx, n.admin, n.fs.Root, 0, 0, fields)
+		n.must(t, err)
+		e, err := n.LookupEntry(ctx, n.admin, n.fs.Root, []byte("l"), fields)
+		n.must(t, err)
+		for _, e := range append(p.Entries, e) {
+			if e.Type != entity.Symlink {
+				t.Errorf("asking %v, the link's type is %v", fields, e.Type)
+			}
+			if fields&vfs.EntryFile != 0 && !reflect.DeepEqual(*e.File, want) {
+				t.Errorf("asking %v, the link's File is %+v, want %+v", fields, *e.File, want)
+			}
 		}
 	}
 }
@@ -781,7 +815,8 @@ func TestARenameBetweenTwoNamesOfOneFileLeavesItsOpensAlone(t *testing.T) {
 // A rename that changes nothing, of a directory or a file onto its own name
 // or of a file onto another of its names, answers each directory's WCC with
 // a Before, equal to its After and to the directory as it was, so a client
-// sees no change (RFC 8881 section 18.26.3).
+// sees no change (RFC 8881 section 18.26.3). Only the last leaves the file a name
+// that is not the one asked for, and says so.
 func TestARenameThatChangesNothingAnswersAnUnchangedWCC(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
@@ -790,16 +825,22 @@ func TestARenameThatChangesNothingAnswersAnUnchangedWCC(t *testing.T) {
 	f := n.create(t, n.admin, root, "file", vfs.CreateRegular)
 	_, err := n.Link(ctx, n.admin, root, []byte("link"), f.Handle)
 	n.must(t, err)
-	for _, c := range []struct{ name, from, to string }{
-		{"a directory onto itself", "dir", "dir"},
-		{"a file onto itself", "file", "file"},
-		{"a file onto its hard link", "file", "link"},
+	for _, c := range []struct {
+		name, from, to string
+		kept           bool
+	}{
+		{"a directory onto itself", "dir", "dir", false},
+		{"a file onto itself", "file", "file", false},
+		{"a file onto its hard link", "file", "link", true},
 	} {
 		was, err := n.GetAttr(ctx, n.admin, root)
 		n.must(t, err)
 		r, err := n.Rename(ctx, n.admin, vfs.Target{H: root}, []byte(c.from), root, []byte(c.to), false)
 		if err != nil {
 			t.Fatalf("rename %s: %v", c.name, err)
+		}
+		if r.Kept != c.kept {
+			t.Errorf("rename %s: Kept is %t, want %t", c.name, r.Kept, c.kept)
 		}
 		for side, w := range map[string]vfs.WCC{"source": r.From, "target": r.To} {
 			if w.Before == nil {
@@ -903,6 +944,32 @@ func TestACaseOnlyRenameIsNotRefusedAsAReplace(t *testing.T) {
 	}
 	if got := n.list(t, n.admin, root, 0, 0); !slices.Equal(got, []string{"foo"}) {
 		t.Errorf("the listing after the respelling: %q, want [foo]", got)
+	}
+}
+
+// On a share whose names fold, a rename that names an entry by the new
+// spelling already, in the call or through an open made by it, respells the
+// entry, whose stored name is another (a comparison with the name the caller
+// gave answers success and leaves README).
+func TestARenameToTheSpellingTheCallerGaveRespellsTheEntry(t *testing.T) {
+	for name, rename := range map[string]func(d *deleter) error{
+		"by name": func(d *deleter) error {
+			return errOf(d.Rename(t.Context(), d.pc, vfs.Target{H: d.dir}, []byte("readme"), d.dir, []byte("readme"), true))
+		},
+		"through an open": func(d *deleter) error {
+			return d.renamed(t.Context(), d.opened(t, "readme", entity.Delete), "readme")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := deleterOver(t, newFoldNames(t))
+			d.create(t, d.admin, d.dir, "README", vfs.CreateRegular)
+			if err := rename(d); err != nil {
+				t.Fatalf("rename readme to readme: %v", err)
+			}
+			if got := d.list(t, d.admin, d.dir, 0, 0); !slices.Equal(got, []string{"readme"}) {
+				t.Errorf("the listing after the rename: %q, want [readme]", got)
+			}
+		})
 	}
 }
 

@@ -98,7 +98,7 @@ func (h *Handlers) create(ctx context.Context, r *core.Request, a createRequest)
 		case req.RefuseSymlink && errors.Is(err, &vfs.TypeError{Err: vfs.ErrInvalid, Symlink: true}):
 			err = &symlinkError{target: res.File.Target, before: len(path.dirs)}
 		case len(path.dirs) > 0 && errors.Is(err, vfs.ErrStale):
-			err = errPathNotFound // a directory the walk found, removed since
+			err = h.removedSince(ctx, r.Call, t.Root)
 		}
 		return stopped(s, a.Name, err)
 	}

@@ -82,10 +82,10 @@ func (fs *Filesystem) Lookup(ctx context.Context, c vfs.Call, dir vfs.Handle, na
 // present throughout is listed once, before or after it. The caller needs
 // list on dir; an entry's handle and File are filled only for a caller who
 // may also traverse it, as Lookup would refuse them the same, and a caller
-// who may not gets names and numbers alone, each number the one its entry
-// row carries. Each File is joined with the engine's overlay, as GetAttr's.
-// An entry listing hides from the caller is left out and does not count
-// toward max.
+// who may not gets names, types and numbers alone, each type and number the
+// one its entry row carries. Each File is joined with the engine's overlay, as
+// GetAttr's. An entry listing hides from the caller is left out and does not
+// count toward max.
 //
 // ponytail: a page reads past every hidden entry until it is full or dir
 // ends, so one call may read a whole directory of them. End a page early,
@@ -207,11 +207,12 @@ func (fs *Filesystem) page(ctx context.Context, a *admitted, dir vfs.Handle, row
 			page.EOF = false
 			break
 		}
-		e := vfs.DirEntry{Name: l.Entry.Name, Cursor: vfs.Cursor(l.Cookie), Number: l.Entry.Number}
+		e := vfs.DirEntry{Name: l.Entry.Name, Cursor: vfs.Cursor(l.Cookie), Number: l.Entry.Number, Type: l.Entry.Type}
 		if want&vfs.EntryHandle != 0 {
 			e.Handle = entity.NewHandle(a.share.ID, l.Entry.Child)
 		}
 		if want&vfs.EntryFile != 0 {
+			l.File.Target = nil // which GetAttr of the link tells, not a listing
 			files = append(files, l.File)
 		}
 		page.Entries = append(page.Entries, e)
@@ -682,6 +683,15 @@ func (fs *Filesystem) renameLocked(ctx context.Context, a *admitted, c vfs.Call,
 			return vfs.RenameResult{}, false, vfs.ErrAccess
 		}
 	}
+	if dst != nil && same && bytes.Equal(fromName, toName) {
+		// The caller may have named the entry by the new spelling already, so
+		// whether this respells it is for the stored one to say.
+		e, _, found, err := fs.meta.Namespace().Named(ctx, from.H, fromName)
+		if err != nil || !found {
+			return vfs.RenameResult{}, err == nil, storeErr(err)
+		}
+		fromName = e.Name
+	}
 	var r vfs.RenameResult
 	if dst != nil && !replaces && (!same || bytes.Equal(fromName, toName)) {
 		// Two names of one file, or one name to itself: the store changes
@@ -699,6 +709,7 @@ func (fs *Filesystem) renameLocked(ctx context.Context, a *admitted, c vfs.Call,
 		// held it unchanged, so a client sees the rename changed nothing.
 		r.From.After, r.To.After = fs.attrs(ctx, a, from.H), fs.attrs(ctx, a, to)
 		r.From.Before, r.To.Before = new(r.From.After), new(r.To.After)
+		r.Kept = !same
 		return r, false, nil
 	}
 	if _, err := fs.addable(ctx, a, c, vfs.OpRename, to, toName, addRight(src.Type), &r.To); err != nil {
@@ -990,7 +1001,7 @@ func (fs *Filesystem) entryIf(ctx context.Context, a *admitted, dir vfs.Handle, 
 // name names in dir, nil where it names nothing, for a caller that looked
 // the name up through entryIf already, or has it from an open or its mark.
 func (fs *Filesystem) named(ctx context.Context, dir vfs.Handle, name []byte) (*vfs.File, error) {
-	f, found, err := fs.meta.Namespace().Named(ctx, dir, name)
+	_, f, found, err := fs.meta.Namespace().Named(ctx, dir, name)
 	switch err = storeErr(err); {
 	case errors.Is(err, vfs.ErrNotFound) || err == nil && !found:
 		return nil, nil

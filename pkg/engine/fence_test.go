@@ -433,7 +433,7 @@ func TestSelfFenceOnARetriedRaise(t *testing.T) {
 	}
 }
 
-// The removal loop's prune, a retrying owner's, failing for 31 s fences the
+// The removal queue's prune, a retrying owner's, failing for 31 s fences the
 // node: the content view New wires counts toward the fence.
 func TestSelfFenceOnAFailingPrune(t *testing.T) {
 	u := newFenceUnit(t)
@@ -463,18 +463,22 @@ func TestSelfFenceCountsAnAdvancedPhase2AsACommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "a failed phase 2 run", func() bool { return runs()["error"] > 0 })
-	eventually(t, "the removal loop waits on its backoff", func() bool { return u.e.LoopParked(u.share.ID) })
+	eventually(t, "the removal queue waits on its backoff", func() bool {
+		return u.e.LoopParked(u.share.ID)
+	})
 	u.clock.Advance(20 * time.Second)
-	eventually(t, "a second failed phase 2 run", func() bool { return runs()["error"] > 1 })
-	// The next run, a second on, commits its first batch and fails its second.
+	eventually(t, "a second failed phase 2 run, in backoff", func() bool {
+		return u.e.LoopParked(u.share.ID) && runs()["error"] > 1
+	})
+	// The next run, within 4 s, commits its first batch and fails its second.
 	u.fault(t, removalSet(2, 0, errInjected))
-	eventually(t, "the removal loop waits on its backoff", func() bool { return u.e.LoopParked(u.share.ID) })
-	u.clock.Advance(time.Second)
-	eventually(t, "an advanced phase 2 run", func() bool { return runs()["advanced"] == 1 })
-	eventually(t, "the removal loop waits on its backoff", func() bool { return u.e.LoopParked(u.share.ID) })
+	u.clock.Advance(4 * time.Second)
+	eventually(t, "an advanced phase 2 run, then one in backoff", func() bool {
+		return u.e.LoopParked(u.share.ID) && runs()["advanced"] == 1
+	})
 	u.clock.Advance(29 * time.Second)
 	if c, ok := u.nodeFenced(); ok {
-		t.Fatalf("fenced 29 s after a phase 2 run committed a batch, 50 s after the truncate: %v", c)
+		t.Fatalf("fenced 29 s after a run committed a batch, 53 s after the truncate: %v", c)
 	}
 	u.clock.Advance(2 * time.Second)
 	if _, ok := u.nodeFenced(); !ok {
@@ -1165,7 +1169,7 @@ func TestSelfFenceNotOnAnUndecodableRecordAfterAStoreErrorCommitted(t *testing.T
 // writes refused with an error of the store's own, a's on a ref record that
 // does not decode. With nothing else written, the node fences 30 s after the
 // first failed run. Letting a's failure clear x's at the store, as the
-// removal loop is one owner for both, fences nothing here.
+// removal work is one owner for both, fences nothing here.
 func TestSelfFenceOnARemovalFailingAtTheStoreBesideAnUndecodableRecord(t *testing.T) {
 	u := newFenceUnit(t)
 	a, x, b := u.create(t, "a"), u.create(t, "x"), u.create(t, "b")
@@ -1197,10 +1201,99 @@ func TestSelfFenceOnARemovalFailingAtTheStoreBesideAnUndecodableRecord(t *testin
 	}
 }
 
+// A node fenced by a removal's failures alone takes writes again within ten
+// seconds of its store's healing: no other write runs, so only the removal's
+// next try lifts the fence, and the wait before it must not grow as long as an
+// offload's.
+func TestAHealedStoreSoonLiftsTheFenceARemovalRaised(t *testing.T) {
+	u := newFenceUnit(t)
+	x, b := u.create(t, "x"), u.create(t, "b")
+	u.write(t, x, 0, fill(16, 'a'))
+
+	if err := u.e.CommitExistence(t.Context(), u.share.ID, x); err != nil {
+		t.Fatal(err)
+	}
+
+	u.fault(t, sim.Rule{
+		Op:     kvtest.OpDelete,
+		Key:    "F‖*‖rm‖*",
+		Action: sim.FaultAction{Err: syscall.ENOSPC},
+	})
+
+	if err := u.e.Truncate(t.Context(), u.share.ID, x, 0); err != nil {
+		t.Fatalf("the truncate's phase 1: %v", err)
+	}
+
+	// After seven failures an offload's wait has reached its cap, and 40 s on
+	// the node fences.
+	for s := 0; s < 40 || u.e.Stats().RemovalRuns["error"] < 7; s++ {
+		u.advanceInSteps(t, time.Second)
+	}
+
+	if _, err := u.tryWrite(b); !fenced(err) {
+		t.Fatalf("a write into the outage: %v, want ErrDelay(DelayCommit)", err)
+	}
+
+	u.faults.SetFault(nil)
+
+	for range 10 {
+		u.advanceInSteps(t, time.Second)
+	}
+
+	if _, err := u.tryWrite(b); err != nil {
+		t.Errorf("a write 10s after the store healed: %v, want it acknowledged", err)
+	}
+}
+
+// A single store failure fences no node, even of a removal that conflicts put
+// at its longest wait: its next try comes well before the fence's 30 s.
+func TestOneStoreFailureAfterConflictsFencesNothing(t *testing.T) {
+	const conflicts = 5
+
+	var tries atomic.Int64
+
+	u := &fenceUnit{logs: newLogRecorder()}
+	u.unit = newUnit(t, onResume(func(
+		ctx context.Context, next heldResume, s entity.ShareID, f entity.FileID,
+	) (bool, error) {
+		switch n := tries.Add(1); {
+		case n <= conflicts:
+			return false, metadata.ErrConflict
+		case n == conflicts+1:
+			return false, syscall.ENOSPC
+		}
+
+		return next.Resume(ctx, s, f)
+	}))
+
+	x, b := u.create(t, "x"), u.create(t, "b")
+	u.write(t, x, 0, fill(16, 'a'))
+
+	if err := u.e.CommitExistence(t.Context(), u.share.ID, x); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := u.e.Truncate(t.Context(), u.share.ID, x, 0); err != nil {
+		t.Fatalf("the truncate's phase 1: %v", err)
+	}
+
+	for s := 0; tries.Load() < conflicts+2; s++ {
+		u.advanceInSteps(t, time.Second)
+
+		if c, ok := u.nodeFenced(); ok {
+			t.Fatalf("node_fenced raised %d s on, after %d tries: %+v", s, tries.Load(), c)
+		}
+	}
+
+	if _, err := u.tryWrite(b); err != nil {
+		t.Errorf("a write once the removal ran: %v, want it acknowledged", err)
+	}
+}
+
 // A truncate whose phase 2 Resume finishes and whose prune then fails at the
 // store, its removal record's delete refused, at every retry: the node fences
 // 31 s on. Each retry's Resume finds no removal left and writes nothing;
-// counting it as a commit restarts the fence's clock every second and never
+// counting it as a commit restarts the fence's clock at each one and never
 // fences. Once the store heals and the prune commits, nothing is outstanding
 // or failing, and a quiet node acknowledges a write 31 s later.
 func TestSelfFenceOnARemovalWhosePruneFailsAtTheStore(t *testing.T) {
@@ -1226,7 +1319,7 @@ func TestSelfFenceOnARemovalWhosePruneFailsAtTheStore(t *testing.T) {
 
 	u.faults.SetFault(nil)
 	u.until(t, "the prune commits", func() bool { return u.e.Stats().RemovalRuns["done"] == 1 })
-	eventually(t, "the removal loop idle", func() bool { return u.e.LoopParked(u.share.ID) })
+	eventually(t, "the removal queue idle", func() bool { return u.e.LoopParked(u.share.ID) })
 	if n, failing := u.e.FenceBusy(); n != 0 || failing {
 		t.Errorf("once the removal finished: %d outstanding, failing %v; want 0 and false", n, failing)
 	}
@@ -1248,18 +1341,22 @@ func TestSelfFenceCountsAPhase2ThatCommitsEveryBatchAsACommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "a failed phase 2 run", func() bool { return runs()["error"] > 0 })
-	eventually(t, "the removal loop waits on its backoff", func() bool { return u.e.LoopParked(u.share.ID) })
+	eventually(t, "the removal queue waits on its backoff", func() bool {
+		return u.e.LoopParked(u.share.ID)
+	})
 	u.clock.Advance(20 * time.Second)
-	eventually(t, "a second failed phase 2 run", func() bool { return runs()["error"] > 1 })
-	// The next run, a second on, commits every batch; its prune fails at the store.
+	eventually(t, "a second failed phase 2 run, in backoff", func() bool {
+		return u.e.LoopParked(u.share.ID) && runs()["error"] > 1
+	})
+	// The next run, within 4 s, commits every batch; its prune fails at the store.
 	u.fault(t, sim.Rule{Op: kvtest.OpDelete, Key: "F‖*‖rm‖*", Action: sim.FaultAction{Err: syscall.ENOSPC}})
-	eventually(t, "the removal loop waits on its backoff", func() bool { return u.e.LoopParked(u.share.ID) })
-	u.clock.Advance(time.Second)
-	eventually(t, "an advanced phase 2 run", func() bool { return runs()["advanced"] == 1 })
-	eventually(t, "the removal loop waits on its backoff", func() bool { return u.e.LoopParked(u.share.ID) })
+	u.clock.Advance(4 * time.Second)
+	eventually(t, "an advanced phase 2 run, then one in backoff", func() bool {
+		return u.e.LoopParked(u.share.ID) && runs()["advanced"] == 1
+	})
 	u.clock.Advance(29 * time.Second)
 	if c, ok := u.nodeFenced(); ok {
-		t.Fatalf("fenced 29 s after a Resume committed every batch, 50 s after the truncate: %v", c)
+		t.Fatalf("fenced 29 s after a Resume committed every batch, 53 s after the truncate: %v", c)
 	}
 	u.clock.Advance(2 * time.Second)
 	if _, ok := u.nodeFenced(); !ok {
@@ -1430,10 +1527,10 @@ func TestSelfFenceNotOnAFileTheGroupCommitDropped(t *testing.T) {
 	}
 }
 
-// A removal loop item whose last attempt failed at the store and which then
-// finishes leaves the loop's failing set: the loop retries it no more, so a
+// A removal queue item whose last attempt failed at the store and which then
+// finishes leaves the queue's failing set: the queue retries it no more, so a
 // quiet node does not fence a minute later.
-func TestSelfFenceNotOnARemovalTheLoopFinished(t *testing.T) {
+func TestSelfFenceNotOnARemovalThatFinished(t *testing.T) {
 	u := newFenceUnit(t)
 	a := u.create(t, "a")
 	u.fault(t, everyUpdate(sim.FaultAction{Err: errInjected}))
@@ -1445,9 +1542,12 @@ func TestSelfFenceNotOnARemovalTheLoopFinished(t *testing.T) {
 	if err := <-ran; !errors.Is(err, errInjected) {
 		t.Fatalf("the item's prune over a failing store: %v, want the injected failure", err)
 	}
-	eventually(t, "the removal loop idle after the item", func() bool { return u.e.LoopParked(u.share.ID) })
+
+	eventually(t, "the removal queue idle after the item", func() bool {
+		return u.e.LoopParked(u.share.ID)
+	})
 	if _, failing := u.e.FenceBusy(); failing {
-		t.Error("removal loop failing at the store after its item finished, want not failing")
+		t.Error("removal work failing at the store after its item finished, want not failing")
 	}
 	u.clock.Advance(time.Minute)
 	if c, ok := u.nodeFenced(); ok {

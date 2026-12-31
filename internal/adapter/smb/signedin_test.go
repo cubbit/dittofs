@@ -220,10 +220,9 @@ type fileID [16]byte
 // chained is the FileId of the member before, which a related request names.
 var chained = fileID(bytes.Repeat([]byte{0xFF}, 16))
 
-// connect connects a tree to share, which the requests after it are on.
-func (c *signedIn) connect(share string) *protocol.Tree {
-	c.t.Helper()
-	const ( // MS-SMB2 2.2.9
+// treeConnect is a TREE_CONNECT to share, written from MS-SMB2 2.2.9.
+func treeConnect(share string) message {
+	const (
 		structureSize = 9
 		pathOffsetAt  = 4
 		pathLengthAt  = 6
@@ -234,7 +233,13 @@ func (c *signedIn) connect(share string) *protocol.Tree {
 	binary.LittleEndian.PutUint16(b, structureSize)
 	binary.LittleEndian.PutUint16(b[pathOffsetAt:], headerLen+fixed)
 	binary.LittleEndian.PutUint16(b[pathLengthAt:], uint16(len(path)))
-	r := c.ask(message{cmdTreeConnect, append(b, path...)})
+	return message{cmdTreeConnect, append(b, path...)}
+}
+
+// connect connects a tree to share, which the requests after it are on.
+func (c *signedIn) connect(share string) *protocol.Tree {
+	c.t.Helper()
+	r := c.ask(treeConnect(share))
 	tree, ok := c.held.Load().Session.Trees.Get(uint32(r.async >> 32)) // the sync form's TreeId
 	if r.status != statusOK || !ok {
 		c.t.Fatalf("a TREE_CONNECT to %s is answered %#x on tree %d", share, r.status, r.async>>32)

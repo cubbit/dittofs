@@ -191,6 +191,11 @@ func TestARefusedDeviceLeavesTheOtherServing(t *testing.T) {
 		f.Clock.Advance(retryEvery)
 		time.Sleep(10 * time.Millisecond) // a polling loop's pause: the retry runs on its own goroutine
 	}
+	// The retry publishes its shares before it adds them to the work queue,
+	// and a Bind during the add may answer ErrDelay(DelayConflict).
+	eventually(t, "the refused device's share is in its journal's work queue", func() bool {
+		return f.E.InWorkQueueForTest(f.Share.ID)
+	})
 	bindNow(t, f, f.Share)
 	if got := f.E.Stats().Shares[f.Share.ID]; got.Device != f.Dir || got.Refused != nil {
 		t.Errorf("the late-attached share's stats are %+v, want device %s and no refusal", got, f.Dir)

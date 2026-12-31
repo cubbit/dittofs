@@ -213,8 +213,8 @@ func TestNegotiateAnswersContexts(t *testing.T) {
 		{"every context a client sends", []negotiateContext{
 			signing(0, 1, 2), other(5, "o\x00t\x00h\x00e\x00r\x00"), encryption(1, 2, 3, 4), other(3, "compression"),
 			other(6, "tls"), other(7, "rdma"), preauth(1), other(0x0100, "posix"), other(0x0100, "posix"),
-		}, []negotiateContext{preauth(1), encryption(4), signing(2)}},
-		{"a cipher and an algorithm the server prefers less", []negotiateContext{preauth(1), encryption(1, 3), signing(0, 1)}, []negotiateContext{preauth(1), encryption(3), signing(1)}},
+		}, []negotiateContext{preauth(1), encryption(2), signing(2)}},
+		{"a cipher and an algorithm the server prefers less", []negotiateContext{preauth(1), encryption(3, 1), signing(0, 1)}, []negotiateContext{preauth(1), encryption(1), signing(1)}},
 		{"nothing in common but the hash", []negotiateContext{preauth(1), encryption(0x0104, 9), signing(0, 0x0102)}, []negotiateContext{preauth(1), encryption(0), signing(1)}},
 		{"no cipher named", []negotiateContext{preauth(1), encryption()}, []negotiateContext{preauth(1), encryption(0)}},
 		{"a netname of 1044 bytes", []negotiateContext{preauth(1), other(5, string(make([]byte, 1044)))}, []negotiateContext{preauth(1)}},

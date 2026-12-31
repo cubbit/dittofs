@@ -283,8 +283,9 @@ type Open struct {
 	Access       vfs.Access
 	WriteThrough bool
 	LockReplay   bool
-	// Path is the path the CREATE named, as its client spelled it: relative to
-	// the share, with no backslash before it, and empty for the share's root.
+	// Path is the path the CREATE, or a rename through the open since, named, as
+	// its client spelled it: relative to the share, with no backslash before it,
+	// and empty for the share's root.
 	Path string
 	// LastEA is the name of the last extended attribute the open's scan of them
 	// has answered, nil before the first, and goes for MS-SMB2 3.3.5.20.1's
@@ -300,6 +301,8 @@ type Open struct {
 	SequentialOnly bool
 	// Directory and Symlink are the type of the open's file, which never changes.
 	Directory, Symlink bool
+	// Listing is the enumeration of a directory's open, which Add makes.
+	Listing *Listing
 
 	cost *resources.Reservation // what Path is charged, one for every copy; nil: nothing
 }
@@ -339,11 +342,12 @@ type FileIDs struct {
 	trees map[uint32]struct{}
 }
 
-// Reserve is the open a CREATE of path is about to make, of which only Path is
-// set, once the path is charged to the connection-state pool (RFC 24 §4.5): a
-// client chooses it, up to 64 KiB of UTF-16, which is up to 96 KiB of the UTF-8
-// it is kept and charged as. A pool with no room is a vfs.Delay of
-// DelayResources, so a CREATE is refused before it opens anything.
+// Reserve is the open a CREATE of path is about to make, or a rename to path to
+// change, of which only Path is set, once the path is charged to the
+// connection-state pool (RFC 24 §4.5): a client chooses it, up to 64 KiB of
+// UTF-16, which is up to 96 KiB of the UTF-8 it is kept and charged as. A pool
+// with no room is a vfs.Delay of DelayResources, so a CREATE is refused before
+// it opens anything.
 func (f *FileIDs) Reserve(path string) (Open, error) {
 	if f.pool == nil || path == "" {
 		return Open{Path: path}, nil
@@ -385,6 +389,9 @@ func (f *FileIDs) Add(open Open) (wire.FileID, error) {
 	}
 	f.last++
 	open.ID = wire.FileID{Persistent: persistent, Volatile: f.last}
+	if open.Directory {
+		open.Listing = newListing()
+	}
 	if f.opens == nil {
 		f.opens = map[uint64]Open{}
 	}
@@ -434,9 +441,11 @@ func (f *FileIDs) GetAcrossTrees(id wire.FileID) (Open, bool) {
 // one. change runs under the table's lock: it sets fields and calls nothing
 // that waits or reaches the table, and it leaves ID, Tree, Ref and Path alone.
 //
-// ponytail: Path keeps the name the open was made by, so a file renamed since
-// is queried under its old one. Charge the new path here once a rename through
-// the open sets it.
+// ponytail: only Renamed sets Path, for the open a rename came through, so a file
+// renamed through another open, over NFS or with a directory above it is queried
+// under its old name. Two renames sent at once through one open may reach Renamed in
+// the other order than the service made them, which leaves the open the older name.
+// Ask the service for a file's path once it answers one.
 func (f *FileIDs) Change(tree uint32, id wire.FileID, change func(*Open)) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -446,6 +455,23 @@ func (f *FileIDs) Change(tree uint32, id wire.FileID, change func(*Open)) bool {
 		f.opens[id.Volatile] = o
 	}
 	return ok
+}
+
+// Renamed gives the open Get finds the path of moved, which Reserve answered for
+// the path a rename through that open took, and its charge in place of the old
+// one's, and reports whether it did. Where there is none, or the session has
+// ended and given back its charges, moved is the caller's to release.
+func (f *FileIDs) Renamed(tree uint32, id wire.FileID, moved Open) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	o, ok := f.findOn(tree, id)
+	if !ok || f.trees == nil {
+		return false
+	}
+	o.Release()
+	o.Path, o.cost = moved.Path, moved.cost
+	f.opens[id.Volatile] = o
+	return true
 }
 
 // Remove drops id's open, comparing both halves of id. It takes no tree, so

@@ -368,7 +368,7 @@ A client's first request (`NEGOTIATE`) lists the protocol versions (dialects)
 it speaks and, from 3.1.1, the signing and encryption algorithms it supports;
 the server picks one of each, and which to offer is its choice. We serve the
 SMB 2 and 3 dialects supported Windows releases use, refuse older ones, and
-prefer the strongest algorithms.
+prefer the strongest algorithms that clients in use handle correctly (§3.2).
 
 ### 3.1 Dialects
 
@@ -436,11 +436,23 @@ takes the first of its own order that the client also offers:
 
 - protecting the negotiation (preauthentication integrity): SHA-512, the only
   one defined;
-- encryption: AES-256-GCM, AES-128-GCM, AES-256-CCM, AES-128-CCM;
+- encryption: AES-128-GCM, AES-256-GCM, AES-128-CCM, AES-256-CCM;
 - signing: AES-GMAC, AES-CMAC; HMAC-SHA256 on 2.1;
 - the server name the client meant (netname context): read, not checked;
 - **not offered**: compression, the RDMA transform, and the transport
   capabilities context that signals QUIC.
+
+> decision: an AES-128 cipher comes before the AES-256 one of its mode. The
+> cipher is chosen for every 3.1.1 connection, encrypted or not, and Linux's
+> client, which offers both, derives its signing key with a length of 256 bits
+> once it is an AES-256 one, where a signing key is of 128: its signatures are
+> then wrong and its mount is refused. A client that offers AES-256 alone gets
+> it, though a Linux one set to do so is still refused. MS-SMB2 3.1.4.2 read
+> literally gives the signing key 256 bits too; it stays at 128, as other
+> implementations have it. AES-128 first is also the default of Windows and of
+> Samba. The cost: clients that offer both encrypt with 128-bit keys. Overturned
+> by a setting that names the ciphers, or by a client that must have AES-256 and
+> offers both.
 
 A 3.1.1 client that offers no cipher the server shares gets no encryption, and
 cannot reach a share that requires it ([§5.1](#5.1%20Share%20flags)).
@@ -2477,8 +2489,10 @@ them (MS-SMB2 3.3.5.20.1): `STATUS_BUFFER_OVERFLOW` where some are left,
 and `STATUS_NO_EAS_ON_FILE` where the file has none. An entry counts at most
 65,535 bytes of value, so a longer one, which NFS may set, is left out of the
 list, and a query that names it is `STATUS_EA_TOO_LARGE`. `EaSize` is the length
-of the full query's answer, from the lengths alone. A query reads the values it
-answers and no other, with `XattrValues`, once the memory they take is charged
+of the full query's answer, from the lengths alone; a directory's listing, which
+would need a call for each entry to tell it, has 0 there, or a reparse point's
+tag in a class with no other field for it (MS-FSCC 2.4). A query reads the values
+it answers and no other, with `XattrValues`, once the memory they take is charged
 ([RFC 24 §3.3](rfc-24-resources.md#3.3%20Reply%3A%20charged%20before%20the%20call%2C%20and%20the%20call%20waits)).
 The open keeps the last name it was answered, so an attribute set or removed
 between two queries moves no other. Two names
@@ -2975,17 +2989,17 @@ A Windows file can carry named alternate data streams beside its main content.
   stream's `CREATE` asking `DELETE` is `STATUS_NOT_SUPPORTED`, answered from
   the request before open state is called; without `DELETE` it is answered as
   on any file. `FileDispositionInformation` or `FileDispositionInformationEx`
-  through a stream's open is one `SetAttr` through that open, and the adapter
-  checks no access: the service refuses it as
+  through a stream's open that holds no `DELETE` is refused by the adapter, as
+  on any file. Through one that does it is one `SetAttr` through that open, which
+  the service refuses as
   [RFC 17 §5.4](rfc-17-vfs.md#5.4%20Remove%20and%20rename) says. That
   `ErrInvalid` is answered `STATUS_NOT_SUPPORTED` (§16.5), not as a malformed
   request, since the request is valid and declined, as an open by file ID is
   (§16.3).
 - A named stream is not renamed. `FileRenameInformation` through a stream's
-  open is one `Rename` with that open as `from.Open`, and the adapter checks
-  no access: the service refuses it `ErrAccess` when the open holds no
-  `DELETE`, as on any file, and `ErrInvalid` when it does, answered
-  `STATUS_NOT_SUPPORTED` (§16.5;
+  open that holds no `DELETE` is refused by the adapter, as on any file. Through
+  one that does it is one `Rename` with that open as `from.Open`, which the
+  service refuses `ErrInvalid`, answered `STATUS_NOT_SUPPORTED` (§16.5;
   [RFC 17 §5.4](rfc-17-vfs.md#5.4%20Remove%20and%20rename)). A rename
   target is parsed by the rules above, by the code that parses a `CREATE`'s
   path, so `b::$DATA` is `b`. One whose target
@@ -3032,7 +3046,9 @@ On the first query of an enumeration an empty pattern is `*`. A later query
 keeps the pattern the enumeration has, and takes a new one only when it
 restarts the scan (MS-FSA 2.1.5.6.3). `.` and `..`, which no directory stores, are answered
 as a scan answers them. On either path, a FileId whose granted access lacks
-`FILE_LIST_DIRECTORY` is `STATUS_ACCESS_DENIED`.
+`FILE_LIST_DIRECTORY` is `STATUS_ACCESS_DENIED`. A scan reads the directory a
+page at a time, and charges what a page's entries take before it reads them
+([RFC 24 §3.3](rfc-24-resources.md#3.3%20Reply%3A%20charged%20before%20the%20call%2C%20and%20the%20call%20waits)).
 
 **A pattern with a wildcard** is matched by the adapter against each name as
 SMB shows it (§12.3), both folded by the share's rule, `Capabilities.Fold`
@@ -3047,9 +3063,34 @@ allows them. `..` is left out for a caller its `Lookup` refuses `ErrAccess`,
 one who may list the directory and not traverse it, as over NFSv3
 ([RFC 21 Appendix D](rfc-21-nfs.md#Appendix%20D%20%E2%80%94%20requests%20and%20the%20service%20calls%20they%20make)).
 
+A pattern with a wildcard matches either as `.` (MS-FSA 2.1.5.6.3).
+
 > decision: `ReadDir` does not return `.` and `..`. Returning them would give
 > every protocol two entries that have no cursor, and NFSv4 lists neither.
 > Overturned if the two reads show in a profile of small listings.
+
+**What a reply holds.** An enumeration belongs to its open, and queries of one
+open take turns, so each entry is answered once. `SMB2_RESTART_SCANS` and
+`SMB2_REOPEN` both start it over; `SMB2_INDEX_SPECIFIED` and `FileIndex` are
+ignored, as Windows ignores them. A reply holds as many whole entries as the
+client's buffer takes, and ends sooner once the entries it keeps are charged 8 MiB
+([RFC 24 §3.3](rfc-24-resources.md#3.3%20Reply%3A%20charged%20before%20the%20call%2C%20and%20the%20call%20waits)):
+the next query goes on from there. A query whose time runs out answers what it has
+found, and is refused `STATUS_INSUFFICIENT_RESOURCES` with nothing found. A query
+that is refused leaves the enumeration where it was.
+In a directory removed under its open there is no file to list, though the open
+still stands. An entry of a file whose attributes the caller may not read, one who
+may list the directory and not traverse it, has its name, its number and its type,
+a directory's or a symlink's `FileAttributes` bit and the symlink's tag, with no
+size, no time and no marker: not `NORMAL` either, which tells of a file that has
+none (§16.3). A page of the directory that cannot be read ends a reply that holds
+entries already, and the next query starts at it.
+
+> decision: a buffer that takes an entry's fixed part and not the whole of the
+> first entry is `STATUS_INFO_LENGTH_MISMATCH`, as Samba answers it. MS-FSA
+> 2.1.5.6.3 cuts the name and answers `STATUS_BUFFER_OVERFLOW`, which MS-SMB2
+> 3.3.4.4 sends as an error with no entry, so its client could not go on past
+> that entry. Overturned if a capture of Windows shows the cut name sent.
 
 ### 12.3 Names SMB cannot carry
 
@@ -3187,12 +3228,45 @@ make: a replace of an open target, and a rename or delete of a directory with an
 open inside it.
 
 - `FileRenameInformation` carries a path from the share root, resolved like a
-  `CREATE`'s.
+  `CREATE`'s. `FileLinkInformation` carries one too, with or without a backslash
+  before it: MS-FSA refuses the backslash in a rename alone, and Samba's client
+  sends one in a link.
 - The renaming open needs `DELETE` access, which every other open of the file
   must have shared.
 - With `ReplaceIfExists`, a target that is open by anyone is
   `STATUS_ACCESS_DENIED`; without it, an existing target is
-  `STATUS_OBJECT_NAME_COLLISION`.
+  `STATUS_OBJECT_NAME_COLLISION`. A rename over a directory, and one of a
+  directory over anything, is `STATUS_ACCESS_DENIED` with it.
+
+  > decision: MS-FSA 2.1.5.15.12 lets a directory replace a file, and refuses a
+  > directory as the target; the service, as POSIX has it, does the reverse for an
+  > empty directory. The adapter asks it to replace nothing for a directory, so
+  > both are refused. Overturned by a client that puts a directory in a file's
+  > place in one rename.
+
+  > decision: a rename onto another name of the same file succeeds and changes
+  > nothing with `ReplaceIfExists`, the name the open answers included, and is
+  > `STATUS_OBJECT_NAME_COLLISION` without it, as the service's `Rename` has it.
+  > MS-FSA removes the old name in both. The cost: a client that merges two links
+  > of a file by a rename keeps both names. Overturned by a client seen to rely on
+  > it.
+- A link asks no right of its open. An open of a directory is refused
+  `STATUS_FILE_IS_A_DIRECTORY` before the call, and a file with no name left
+  `STATUS_ACCESS_DENIED` (MS-FSA 2.1.5.15.7).
+
+  > decision: a link to a name that is taken is `STATUS_OBJECT_NAME_COLLISION`
+  > with `ReplaceIfExists` too, where MS-FSA replaces it. The service's `Link`
+  > replaces nothing, and an unlink before it would be a second change in one
+  > request ([RFC 20 §4.3](rfc-20-adapters.md#4.3%20A%20handler%20makes%20at%20most%20one%20mutating%20call)),
+  > which could take the name and give nothing back. Overturned by a client that
+  > sets it.
+
+  > decision: a link of a file marked for deletion succeeds, and so does one
+  > through a named stream's open, where MS-FSA 2.1.5.15.7 refuses both: the
+  > service's `Link` is told of no open. The cost: a file marked for deletion
+  > lives on under the new name after its last close, and a link asked of a
+  > stream names the whole file. Overturned by a client seen to need either
+  > refusal, once `Link` takes the open as `Rename` does.
 - A directory with an open file or directory directly inside it cannot be
   renamed or deleted. RFC 14 refuses it with `ErrShareViolation`
   ([RFC 14 §9.5](rfc-14-open-state.md#9.5%20Open%20children%20refuse%20an%20SMB%20rename%20or%20delete%20of%20their%20directory)),
@@ -3771,7 +3845,7 @@ a freeze is held for the freeze's bound, not as capacity, and so never ends
 | `ErrAccess` with cause `ReadOnly` — the read-only marker refused a delete ([RFC 7 §7.9](rfc-7-namespace-metadata.md#7.9%20The%20read-only%20marker%20refuses%20writes%20and%20deletes)) | `STATUS_CANNOT_DELETE` |
 | `ErrAccess` with cause `SystemSecurity`: a `CREATE` was refused the system-security right (§11) | `STATUS_PRIVILEGE_NOT_HELD` |
 | a handle of another share than the one asked, [RFC 7 §6.3](rfc-7-namespace-metadata.md#6.3%20Staleness%20is%20reported%2C%20never%20guessed)'s `ErrWrongShare`, which the service returns as `ErrStale` | as `ErrStale` (the rows below), which it cannot be told from |
-| `ErrStale` — a released file | `STATUS_OBJECT_NAME_NOT_FOUND`: an open holds its file, so only a durable reconnect meets it (§6.4) |
+| `ErrStale` — a released file | `STATUS_OBJECT_NAME_NOT_FOUND`: an open holds its file, so only a durable reconnect meets it (§6.4); a listing of a directory removed under its open finds no file (§12.2) |
 | `ErrCross` (`CrossShare`) | `STATUS_NOT_SAME_DEVICE`; it does not arise from a rename, whose target is resolved within the tree |
 | `ErrDelay` — a break or recall in progress, or a clone holding the range | held pending; re-run when it ends. A break that reaches its deadline is forced (§6.3) and the request proceeds with the re-run's own result; one still delayed by a further break or recall at `recall_timeout` is `STATUS_FILE_NOT_AVAILABLE`, the status a held freeze or grace ends with. I/O held by a running clone past its own deadline is `STATUS_FILE_LOCK_CONFLICT`, unless the `Delay` carries `DelayCommit` or `DelayCapacity`, or the call meets `ErrUnavailable` — the clone itself held up by a stalled store, by space it waits for (a clone resumed at start included) or by a remote outage — and the request is then held and answered as that cause's row says, so a clone slowed by a stalled store ends `STATUS_IO_DEVICE_ERROR` at `pending_timeout`, and one waiting for space `STATUS_DISK_FULL` there, never a lock conflict at `recall_timeout`. A `CREATE` of a clone's destination not yet served while its clone waits for space is answered the same way, as capacity ([RFC 17 §5.9](rfc-17-vfs.md#5.9%20Copy%20and%20clone)) |
 | `ErrDelay` — a store conflict still unresolved at the service's deadline (`DelayConflict`) | held pending and re-run up to `pending_timeout`; still conflicting there, `STATUS_FILE_NOT_AVAILABLE` |
@@ -3788,7 +3862,7 @@ a freeze is held for the freeze's bound, not as capacity, and so never ends
 | no service error — a `READ` or `WRITE` of a file whose `Offset`, or `Offset` plus `Length`, is past 2^63 − 1 | `STATUS_INVALID_PARAMETER`, decided from the request alone, before the call and before the row above; a length of 0 at 2^63 − 1 succeeds |
 | no service error — a `LOCK` element, lock or unlock, that has a length and passes offset 2^64 − 1 (§7) | `STATUS_INVALID_LOCK_RANGE`, before the call for a lock; for an unlock, once the elements before it are unlocked |
 | no service error — a `LOCK` with no element, and a `CHANGE_NOTIFY` whose `OutputBufferLength` is over `MaxTransactSize` (§7, §8) | `STATUS_INVALID_PARAMETER`, before the call |
-| no service error — a `QUERY_INFO` whose class is not served or whose output buffer is short | a class MS-FSCC documents and [Appendix E.1](#E.1%20Supported) does not list: `STATUS_NOT_SUPPORTED`; any other: `STATUS_INVALID_INFO_CLASS`. A buffer below the class's fixed part: `STATUS_INFO_LENGTH_MISMATCH`; one that holds it but not all that follows: `STATUS_BUFFER_OVERFLOW`, which is no failure, with a name cut to what fits, and of a list of streams or extended attributes the entries that fit whole (MS-SMB2 3.3.5.20.1, 3.3.5.20.2). A scan of extended attributes: §9.5's |
+| no service error — a `QUERY_INFO` whose class is not served or whose output buffer is short | a class MS-FSCC documents and [Appendix E.1](#E.1%20Supported) does not list: `STATUS_NOT_SUPPORTED`; any other: `STATUS_INVALID_INFO_CLASS`. A buffer below the class's fixed part: `STATUS_INFO_LENGTH_MISMATCH`; one that holds it but not all that follows: `STATUS_BUFFER_OVERFLOW`, which is no failure, with a name cut to what fits, and of a list of streams or extended attributes the entries that fit whole (MS-SMB2 3.3.5.20.1, 3.3.5.20.2); a list of streams with no entry that fits is that status in an ERROR response, a failure. A scan of extended attributes: §9.5's |
 | no service error — the adapter's own refusal of a request whose hold starts on an error the service returned, past its connection's floor while the node's hold pool cannot take it; a call still in the service when its interim goes out is not refused while it runs (§3.3) | `STATUS_INSUFFICIENT_RESOURCES` at once; nothing is held, never `STATUS_DISK_FULL` or `STATUS_FILE_LOCK_CONFLICT` |
 | `ErrDelay` — a node memory pool spent: the share's cap on the request buffers, open state, or a reply reservation's deadline (`DelayResources`, [RFC 24 §4.2](rfc-24-resources.md#4.2%20Across%20shares%3A%20the%20share%20cap%20at%20admission)) | `STATUS_INSUFFICIENT_RESOURCES` at once; never held, since holding it would spend the hold pool on the share short of memory |
 | `ErrBlocked` — a lock left waiting (§7) | pending, with no deadline; completed on grant, after `CancelLock`, or when `Revoked` ends the wait (§7); the table's own row, which a waiting lock never reaches, is the fault, `STATUS_INTERNAL_ERROR` |
@@ -3928,7 +4002,9 @@ encoder handed no reply writes nothing
 header codec leaves them to it. They are the statuses
 [MS-SMB2 3.3.4.4](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-smb2/41295064-be3f-41dc-9aa5-f68545f945f0) does not
 count as failures: `STATUS_MORE_PROCESSING_REQUIRED` in a `SESSION_SETUP`
-response; `STATUS_BUFFER_OVERFLOW` in a `QUERY_INFO` response, in an
+response; `STATUS_BUFFER_OVERFLOW` in a `QUERY_INFO` response that carries
+information (one whose buffer takes no entry of a list carries none, and is a
+failure), in an
 `FSCTL_PIPE_TRANSCEIVE`, `FSCTL_PIPE_PEEK` or `FSCTL_DFS_GET_REFERRALS`
 response, and in a `READ` response on a named pipe; `STATUS_INVALID_PARAMETER`
 in an `FSCTL_SRV_COPYCHUNK` or `FSCTL_SRV_COPYCHUNK_WRITE` response returning an
@@ -3981,8 +4057,9 @@ its encoder writes the body from
 ([RFC 20 §4.7](rfc-20-adapters.md#4.7%20Wiring%3A%20what%20a%20protocol%20plugs%20into%20%60core%60)'s
 `Invocation.Encode`): a file or file system `QUERY_INFO` whose output buffer
 holds the class's fixed part but not all of it returns the information cut to
-the buffer with an error of its own, never a success its encoder truncates, so
-the runner reads the verdict from the row alone. Each pair's error is its own,
+the buffer, an entry of a list whole or not at all, with an error of its own,
+never a success its encoder truncates, so the runner reads the verdict from the
+row alone. Each pair's error is its own,
 a typed value only that pair's handler returns, never
 `ErrInvalid` or another class sentinel, since an `IOCTL` row names the command
 and not the FSCTL (RFC 20 §4.7's `ErrorRow`): copychunk's
@@ -4218,7 +4295,7 @@ name, a SID, a principal or a client address
 
 | Requirement | Check | Fails without the rule |
 | --- | --- | --- |
-| §3.1 dialects | An SMB1-only and a 2.0.2-only negotiate are refused; a 3.1.1 client gets SHA-512 and its first shared cipher. | an SMB1 fallback left in |
+| §3.1 dialects | An SMB1-only and a 2.0.2-only negotiate are refused; a 3.1.1 client gets SHA-512 and the first cipher of the server's order that it offers. Mount from Linux at 3.1.1, whose client offers AES-128-GCM and AES-256-GCM: assert success. | an SMB1 fallback left in, or AES-256 chosen for a Linux client |
 | §3.1 server GUID | Negotiate, restart the node, negotiate again: assert one `ServerGuid`, the installation's ID. **(cluster)** Negotiate with a second gateway node: assert the same one. | a GUID drawn at each start, or the node's own ID |
 | §4.1 signing | Negotiate from 2.1, 3.0 and 3.1.1 clients; assert `SMB2_NEGOTIATE_SIGNING_REQUIRED` in every response. After session setup, send an unsigned, unencrypted request; assert `STATUS_ACCESS_DENIED`. Replay a message ID already answered, with a bad signature: assert the connection closed and no second signed response for that ID. Set up a null session and a guest one: assert each `TREE_CONNECT` to `IPC$` succeeds and to a data share without the guest flag is `STATUS_ACCESS_DENIED`. Set the share's guest flag: assert the guest's `TREE_CONNECT` succeeds unsigned and the null session's is still `STATUS_ACCESS_DENIED`; set the share to encrypt as well: assert the guest refused. Re-authenticate a signed session as guest: assert `STATUS_ACCESS_DENIED`, and the session and its trees gone. Send a signed request with one signature byte flipped; assert `STATUS_ACCESS_DENIED` on its message ID and the next request on the connection served. Under each signing algorithm, hold a blocking `LOCK` and send a signed `CANCEL` for it: assert `STATUS_CANCELLED` and the connection open. Hold one again and send an unsigned `CANCEL` for it naming the session: assert `STATUS_ACCESS_DENIED` under a zero signature and the `LOCK` still held pending. Send a `CANCEL` with one signature byte flipped: assert the connection closed with no response. | a per-share signing flag, unsigned requests accepted, a null session or a guest without the share's flag reaching data, a guest on an encrypting share, or a bad signature on any request but a `CANCEL` dropped unanswered, or one on a `CANCEL` answered, or an unsigned `CANCEL` ending the hold |
 | §10 `IOCTL` header | Send an `IOCTL` with `Flags` 0 and a `FileId` naming no open: `STATUS_NOT_SUPPORTED`. From a 3.0 client, send `VALIDATE_NEGOTIATE_INFO` with `MaxOutputResponse` 0, 1 and 23, each on its own connection: each closes it with no response. Send `VALIDATE_NEGOTIATE_INFO` with `Flags` 0 and `MaxOutputResponse` 0: `STATUS_NOT_SUPPORTED`, the connection open. | an `IOCTL` run as an FSCTL, a validation answered into a buffer the client did not offer, or a connection closed for one without the flag |
@@ -4272,7 +4349,8 @@ name, a SID, a principal or a client address
 | §9.5 EA names | Set `Foo`, then `foo` with another value, over SMB: one attribute named `Foo` with the new value. Make `bar` and `BAR` over NFS; set `Bar` empty over SMB: both gone. A list with one name `a*b` changes nothing, answered `STATUS_INVALID_EA_NAME`, and so does a list whose values pass the share's value bound only together, answered `STATUS_EA_TOO_LARGE`. Set an EA through an open of a symlink: `STATUS_EAS_NOT_SUPPORTED`. | a second record per spelling, half a list applied, a bound checked value by value, or an EA stored on a symlink |
 | §12.2 name probe | Query a directory for `readme` where `README` is stored, and for a name access-based enumeration hides. Assert the stored spelling, and the hidden name answered `STATUS_NO_SUCH_FILE` as a missing one; assert both equal what a `*` listing shows. | the asked spelling echoed, or a hidden name disclosed |
 | §12.4 symlink targets | Over NFS, create links to `../a/b` and `/srv/x`; query each over SMB. Assert `..\a\b` with `SYMLINK_FLAG_RELATIVE` set and `\srv\x` with it clear. `CREATE` of a name below each link: `STATUS_STOPPED_ON_SYMLINK` with that link's target; below a file, and below a missing name: `STATUS_OBJECT_PATH_NOT_FOUND`. `SET_REPARSE_POINT` and `DELETE_REPARSE_POINT` on a file: each `STATUS_NOT_SUPPORTED`, and the file unchanged. | targets shown with `/`, or every target marked absolute, or a refused set that changes the file |
-| §13 rename | smbtorture `smb2.rename`, `smb2.sharemode`; rename a directory with a file below it open over NFS. | |
+| §13 rename | smbtorture `smb2.rename`, `smb2.sharemode`; rename a directory with a file below it open over NFS. With `ReplaceIfExists`, rename a file over a directory, and a directory over an empty one and over a file: assert `STATUS_ACCESS_DENIED` and every name kept. | an empty directory replaced, as POSIX has it |
+| §13 link | Link a file to a path with a backslash before it and to one without: assert one file with three names, a size set through one seen through another. Link it to a name that is taken, with `ReplaceIfExists` and without: assert `STATUS_OBJECT_NAME_COLLISION` and the name still the other file's. Link a directory: assert `STATUS_FILE_IS_A_DIRECTORY`. | a link sent as a rename, or a name taken from another file |
 | §14 Witness | **(cluster)** smbtorture `rpc.witness`; drain a node and assert a registered client receives `CLIENT_MOVE` and moves. | |
 | §15 snapshots | smbtorture `smb2.twrp`; Explorer's Previous Versions tab lists and restores a file. With subtree snapshots of two disjoint home directories sharing an ordinal, enumerate at each home and at the share root: assert each lists only the snapshots visible at its path, with no token twice, and a `TWrp` open at each home reaches its own subtree's snapshot. Query `FsVolume` and `FileIdInformation` for one file live and through two snapshots; assert three distinct volume serials and three distinct file ids. | a snapshot reporting the share's volume serial, so a client takes its file for the live one |
 | §3.1 capabilities | Negotiate 2.1, 3.0, 3.0.2 and 3.1.1, each once with every capability bit set in the request and once with none; assert `Capabilities` equals the §3.1 table's column for each dialect, the "if asked" bits clear when the request left them clear. On a continuously available share, a Windows client asks for a persistent handle. | a continuously available share whose clients ask only for durable handles |
@@ -4537,7 +4615,7 @@ A context the table does not list is ignored
 
 | Query | Classes |
 | --- | --- |
-| file | `Basic`, `Standard`, `Internal` (RFC 7's numeric id), `Ea`, `Access`, `Position`, `Mode`, `Alignment`, `All`, `Stream`, `Compression` (always none), `NetworkOpen`, `AttributeTag`, `FullEa`, `Id` (volume serial and the derived 128-bit file id, never the `FileID`: [§9.1](#9.1%20What%20is%20reported); the 128 bits go out little-endian, so the first eight bytes are `Internal`'s id), `NormalizedName` (the path the `CREATE` named, on a case-sensitive share from SMB 3.1.1; `STATUS_NOT_SUPPORTED` elsewhere, since a client may have spelled the path otherwise than it is stored) |
+| file | `Basic`, `Standard`, `Internal` (RFC 7's numeric id), `Ea`, `Access`, `Position`, `Mode`, `Alignment`, `All` (its name is the path the `CREATE` named, or a rename through the open since, from the share's root, which old clients read, where MS-SMB2 3.3.5.20.1 leaves it empty), `Stream`, `Compression` (always none), `NetworkOpen`, `AttributeTag`, `FullEa`, `Id` (volume serial and the derived 128-bit file id, never the `FileID`: [§9.1](#9.1%20What%20is%20reported); the 128 bits go out little-endian, so the first eight bytes are `Internal`'s id), `NormalizedName` (the path the `CREATE` named, or a rename through the open since, on a case-sensitive share from SMB 3.1.1; `STATUS_NOT_SUPPORTED` elsewhere, since a client may have spelled the path otherwise than it is stored) |
 | directory | `Directory`, `FullDirectory`, `BothDirectory` and `IdBothDirectory` (short name empty), `IdFullDirectory`, `Names`, `IdExtdDirectory` |
 | file system | `FsVolume` (serial and object id from `ShareID`, or for a snapshot from the share and its ordinal (§15); label the share name), `FsSize`, `FsFullSize` (the caller's quota where one applies), `FsDevice`, `FsAttribute` (E.2), `FsControl` (quota), `FsObjectId`, `FsSectorSize` (logical 512, physical 4096: a disk that writes 4096 bytes at a time and takes a smaller write) |
 | security | owner, group, DACL, SACL ([§11](#11.%20Security%20descriptors)) |
@@ -4666,8 +4744,8 @@ request that names an open and whose row makes no service call makes one
 | `SET_INFO` `Mode` | `SetAttr` with `WriteThrough` through the open, when write-through changes; otherwise none | write-through applies to the open's later writes (§9.4); the other I/O flags are held with the adapter's open and answered to its own queries |
 | `SET_INFO` `Position` | none | the byte position, held with the adapter's open and answered to its own queries |
 | `SET_INFO` `Disposition`, `DispositionEx` | `SetAttr` with `DeleteOnClose` through the open; for `DispositionEx`, `DeleteNow` and `IgnoreReadOnly` beside it by its flags | §16.3 |
-| `SET_INFO` `Rename` | `Rename` with the open as `from.Open` | |
-| `SET_INFO` `Link` | `Link` | |
+| `SET_INFO` `Rename` | `Rename` with the open as `from.Open` | a directory's replaces nothing (§13) |
+| `SET_INFO` `Link` | `Link` | none for a directory's open (§13) |
 | `SET_INFO` `FullEa` | `ChangeXattrs` | [§9.5](#9.5%20Extended%20attributes) |
 | `SET_INFO` security | `SetAttr` with its ACL set, through the open | the owner, the group and the lists in one call ([§11](#11.%20Security%20descriptors)) |
 | `SET_INFO` quota, `FsControl` | none | refused ([Appendix E.3](#E.3%20Not%20supported)) |

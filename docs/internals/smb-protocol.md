@@ -440,8 +440,8 @@ DittoFS uses the following default preference order:
 
 **Cipher preference**:
 1. AES-128-GCM (0x0002) -- fastest on modern hardware with AES-NI
-2. AES-128-CCM (0x0001) -- fallback for 3.0/3.0.2
-3. AES-256-GCM (0x0004) -- higher security, slightly slower
+2. AES-256-GCM (0x0004) -- higher security, slightly slower
+3. AES-128-CCM (0x0001) -- the one cipher of 3.0 and 3.0.2
 4. AES-256-CCM (0x0003) -- highest security AES-CCM variant
 
 **Signing preference** (configurable):

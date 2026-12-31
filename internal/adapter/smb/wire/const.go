@@ -56,12 +56,13 @@ const (
 	CommandLock           = 0x000A
 	CommandIoctl          = 0x000B
 	// CommandCancel is CANCEL, which is answered nothing (MS-SMB2 3.3.5.16).
-	CommandCancel       = 0x000C
-	CommandEcho         = 0x000D
-	CommandChangeNotify = 0x000F
-	CommandQueryInfo    = 0x0010
-	CommandSetInfo      = 0x0011
-	CommandOplockBreak  = 0x0012
+	CommandCancel         = 0x000C
+	CommandEcho           = 0x000D
+	CommandQueryDirectory = 0x000E
+	CommandChangeNotify   = 0x000F
+	CommandQueryInfo      = 0x0010
+	CommandSetInfo        = 0x0011
+	CommandOplockBreak    = 0x0012
 )
 
 // The dialects a NEGOTIATE names (MS-SMB2 2.2.3, 2.2.4).
@@ -158,6 +159,20 @@ const (
 	FileRenameInfoEx       = 65
 )
 
+// The directory information classes the server answers, and the first and the
+// last of those it does not (MS-FSCC 2.4).
+const (
+	FileDirectoryInfo              = 1
+	FileFullDirectoryInfo          = 2
+	FileBothDirectoryInfo          = 3
+	FileNamesInfo                  = 12
+	FileIDBothDirectoryInfo        = 37
+	FileIDFullDirectoryInfo        = 38
+	FileIDExtdDirectoryInfo        = 60
+	FileID64ExtdDirectoryInfo      = 78
+	FileIDAllExtdBothDirectoryInfo = 81
+)
+
 // The file system information classes the server tells from every other (MS-FSCC
 // 2.5).
 const (
@@ -201,6 +216,7 @@ const (
 	StatusPending                = 0x00000103
 	StatusNotifyEnumDir          = 0x0000010C
 	StatusBufferOverflow         = 0x80000005
+	StatusNoMoreFiles            = 0x80000006
 	StatusNoMoreEAs              = 0x80000012
 	StatusInvalidEaName          = 0x80000013
 	StatusEaListInconsistent     = 0x80000014
@@ -209,6 +225,7 @@ const (
 	StatusInfoLengthMismatch     = 0xC0000004
 	StatusInvalidHandle          = 0xC0000008
 	StatusInvalidParameter       = 0xC000000D
+	StatusNoSuchFile             = 0xC000000F
 	StatusInvalidDeviceRequest   = 0xC0000010
 	StatusEndOfFile              = 0xC0000011
 	StatusMoreProcessingRequired = 0xC0000016

@@ -293,6 +293,7 @@ func (e *Engine) resolve(ctx context.Context, s entity.ShareID, f entity.FileID,
 	for _, op := range ops {
 		a.apply(op)
 	}
+	a.settle()
 	var parts []part
 	at, stop := m.Off, min(end, a.eof)
 	for _, sg := range a.segs {

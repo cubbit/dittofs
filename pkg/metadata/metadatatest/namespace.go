@@ -154,10 +154,10 @@ func testCreateAndLookup(t *testing.T, kvo Opener) {
 		t.Errorf("case-sensitive share found readme: %v", err)
 	}
 	// Named reads what Lookup reads, and a name naming nothing is no error.
-	if named, found, err := ns.Named(ctx, f.root, []byte("README")); err != nil || !found || !reflect.DeepEqual(named, got) {
+	if _, named, found, err := ns.Named(ctx, f.root, []byte("README")); err != nil || !found || !reflect.DeepEqual(named, got) {
 		t.Errorf("Named(README) = %+v, %v, %v; want %+v as Lookup read it", named, found, err, got)
 	}
-	if _, found, err := ns.Named(ctx, f.root, []byte("readme")); err != nil || found {
+	if _, _, found, err := ns.Named(ctx, f.root, []byte("readme")); err != nil || found {
 		t.Errorf("Named(readme) on a case-sensitive share found it: %v, %v", found, err)
 	}
 	if _, _, err := ns.Create(ctx, f.admin, f.root, []byte("README"), regular(0o644)); !merrs.IsAlreadyExistsError(err) {
@@ -208,6 +208,9 @@ func testCaseInsensitiveShare(t *testing.T, kvo Opener) {
 	// A privileged caller reads no ACL; any other reads the directory's.
 	if n := f.c.Take(); n.Gets != 4 || n.Scanned != 0 {
 		t.Errorf("Lookup read %+v", n)
+	}
+	if e, named, found, err := ns.Named(ctx, f.root, []byte("readme")); err != nil || !found || named.ID != made.ID || string(e.Name) != "README" {
+		t.Errorf("Named(readme) = %q, %v, found %v, %v; want README's entry under its stored name", e.Name, named.ID, found, err)
 	}
 	// A windows share refuses names Windows clients cannot open.
 	for _, name := range []string{"CON", "aux.txt", "a?b", "dir."} {

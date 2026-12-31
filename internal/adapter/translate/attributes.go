@@ -72,16 +72,23 @@ func SMBFileInfo(f vfs.File) FileInfo {
 	}
 }
 
+// TypeAttributes is the FILE_ATTRIBUTE bits a file has for its type, all that is
+// told of one whose markers are not known: none for a file that is neither a
+// directory nor a symlink, as NORMAL tells of one that has no marker.
+func TypeAttributes(t vfs.FileType) uint32 {
+	switch t {
+	case vfs.TypeDirectory:
+		return attrDirectory
+	case vfs.TypeSymlink:
+		return attrReparsePoint
+	}
+	return 0
+}
+
 // fileAttributes is f's FILE_ATTRIBUTE bits: its type's and its markers', or
 // NORMAL, which stands alone, where it has none.
 func fileAttributes(f vfs.File) uint32 {
-	var bits uint32
-	switch f.Type {
-	case vfs.TypeDirectory:
-		bits = attrDirectory
-	case vfs.TypeSymlink:
-		bits = attrReparsePoint
-	}
+	bits := TypeAttributes(f.Type)
 	for _, m := range markers {
 		if f.Flags&m.flag != 0 {
 			bits |= m.bit

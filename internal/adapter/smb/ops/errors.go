@@ -31,8 +31,8 @@ var (
 // lands with it: an earlier component of a CREATE's path, a parent directory
 // removed under it, a symbolic link one refuses to follow, a directory query
 // that finds nothing or whose directory was removed under its open, a durable
-// reconnect to a file that is gone, a rename or a delete of a directory with an
-// open child or through a stream's open, and what a break acknowledgement or a
+// reconnect to a file that is gone, a rename or a delete through a stream's
+// open, a hard link to a directory, and what a break acknowledgement or a
 // security descriptor is refused for, a SID no principal holds included.
 //
 // ponytail: no row holds yet, so an error RFC 22 §16.5 holds pending is
@@ -87,6 +87,8 @@ func errorTable() *core.ErrorTable {
 
 		// Opens, locks and the client's record.
 		{Err: vfs.ErrShareViolation, Status: wire.StatusSharingViolation},
+		// A rename or a delete of a directory with an open child (RFC 22 §13).
+		{Err: vfs.ErrShareViolation, Ops: []uint32{wire.CommandSetInfo}, Status: wire.StatusAccessDenied},
 		{Err: vfs.ErrDeletePending, Status: wire.StatusDeletePending},
 		{Err: vfs.ErrLocked, Status: wire.StatusFileLockConflict},
 		{Err: vfs.ErrLocked, Ops: []uint32{wire.CommandLock}, Status: wire.StatusLockNotGranted},
@@ -183,6 +185,9 @@ func errorTable() *core.ErrorTable {
 		{Err: errLockRange, Status: wire.StatusInvalidLockRange},
 		{Err: errInfoClass, Status: wire.StatusInvalidInfoClass},
 		{Err: errInfoRoom, Status: wire.StatusInfoLengthMismatch},
+		{Err: errInfoNone, Status: wire.StatusBufferOverflow},
+		{Err: errNoSuchFile, Status: wire.StatusNoSuchFile},
+		{Err: errNoMoreFiles, Status: wire.StatusNoMoreFiles},
 		{Err: errNoEAs, Status: wire.StatusNoEAsOnFile},
 		{Err: errNoMoreEAs, Status: wire.StatusNoMoreEAs},
 		{Err: errNoSuchEA, Status: wire.StatusNonexistentEaEntry},
@@ -207,6 +212,7 @@ func errorTable() *core.ErrorTable {
 		{Err: errPathParameter, Status: wire.StatusInvalidParameter},
 		{Err: errPathSyntax, Status: wire.StatusObjectPathSyntaxBad},
 		{Err: errStreamTarget, Status: wire.StatusNotSupported},
+		{Err: errLinkOfDirectory, Status: wire.StatusFileIsADirectory},
 		{Err: errPathNotFound, Status: wire.StatusObjectPathNotFound},
 		{Err: errSymlink, Status: wire.StatusStoppedOnSymlink},
 		{Err: translate.ErrTarget, Status: wire.StatusIOReparseDataInvalid},
@@ -247,8 +253,8 @@ func errorTable() *core.ErrorTable {
 func receives() []error {
 	return slices.Concat(vfs.Errors(), core.Errors(), []error{
 		errNoPreauthOverlap, errNotAdmitted, errEndOfFile, errLockRange, errInfoClass, errInfoRoom, errNoEAs, errNoMoreEAs, errNoSuchEA, errEARoom,
-		errEAList, errEAName, errEAsOfLink, errDescriptorRoom, protocol.ErrTooManyTrees, protocol.ErrTooManyLookups, ioctl.ErrValidate,
-		errFileClosed, protocol.ErrPipeClosed, dcerpc.ErrTooMany, dcerpc.ErrLimit, dcerpc.ErrBroken, errUnserved, errDurablePair, errDescriptor, errDescriptorOwner, errDescriptorGroup, errNameInvalid, errPathParameter, errPathSyntax, errStreamTarget, errPathNotFound, errSymlink,
+		errEAList, errEAName, errEAsOfLink, errInfoNone, errNoSuchFile, errNoMoreFiles, errDescriptorRoom, protocol.ErrTooManyTrees, protocol.ErrTooManyLookups, ioctl.ErrValidate,
+		errFileClosed, protocol.ErrPipeClosed, dcerpc.ErrTooMany, dcerpc.ErrLimit, dcerpc.ErrBroken, errUnserved, errDurablePair, errDescriptor, errDescriptorOwner, errDescriptorGroup, errNameInvalid, errPathParameter, errPathSyntax, errStreamTarget, errLinkOfDirectory, errPathNotFound, errSymlink,
 		translate.ErrShareAccess, translate.ErrDisposition, translate.ErrCreateOption, translate.ErrFileAttributes, translate.ErrNoAccess,
 		translate.ErrOptionUnserved, translate.ErrImpersonation,
 		ioctl.ErrNoReferral, translate.ErrTarget, ioctl.ErrBufferTooSmall, ioctl.ErrNotReparsePoint, ioctl.ErrNoSource, ioctl.ErrRangesCut, ioctl.ErrNotPipes,

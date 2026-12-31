@@ -29,6 +29,16 @@ type removal struct {
 	// through, above v, is the newest version phase 1 committed with it, which
 	// release settles through: a clone's copies and the writes above it.
 	through journal.Version
+	// free gives back the room r holds among the removals with work in memory
+	// (reserve), nil for a clone's, whose run holds it.
+	free func()
+}
+
+// giveBack gives back r's room, once.
+func (r *removal) giveBack() {
+	if r.free != nil {
+		r.free()
+	}
 }
 
 // guard takes file f's guard for a removal of x and marks x in flight,
@@ -130,11 +140,30 @@ func (e *Engine) awaitGuard(ctx context.Context, f entity.FileID, fe *fileEntry)
 // begin takes f's guard for a removal of kind over x, as guard does, then
 // waits out a batch in flight on f, so no commit that starts after it
 // overtakes that batch; the guard is released again if the wait ends first.
+// Before the guard, it reserves the removal's room in memory, which release
+// gives back; a clone's run reserved its own.
 func (e *Engine) begin(ctx context.Context, b *binding, f entity.FileID, kind entity.RemovalKind, x entity.Extent) (*removal, error) {
+	var free func()
+
+	if kind != entity.RemoveClone {
+		var err error
+
+		if free, err = b.gc.queue.reserve(); err != nil {
+			return nil, err
+		}
+	}
+
 	r, err := e.guard(ctx, b, f, kind, x)
 	if err != nil {
+		if free != nil {
+			free()
+		}
+
 		return nil, err
 	}
+
+	r.free = free
+
 	if err := e.waitBatch(ctx, f); err != nil {
 		e.release(r, false)
 		return nil, err
@@ -163,6 +192,8 @@ func (e *Engine) guardOf(f entity.FileID) <-chan struct{} {
 // is noted for the group commit, in that order. One whose phase 1 did not
 // commit settles only when unstage asks it to, for a terminal failure.
 func (e *Engine) release(r *removal, settle bool) {
+	r.giveBack() // before a waiter on the guard wakes and reserves its own
+
 	fe := e.files.lockFor(r.f)
 	fe.unguard()
 	var oldest time.Time
@@ -173,7 +204,8 @@ func (e *Engine) release(r *removal, settle bool) {
 	if settle {
 		r.b.h.Settle(fileID(r.f), newer(r.v, r.through))
 	}
-	if !oldest.IsZero() && !r.b.gc.removals.isDropped(r.b.share.ID) {
+
+	if !oldest.IsZero() && !r.b.gc.queue.isDropped(r.b) {
 		_ = r.b.gc.note(r.b, r.f, oldest) // refused only once closed or lost, when nothing commits
 	}
 }
@@ -271,11 +303,12 @@ func (e *Engine) Deallocate(ctx context.Context, s entity.ShareID, f entity.File
 // releasing before calling it. A phase 1 that commits within the call
 // answers a nil channel and nil. One a holder aborts answers
 // vfserr.ErrFileOpen. One the call cannot commit, the journal's Delete done,
-// is pending: it answers a channel and nil, the loop retries it keeping the
-// guard, and the channel yields its outcome once: nil once it commits,
-// vfserr.ErrFileOpen if a holder aborts it, vfserr.ErrUnavailable if the loop
-// ends first. A release of a file a running clone holds is pending before
-// the journal's Delete, which it never reaches: see behindClone.
+// is pending: it answers a channel and nil, the file's removal runs retry it
+// keeping the guard, and the channel yields its outcome once: nil once it
+// commits, vfserr.ErrFileOpen if a holder aborts it, vfserr.ErrUnavailable if
+// the engine closes or the share is dropped first. A release of a file a
+// running clone holds is pending before the journal's Delete, which it never
+// reaches: see behindClone.
 //
 // A *vfserr.Delay answered within the call says the release dropped nothing
 // and may be run again: the service clears the file's releasing mark for it,
@@ -296,7 +329,7 @@ func (e *Engine) Deallocate(ctx context.Context, s entity.ShareID, f entity.File
 // its marker brings them back; before that, the context's end is a refusal
 // that changed nothing. The one exception is a read-only journal, which
 // undoes a Delete it had not synced: a release it undid fails,
-// vfserr.ErrUnavailable, within the call or from the loop, and stays for the
+// vfserr.ErrUnavailable, within the call or from a run, and stays for the
 // next start (RFC 8 §8.1, §12.1).
 func (e *Engine) Delete(ctx context.Context, s entity.ShareID, f entity.FileID) (retry <-chan error, err error) {
 	b, err := e.enter(s)
@@ -306,7 +339,7 @@ func (e *Engine) Delete(ctx context.Context, s entity.ShareID, f entity.FileID) 
 	defer b.gate.leave()
 	r, err := e.begin(ctx, b, f, entity.RemoveRelease, entity.ExtentOf(0, entity.EndOfFile))
 	if errors.Is(err, errRegistered) {
-		return e.behindClone(b, f), nil
+		return e.behindClone(b, f)
 	}
 	if err != nil {
 		return nil, undropped(err)
@@ -347,7 +380,8 @@ func (e *Engine) Delete(ctx context.Context, s entity.ShareID, f entity.FileID) 
 		e.unstage(r, err)
 		return nil, terminalErr(err)
 	}
-	ch := make(chan error, 1) // buffered: the loop never blocks on a caller gone
+
+	ch := make(chan error, 1) // buffered: a run never blocks on a caller gone
 	e.retryLater(r, op, func(err error) { ch <- err })
 	return ch, nil
 }
@@ -372,26 +406,45 @@ var errRegistered = errors.New("engine: a clone holds the file")
 // behindClone answers a release of file f that a running clone holds,
 // before the journal's Delete: a pending channel, which yields
 // ErrDelay(DelayClone) once no clone holds f, for the filesystem service to
-// run the release again, or vfserr.ErrUnavailable if f's journal's loop ends
-// first. The loop looks again at its backoff and counts no stall: the clone
-// holds the file, not a failure.
+// run the release again, or vfserr.ErrUnavailable if the engine closes or the
+// share is dropped first. The file's runs look again at their backoff and
+// count no stall: the clone holds the file, not a failure.
 //
-// ponytail: the loop polls the registrations at its backoff rather than the
-// clone's end waking the release, so a release behind a clone answers up to
-// one backoff late. Wake it from the clone's end if that delay shows.
-func (e *Engine) behindClone(b *binding, f entity.FileID) <-chan error {
-	ch := make(chan error, 1) // buffered: the loop never blocks on a caller gone
-	b.gc.removals.enqueue(&loopItem{b: b, f: f, kind: entity.RemoveRelease,
+// ponytail: the runs poll the registrations at the backoff rather than the
+// clone's end waking the release, so a release behind a clone answers late by
+// up to the wait between two tries, at most removalRetryMax by default. Wake
+// it from the clone's end if that delay shows.
+func (e *Engine) behindClone(b *binding, f entity.FileID) (<-chan error, error) {
+	free, err := b.gc.queue.reserve()
+	if err != nil {
+		return nil, err
+	}
+
+	ch := make(chan error, 1) // buffered: a run never blocks on a caller gone
+
+	b.gc.queue.addObligation(&obligation{
+		b:    b,
+		f:    f,
+		kind: entity.RemoveRelease,
 		run: func(context.Context) answer {
 			if e.registered(f) {
 				return itemRetryUncounted
 			}
+
+			free()
+
 			ch <- delayClone()
+
 			return itemDone
 		},
-		end: func() { ch <- errLoopEnded },
+		end: func() {
+			free()
+
+			ch <- errClosed
+		},
 	})
-	return ch
+
+	return ch, nil
 }
 
 // registered reports whether a clone holds file f.
@@ -601,7 +654,7 @@ func (e *Engine) phase1(ctx context.Context, r *removal, op entity.RemoveOp) err
 		return terminalErr(err)
 	}
 	// decision: once the journal has removed the extent, a phase 1 the call
-	// cannot commit is not failed: the journal's loop retries it, keeping the
+	// cannot commit is not failed: the file's later runs retry it, keeping the
 	// guard and the in-flight mark, and the call answers retry-later. A file
 	// found gone, or a removal the store refuses as invalid, ends it, its
 	// marker settled without the removal (RFC 8 §8.1).
@@ -685,7 +738,7 @@ func terminalErr(err error) error {
 // re-applies it. For a file still there, the settle waits for the existence
 // of the file's operations below the removal, a lost write's included,
 // committed by commitBelow, and the loss is logged; a commit that fails is
-// retried by the journal's loop, the guard held and the marker unsettled
+// retried by the file's runs, the guard held and the marker unsettled
 // until it commits. A file found gone is discarded at once.
 func (e *Engine) unstage(r *removal, err error) {
 	fe := e.files.lockFor(r.f)
@@ -696,18 +749,25 @@ func (e *Engine) unstage(r *removal, err error) {
 		return
 	}
 	e.d.Logger.Error("removal ended unapplied, its journal marker settled", "file", r.f, "kind", r.kind.String(), "err", err)
-	if e.commitBelow(r.b.gc.removals.ctx, r) {
+
+	if e.commitBelow(r.b.gc.queue.removalCtx(), r) {
 		return
 	}
-	r.b.gc.removals.enqueue(&loopItem{b: r.b, f: r.f, kind: r.kind,
+
+	r.b.gc.queue.addObligation(&obligation{
+		b:       r.b,
+		f:       r.f,
+		kind:    r.kind,
+		version: entity.JournalVersion(r.v.Bytes()),
 		run: func(ctx context.Context) answer {
 			if e.commitBelow(ctx, r) {
 				return itemDone
 			}
 			return itemRetry
 		},
-		// The loop's end leaves the file and its marker to the next start,
-		// as it leaves a phase 1 it cut short.
+		// Ended first, it leaves the file and its marker to the next start,
+		// as a phase 1 cut short does.
+		end: r.giveBack,
 	})
 }
 

@@ -170,12 +170,12 @@ func (h *Handlers) resolve(ctx context.Context, c vfs.Call, root vfs.Handle, p s
 	dir := root
 	for i, name := range p.dirs {
 		next, f, err := h.VFS.Lookup(ctx, c, dir, name)
-		// Past the first name dir is one this walk found, so its going stale
-		// is a directory removed since; the root's is the share's.
-		if errors.Is(err, vfs.ErrNotFound) || i > 0 && errors.Is(err, vfs.ErrStale) {
+		switch {
+		case errors.Is(err, vfs.ErrNotFound):
 			return pathTarget{}, errPathNotFound
-		}
-		if err != nil {
+		case i > 0 && errors.Is(err, vfs.ErrStale): // of a directory this walk found, not of the root
+			return pathTarget{}, h.removedSince(ctx, c, root)
+		case err != nil:
 			return pathTarget{}, err
 		}
 		if create && f.Type == vfs.TypeSymlink {
@@ -187,4 +187,13 @@ func (h *Handlers) resolve(ctx context.Context, c vfs.Call, root vfs.Handle, p s
 		dir = next
 	}
 	return pathTarget{dir: dir, name: p.name, stream: p.stream}, nil
+}
+
+// removedSince is what a call in the directory a walk from root found answers once
+// that directory has gone stale: it was removed since, or its whole share was.
+func (h *Handlers) removedSince(ctx context.Context, c vfs.Call, root vfs.Handle) error {
+	if _, err := h.VFS.GetAttr(ctx, c, root); errors.Is(err, vfs.ErrStale) {
+		return err
+	}
+	return errPathNotFound
 }
