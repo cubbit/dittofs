@@ -71,6 +71,10 @@ func (e Existence) Clone(ctx context.Context, op CloneOp, pending []PendingOp) e
 	if sp.Len <= 0 || sp.SrcOff < 0 || sp.DstOff < 0 {
 		return merrs.NewInvalidArgumentError("a clone of nothing")
 	}
+
+	if sp.Len > entity.EndOfFile-max(sp.SrcOff, sp.DstOff) {
+		return merrs.NewInvalidArgumentError("a clone past the largest offset")
+	}
 	if sp.SrcShare == op.Share && sp.Src == op.File &&
 		entity.ExtentOf(sp.SrcOff, sp.SrcOff+sp.Len).Overlaps(entity.ExtentOf(sp.DstOff, sp.DstOff+sp.Len)) {
 		return merrs.NewInvalidArgumentError("a clone overlapping itself")

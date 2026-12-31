@@ -1,6 +1,8 @@
 package metadata
 
 import (
+	"bytes"
+	"context"
 	"encoding/hex"
 	"errors"
 	"reflect"
@@ -9,6 +11,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/codec"
 )
 
@@ -32,7 +35,7 @@ func contentCodecCases() []codecCase {
 	t0 := time.Unix(1_800_000_000, 0).UTC()
 	ref := entity.ChunkRef{File: fid, Offset: 4096, Length: 1 << 20, Chunk: hash, Skip: 512,
 		Oldest: entity.VersionOf(1), Newest: entity.VersionOf(2), Born: 3, NSGen: 1}
-	rm := entity.Removal{Version: entity.VersionOf(4), Extent: entity.Extent{Offset: 3 << 20, Length: entity.EndOfFile - 3<<20},
+	rm := entity.Removal{Version: entity.VersionOf(4), Extent: entity.ExtentOf(3<<20, 4<<20),
 		Kind: entity.RemoveClone, Cut: 2, Cursor: 3 << 20, OvSpan: 5, HoleCredit: true, Charge: -7, Shard: 2,
 		Clone: &entity.CloneSpec{SrcShare: sid, Src: fid, SrcOff: 0, DstOff: 3 << 20, Len: 1 << 20, AsOf: entity.VersionOf(9)}}
 	release := entity.Removal{Version: entity.VersionOf(8), Extent: entity.ExtentOf(0, entity.EndOfFile),
@@ -82,7 +85,8 @@ func contentCodecCases() []codecCase {
 			"01" + hexU64(2<<20) + v16(3) + hexU64(1),
 			func(b []byte) (any, error) { return decodeOverwrite(1<<20, b) }},
 		{"removal", rm, encodeRemoval(rm),
-			"01" + hexU64(3<<20) + hexU64(uint64(entity.EndOfFile)) + "04" + hexU64(2) + hexU64(3<<20) + "00" + hexU64(5) + "01" + "fffffffffffffff9" + hexU64(2) + "01" +
+			"01" + hexU64(3<<20) + hexU64(4<<20) + "04" + hexU64(2) + hexU64(3<<20) + "00" +
+				hexU64(5) + "01" + "fffffffffffffff9" + hexU64(2) + "01" +
 				hex.EncodeToString(sid[:]) + hex.EncodeToString(fid[:]) + hexU64(0) + hexU64(3<<20) + hexU64(1<<20) + v16(9),
 			func(b []byte) (any, error) { return decodeRemoval(entity.VersionOf(4), b) }},
 		{"release removal", release, encodeRemoval(release),
@@ -280,5 +284,83 @@ func TestContentKeyGolden(t *testing.T) {
 		if got := hex.EncodeToString(c.key); got != c.want {
 			t.Errorf("%s:\n got %s\nwant %s", c.name, got, c.want)
 		}
+	}
+}
+
+// A clone's spec that is not its extent's or reads outside any file, and a
+// cursor outside the extent, are records no writer makes. Run, they would copy
+// the wrong bytes or bring removed ones back, so each is refused as a record
+// of the file's own that does not decode.
+func TestDecodeRemovalRefusesWhatNoWriterRecords(t *testing.T) {
+	for _, c := range damagedRemovals() {
+		m, err := decodeRemoval(c.removal.Version, encodeRemoval(c.removal))
+		if !undecodableRecord(err) {
+			t.Errorf("%s: decoded as %+v, %v, want an undecodable file record", c.name, m, err)
+		}
+	}
+}
+
+// The largest source range and a cursor at either end of the extent are
+// records a writer makes, so they decode: refusing one would strand its file.
+func TestDecodeRemovalAcceptsTheEdges(t *testing.T) {
+	atStart := fuzzRemovals()[3]
+	atStart.Cursor = atStart.Extent.Offset
+	atStart.Clone.SrcOff = entity.EndOfFile - atStart.Clone.Len
+	atEnd := fuzzRemovals()[3]
+	atEnd.Cursor, atEnd.Done = atEnd.Extent.End(), true
+
+	for name, want := range map[string]entity.Removal{
+		"cursor at the start, source to the largest offset": atStart,
+		"cursor at the end": atEnd,
+	} {
+		got, err := decodeRemoval(want.Version, encodeRemoval(want))
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: decoded as %+v, %v, want %+v", name, got, err, want)
+		}
+	}
+}
+
+// RFC 8 §2.5: while serving, a removal that does not decode wedges only its
+// own file. A clone whose source offset is damaged is refused before it copies
+// anything, its record is left for a repair, and another file's removal
+// finishes.
+func TestADamagedRemovalStopsOnlyItsFile(t *testing.T) {
+	f := newContentFix(t, nil)
+	ctx := context.Background()
+	src, dst, other := f.file(0), f.file(0), f.file(0)
+	f.exist(src, write(1, 0, 4*mib))
+	f.exist(other, write(1, 0, 4*mib))
+	f.clone(f.cloneOp(src, dst, 0, mib, mib, 5))
+	f.remove(other, dealloc(5, mib, mib))
+
+	m := f.removals(dst)[0]
+	m.Clone.SrcOff = -1
+	key, damaged := removalKey(f.share, dst, m.Version), encodeRemoval(m)
+
+	if err := f.s.kv.Update(ctx, func(tx kv.Txn) error {
+		return tx.Set(key, damaged)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := f.s.Content().Resume(ctx, f.share, dst, m.Version); !undecodableRecord(err) {
+		t.Errorf("Resume over the damaged clone = %v, want an undecodable file record", err)
+	}
+
+	if err := f.s.kv.View(ctx, func(r kv.Reader) error {
+		got, err := r.Get(key)
+		if err == nil && !bytes.Equal(got, damaged) {
+			t.Errorf("the damaged record is now %x, want it left as %x", got, damaged)
+		}
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	f.resume(other)
+
+	if rs := f.removals(other); len(rs) != 1 || !rs[0].Done {
+		t.Errorf("the other file's removals %+v, want its punch done", rs)
 	}
 }

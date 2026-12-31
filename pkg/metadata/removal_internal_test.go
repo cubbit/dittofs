@@ -582,7 +582,7 @@ func TestUnfinishedRemovalsCarriesTheRecord(t *testing.T) {
 			Version: entity.VersionOf(2),
 			Extent:  entity.ExtentOf(mib, entity.EndOfFile),
 			Kind:    entity.RemoveTruncate,
-			Cursor:  4096,
+			Cursor:  mib,
 		},
 		released: {
 			Version:     entity.VersionOf(3),
@@ -593,8 +593,9 @@ func TestUnfinishedRemovalsCarriesTheRecord(t *testing.T) {
 		},
 		cloned: {
 			Version: entity.VersionOf(4),
-			Extent:  entity.ExtentOf(0, 8*mib),
+			Extent:  entity.ExtentOf(2*mib, 6*mib),
 			Kind:    entity.RemoveClone,
+			Cursor:  2 * mib,
 			Clone: &entity.CloneSpec{
 				SrcShare: f.share,
 				Src:      plain,
@@ -646,6 +647,7 @@ func removalAt(v uint64) entity.Removal {
 		Version: entity.VersionOf(v),
 		Extent:  entity.ExtentOf(mib, entity.EndOfFile),
 		Kind:    entity.RemoveTruncate,
+		Cursor:  mib,
 	}
 }
 

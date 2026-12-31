@@ -142,7 +142,12 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 		t.Helper()
 		if err := f.s.kv.Update(ctx, func(tx kv.Txn) error {
 			for i, e := range es {
-				m := entity.Removal{Version: entity.VersionOf(from + uint64(i)), Extent: e, Kind: entity.RemoveDeallocate}
+				m := entity.Removal{
+					Version: entity.VersionOf(from + uint64(i)),
+					Extent:  e,
+					Kind:    entity.RemoveDeallocate,
+					Cursor:  e.Offset,
+				}
 				if err := putRemoval(tx, f.share, file, m); err != nil {
 					return err
 				}

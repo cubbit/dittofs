@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -319,6 +320,49 @@ func TestCloneRefusals(t *testing.T) {
 	}
 	if rs := f.removals(src); len(rs) != 0 {
 		t.Errorf("a refused clone left a removal: %+v", rs)
+	}
+}
+
+// RFC 6 §6.6: a clone reading or writing past the largest offset is refused
+// before anything changes, a pending operation below it included, for its
+// record would be one that does not decode. One that ends there is recorded.
+func TestCloneRefusesAnEndPastTheLargestOffset(t *testing.T) {
+	f := newContentFix(t, nil)
+	ctx := context.Background()
+	src := f.file(0)
+	f.exist(src, write(1, 0, 4*mib))
+
+	const last = entity.EndOfFile - mib // where a clone of 1 MiB ends at the largest offset
+
+	for name, c := range map[string]struct {
+		srcOff, dstOff int64
+	}{
+		"source":      {last + 1, 0},
+		"destination": {0, last + 1},
+	} {
+		dst := f.file(0)
+		before := f.get(dst)
+
+		err := f.s.Existence().Clone(
+			ctx,
+			f.cloneOp(src, dst, c.srcOff, c.dstOff, mib, 5),
+			[]PendingOp{write(2, 0, mib)},
+		)
+		if !isInvalid(err) {
+			t.Errorf("%s end past the largest offset: %v, want an invalid argument", name, err)
+		}
+
+		if after := f.get(dst); !reflect.DeepEqual(after, before) {
+			t.Errorf("%s: a refused clone left the file %+v, want %+v", name, after, before)
+		}
+	}
+
+	dst := f.file(0)
+	f.clone(f.cloneOp(src, dst, 0, last, mib, 5))
+
+	rs := f.removals(dst)
+	if len(rs) != 1 || rs[0].Extent != entity.ExtentOf(last, entity.EndOfFile) {
+		t.Errorf("removals %+v, want one clone of the last 1 MiB", rs)
 	}
 }
 
