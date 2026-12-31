@@ -368,7 +368,11 @@ func (c *ConnSessions) put(session uint64, h *Held) {
 func (c *ConnSessions) drop(session uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	h := c.held[session]
 	delete(c.held, session)
+	if h == nil || h.Session == nil { // still in its setup, so never carried
+		return
+	}
 	c.carried = slices.DeleteFunc(c.carried, func(id uint64) bool { return id == session })
 }
 

@@ -1024,7 +1024,7 @@ internal/adapter/nfs/
     `ErrNoTree` (D6).
   - `adaptertest/flow.go`: `func FlowConformance(t *testing.T, newFlow func() core.FlowControl, h
     core.Header)`, run on `testproto`'s `Flow` and NFS's.
-  - `core`: the session text `ConnInfo` reads, set by NFS when a connection binds (Q3).
+  - `core`: the session text `ConnInfo` reads, which NFS makes when it is read (Q3).
   - Nothing in `nfsharness`: it runs one member on the `protocol.State` and `r.Call` the test
     builds and checks no needs (E2's D2, D4), so it has no compound to put a `SEQUENCE` in front of,
     and the NFSv4.1 cases E5, E6, E9 and E12 write run unchanged. A member that reads the session

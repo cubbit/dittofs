@@ -1490,9 +1490,9 @@ no user, or a guest one, naming the guest account.
   client record for, and a re-authentication (§3.8) that proves another user.
   The adapter **MUST** report it through `Keyless` as well, and its event, with
   outcome `refused`, names the principal and the mechanism as `SignIn`'s does.
-  A setup that there is no room to hold until its next leg, and one whose client
-  leaves before it is set up, are not reported: neither refuses the user, who
-  signs in again to have a session.
+  A setup that there is no room to hold, and one whose client leaves before it is
+  set up, are not reported: neither refuses the user, who signs in again to have a
+  session.
 - **None counts toward the throttle** (§3.1): no credential was checked and none
   names an account to guess at, or `SignIn` has counted the one it accepted.
 - **The events of the setups in the table are folded.** Per outcome and client

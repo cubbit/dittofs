@@ -132,7 +132,7 @@ func listShares(t *testing.T) []byte { return rpc(t, "samba-tree-enumshares-requ
 // message ID.
 func (c *signedIn) parks(id fileID, n uint32) uint64 {
 	c.t.Helper()
-	r := c.ask(reading(id, n))
+	r := c.first(reading(id, n))
 	if r.status != statusPending || r.flags&flagAsyncCommand == 0 {
 		c.t.Fatalf("a READ of an empty pipe is answered %#x with flags %#x, want STATUS_PENDING in the async form", r.status, r.flags)
 	}

@@ -25,7 +25,7 @@ type Handlers struct {
 type Call struct {
 	Open  protocol.Open // the open it names, zero for a code that names none
 	Input []byte        // the code's own request, a slice of the record
-	Room  uint32        // the most bytes of answer the client takes, its MaxOutputResponse: what a longer one is answered is the code's own rule
+	Room  uint32        // the most bytes of answer it may have, its MaxOutputResponse or what its session is held to: what a longer one is answered is the code's own rule
 }
 
 // Names is what the FileId of a control code's request has to name.

@@ -229,7 +229,7 @@ func TestACopyThatLastsKeepsItsReply(t *testing.T) {
 			c, src, dst := moving(t, m)
 			hold := c.Faults.Hold(m.op)
 			t.Cleanup(hold.Release)
-			interim := c.ask(m.move(src, dst, 0, 0, 8))
+			interim := c.first(m.move(src, dst, 0, 0, 8))
 			if interim.status != statusPending || interim.flags&flagAsyncCommand == 0 {
 				t.Fatalf("answered %#x with flags %#x, want STATUS_PENDING in the async form", interim.status, interim.flags)
 			}
