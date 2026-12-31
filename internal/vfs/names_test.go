@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"runtime"
 	"slices"
 	"sync"
@@ -718,10 +719,11 @@ func TestOnlyTheLastNameMakesTheOpensDurable(t *testing.T) {
 	}
 }
 
-// A caller who may list a directory but not traverse it gets its names and
-// numbers alone from ReadDir, no handle and no File, whichever of the two it
-// asks for, so no entry hands them what Lookup refuses; the number is the
-// file's, as POSIX readdir gives d_ino without search permission.
+// A caller who may list a directory but not traverse it gets its names, numbers
+// and types alone from ReadDir, no handle and no File, whichever of the two it
+// asks for, so no entry hands them what Lookup refuses; the number and the type
+// are the file's, as POSIX readdir gives d_ino and d_type without search
+// permission.
 func TestReadDirWithoutTraverseListsNamesAlone(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
@@ -743,6 +745,38 @@ func TestReadDirWithoutTraverseListsNamesAlone(t *testing.T) {
 		}
 		if got := p.Entries[0].Number; got != secret.File.Number {
 			t.Errorf("bob's ReadDir asking %v numbered secret %d, want its file's %d", want, got, secret.File.Number)
+		}
+		if got := p.Entries[0].Type; got != entity.Regular {
+			t.Errorf("bob's ReadDir asking %v typed secret %v, want a regular file", want, got)
+		}
+	}
+}
+
+// Every entry has its file's type, asked or not, and a symlink's File is what
+// GetAttr answers but for the target, which a listing leaves out.
+func TestAListedSymlinkHasItsTypeAndNoTarget(t *testing.T) {
+	n := newNames(t)
+	ctx := t.Context()
+	link, err := n.Create(ctx, n.admin, n.fs.Root, []byte("l"), vfs.CreateArgs{Kind: vfs.CreateSymlink, Target: []byte("a/target")})
+	n.must(t, err)
+	want, err := n.GetAttr(ctx, n.admin, link.Handle)
+	n.must(t, err)
+	if string(want.Target) != "a/target" {
+		t.Fatalf("GetAttr's target is %q", want.Target)
+	}
+	want.Target = nil
+	for _, fields := range allFields {
+		p, err := n.ReadDir(ctx, n.admin, n.fs.Root, 0, 0, fields)
+		n.must(t, err)
+		e, err := n.LookupEntry(ctx, n.admin, n.fs.Root, []byte("l"), fields)
+		n.must(t, err)
+		for _, e := range append(p.Entries, e) {
+			if e.Type != entity.Symlink {
+				t.Errorf("asking %v, the link's type is %v", fields, e.Type)
+			}
+			if fields&vfs.EntryFile != 0 && !reflect.DeepEqual(*e.File, want) {
+				t.Errorf("asking %v, the link's File is %+v, want %+v", fields, *e.File, want)
+			}
 		}
 	}
 }

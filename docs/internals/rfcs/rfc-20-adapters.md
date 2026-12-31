@@ -171,7 +171,7 @@ single node — as after a node loss (§3.1).
 1. The nightly wire run sends the same `QUERY_DIRECTORY` with an output
    buffer larger than the entry's fixed part but too small for the first name,
    to the reference SMB server and to DittoFS.
-2. The reference answers `STATUS_BUFFER_OVERFLOW` with one partial entry;
+2. The reference answers `STATUS_INFO_LENGTH_MISMATCH`;
    DittoFS answers `STATUS_INVALID_PARAMETER`.
 3. After normalisation (§8.3) the two replies differ in status, and no entry in
    the divergence list names a decision for it. The run is red, with both

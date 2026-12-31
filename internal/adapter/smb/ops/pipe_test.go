@@ -177,7 +177,7 @@ func utf16le(s string) []byte {
 }
 
 // What a file takes and a pipe does not is refused with no service call: a LOCK,
-// a QUERY_INFO, a SET_INFO, and every control code of a file.
+// a QUERY_INFO, a SET_INFO, a QUERY_DIRECTORY, and every control code of a file.
 func TestAPipeIsNoFile(t *testing.T) {
 	f := onPipes(t)
 	id := f.pipe(t, "srvsvc")
@@ -196,6 +196,9 @@ func TestAPipeIsNoFile(t *testing.T) {
 		if status, _ := f.row(t, msg); status != statusNotSupported {
 			t.Errorf("%s on a pipe is answered %#x, want %#x", name, uint32(status), uint32(statusNotSupported))
 		}
+	}
+	if status, _ := f.row(t, search{pattern: "*"}.of(id)); status != statusInvalidParameter { // as any open of no directory (MS-SMB2 3.3.5.18)
+		t.Errorf("a QUERY_DIRECTORY on a pipe is answered %#x, want %#x", uint32(status), uint32(statusInvalidParameter))
 	}
 	for code, row := range ioctl.Table(&ioctl.Handlers{}) {
 		if row.Names != ioctl.File && row.Names != ioctl.Any {
