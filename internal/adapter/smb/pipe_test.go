@@ -139,13 +139,16 @@ func (c *signedIn) parks(id fileID, n uint32) uint64 {
 	return r.id
 }
 
-// answers reads n replies of a record each, and returns them by message ID,
-// which no two may share.
+// answers reads n final replies, and returns them by message ID, which no two may
+// share. It reads past an interim one a slow host may send first.
 func (c *signedIn) answers(n int) map[uint64]reply {
 	c.t.Helper()
 	got := map[uint64]reply{}
-	for range n {
+	for len(got) < n {
 		for _, r := range recv(c.t, c.conn) {
+			if r.status == statusPending {
+				continue
+			}
 			if _, twice := got[r.id]; twice {
 				c.t.Fatalf("message ID %d is answered twice", r.id)
 			}
