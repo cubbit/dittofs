@@ -745,6 +745,28 @@ func (q *journalQueue) joinRemovals(ctx context.Context, b *binding) error {
 	return q.sched.WaitTenant(ctx, src, t)
 }
 
+// forgetParked ends the self-fence's failures of the removals b's Unbind left
+// in the lists, whose runs have returned: nothing tries them again before Drop
+// ends them. The journal's probe goes with them, since a run makes it for its
+// removal: one another share's removal still fails is counted again at its
+// next try.
+func (q *journalQueue) forgetParked(b *binding) {
+	if q == nil {
+		return
+	}
+
+	l := q.removals
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	for k, list := range l.lists {
+		if shardOf(k.Tenant) == b.share.Shard {
+			l.e.fence.forget(l.owner, list.f, b.gc.marks.journal)
+		}
+	}
+}
+
 // dropRemovals ends the lists of b's share, whose runs have returned, and
 // takes none of it again. It answers the files that owed memory something:
 // their guards are Drop's to free.

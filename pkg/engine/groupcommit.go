@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -106,12 +107,17 @@ var errClosed = fmt.Errorf("engine: closed: %w", vfserr.ErrUnavailable)
 // errLost is note's answer once the journal's device is lost whole.
 var errLost = fmt.Errorf("engine: journal device lost: %w", vfserr.ErrUnavailable)
 
+// askedThroughAll is the version a Close asks each file through, above every
+// version a journal gives, so no commitThrough answered meanwhile takes the ask
+// back and leaves the Close to the file's age.
+var askedThroughAll = journal.Version{Epoch: math.MaxUint64, Counter: math.MaxUint64}
+
 // dueFile is a file with uncommitted operations, waiting for a batch.
 type dueFile struct {
 	b         *binding
 	oldest    time.Time       // when its oldest uncommitted operation was staged
 	now       bool            // a stability point, recovery or a clone asked for it
-	asked     journal.Version // the highest version a commitThrough asked now through
+	asked     journal.Version // the highest version a commitThrough or a Close asked now through
 	notBefore time.Time       // a failed commit's retry, not taken before this
 }
 
@@ -433,6 +439,7 @@ func (g *groupCommit) commitAll(b *stopBound) bool {
 			// retry that applies the backlog and the writes together.
 			if d := g.due[f]; d != nil && !g.e.unapplied.has(unappliedKey{share: d.b.share.ID, file: f}) {
 				d.now, asked = true, true
+				d.asked = askedThroughAll
 				if !cleared[f] {
 					cleared[f] = true
 					d.notBefore = time.Time{}
