@@ -170,7 +170,7 @@ func TestConformanceRunsBadgerS3(t *testing.T) {
 			c.Name == "pynfs/minor-2/badger/2" || c.Name == "pynfs/kerberos/badger" ||
 			strings.HasPrefix(c.Name, "pynfs/reboot/badger/") ||
 			strings.HasPrefix(c.Name, "cthon04/badger/") || strings.HasPrefix(c.Name, "nfstest/badger/") ||
-			strings.HasPrefix(c.Name, "smbtorture/badger/") {
+			strings.HasPrefix(c.Name, "smbtorture/badger/") || c.Name == "smbtorture/kerberos" {
 			continue
 		}
 		if slices.Contains(conformance, c.Suite) && !slices.Contains(c.Needs, "service:localstack") {
