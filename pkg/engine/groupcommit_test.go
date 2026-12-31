@@ -537,8 +537,10 @@ func TestAFailingFileFailsNoOther(t *testing.T) {
 	if !errors.Is(errs[2], vfserr.ErrDelay) {
 		t.Errorf("the failing file's commit: %v, want ErrDelay at its deadline", errs[2])
 	}
-	if !u.e.Failing(u.rec, d) || u.e.Failing(u.rec, a) {
-		t.Errorf("existence_commit_failing names d %v and a %v; want d alone", u.e.Failing(u.rec, d), u.e.Failing(u.rec, a))
+	// The batch that fails d alone may still run when d's commit gives up.
+	eventually(t, "existence_commit_failing names d", func() bool { return u.e.Failing(u.rec, d) })
+	if u.e.Failing(u.rec, a) {
+		t.Error("existence_commit_failing names a, want d alone")
 	}
 }
 
