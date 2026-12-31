@@ -31,7 +31,7 @@ Epic 15 turns every SMB suite on against the node `dfs` runs. Each is graded aga
 
 **At the end of the epic:**
 
-- `smbtorture`, `smbtorture/kerberos`, `wpts`, `clients` with its options for SMB 2.1, macOS and Windows, and `fs-fuzz` run against DittoFS in CI. What needs a remote store still waits for one;
+- `smbtorture`, `smbtorture/kerberos`, `wpts`, `clients` with its options for SMB 2.1, macOS and Windows, and `fs-fuzz/smb`, a new option, run against DittoFS in CI. What needs a remote store still waits for one;
 - a new option, `wpts/domain`, runs the WPTS tests that need an Active Directory domain;
 - every known-failure file lists RFC 22 §18's "Tests expected to fail" by name, and every other failure of the first runs with the issue that will fix it;
 - the SMB scenarios run on the dedicated host, and its nightly performance run measures DittoFS over SMB beside Samba.
@@ -50,7 +50,7 @@ dt's fixture serving SMB: a free port, port 445, a share mounted by each platfor
 | The rows that need Windows itself, through `robocopy` and Explorer | E16's T16.5a, on the cell T15.9 turns on |
 | SMB's own nightly benchmark, `smb-night` | E16's T16.7b |
 | The tests that need more than one channel, and the WPTS settings that let them run: `IsMultiChannelCapable`, a second client address, and `FSCTL_QUERY_NETWORK_INTERFACE_INFO` among the control codes said to be unsupported | T5.6 (#8881). If it merges before T15.5, T15.5 changes the settings; if after, T5.6 does, and takes the entries out |
-| The cells on `badger-s3`, `clients/s3` among them | the change that gives a share a remote store (RFC 8's second part); until then CI's filter names them (D2) |
+| The cells on `badger-s3`, `clients/s3` among them | RFC 8's second part, the remote tier: [the SMB plan's deferral ledger](rfc-22-smb-plan.md#65-deferral-ledger) has the row, "The SMB suites on the S3 profile". Until then CI's filter names them (D2) |
 | What `adapters.smb.pending_timeout` and `recall_timeout` do | E9's T9.5, their first reader |
 | The user guide's SMB pages | the cutover (RFC 20's implementation plan's ledger). The suites' own READMEs under `test/` are in scope |
 | Every step that needs a second node, and Witness | the cluster stage; the tests are entries (R10) |
@@ -145,11 +145,11 @@ Not obligations of this epic: §18's rows (each belongs to the epic that turns i
 
 **D1. No settings work but one test.** `pkg/adapter/settings.SMB` holds every RFC 13 key with its default, its class and its check, the node's table declares the section, and the node's slot builds the adapter, applies a live change with `Reconfigure` and replaces it when the port changes. `TestAdaptersOffByDefault`, `TestPortRowMovesAdapter` and `TestAppendixBMatchesTheTable` (`internal/node`), `TestReconfigureRefusesAndLeavesTheServerAsItWas` and `TestALiveSettingReachesConnectionsAcceptedAfterTheChange` (`internal/adapter/core`) and `TestDefaultsAreRFC13s` (`pkg/adapter/settings`) hold that. The dialect range alone has no row (T15.12). *Prior art:* NFS's epic 15 found the same.
 
-**D2. A `badger` cell beside each `badger-s3` one.** The SMB suites name `badger-s3`, which dt cannot set up until a share has a remote store. Each gains `badger`, and CI's filter names the `badger-s3` cells. `clients`' `s3.sh` reads a bucket, which only `badger-s3` has, so it becomes an option of its own, `clients/s3`, and is filtered with them. *Marker:* `decision:` at each matrix, saying when to drop `badger`. *Prior art:* `pynfs`, `cthon04` and `nfstest` on `develop`.
+**D2. A `badger` cell beside each `badger-s3` one.** The SMB suites name `badger-s3`, which dt cannot set up until a share has a remote store. Each gains `badger`, and CI's filter names the `badger-s3` cells. `clients`' `s3.sh` reads a bucket, which only `badger-s3` has, so it becomes an option of its own, `clients/s3`, and is filtered with them. RFC 29 §4.3 has conformance run the production profile only, and T15.3 amends that sentence for as long as v1.0 is judged on local Badger. *Marker:* `decision:` at each matrix, saying when to drop `badger`. *Prior art:* `pynfs`, `cthon04` and `nfstest` on `develop`.
 
-**D3. The suites are turned on as soon as a client can sign in and open a file, and they block at once.** `smbtorture` and `wpts` are in the pull requests' tier in the registry already, and `smbtorture/kerberos` runs after each merge. Each blocks from the change that turns it on, once three runs in a row grade green. So a pull request that makes a test pass takes its entry out before it merges, and one that breaks a listed-green test cannot merge. Waiting until every handler is in would keep the lists shorter at first, but would leave the remaining handlers with no outside check, and the first run would then find everything at once. A trial week without blocking would let a change that forgets its entry turn `develop` red after the merge. Nor are the suites tied to the paths a pull request touches: RFC 29 §4.3 allows that for a narrow suite, and these run on the whole stack. *Prior art:* `pynfs` was turned on blocking while NFS's epic 10 was open.
+**D3. The suites are turned on as soon as a client can sign in and open a file, and they block at once.** `smbtorture` and `wpts` are in the pull requests' tier in the registry already, and `smbtorture/kerberos` runs after each merge. Each blocks from the change that turns it on, which merges once three runs in a row of its own branch, rebased on `develop`, grade green: its pull request's runs, or dispatched ones for a suite of a later tier. So a pull request that makes a test pass takes its entry out before it merges, and one that breaks a listed-green test cannot merge. Waiting until every handler is in would keep the lists shorter at first, but would leave the remaining handlers with no outside check, and the first run would then find everything at once. A trial week without blocking would let a change that forgets its entry turn `develop` red after the merge. Nor are the suites tied to the paths a pull request touches: RFC 29 §4.3 allows that for a narrow suite, and these run on the whole stack. *Prior art:* `pynfs` was turned on blocking while NFS's epic 10 was open.
 
-**D4. What an entry says, and who writes the first ones.** A planned entry names the open epic issue of the SMB epic that owns the command, and #8749, E16's, when that epic is closed or none owns it. The burn-down replaces it with the defect's own issue when it files one. A pattern is used only while every test it matches fails for one reason, as before the handler they need exists; once one of them passes, the rest are listed by name. The first lists are written by hand from the runs: dt has no command that writes entries from a run, and six files don't earn one. *Marker:* a comment at the top of each file. *Prior art:* the four NFS lists.
+**D4. What an entry says, and who writes the first ones.** A planned entry names the open epic issue of the SMB epic that owns the command, and #8749, E16's, when that epic is closed or none owns it. The burn-down replaces it with the defect's own issue when it files one. A pattern is used only while every test it matches fails for one reason, as before the handler they need exists; once one of them passes, the rest are listed by name. The first lists are written by hand from the runs: dt has no command that writes entries from a run, and seven files don't earn one. *Marker:* a comment at the top of each file. *Prior art:* the four NFS lists.
 
 **D5. A test that never ends leaves the list of tests.** dt grades a test its limit stopped as new, whatever the entries say, so no entry can hold one. `smb2.notify.mask-change` waits for a change that RFC 22 §8's filter leaves out, and `tests.txt` already says why it isn't there. `smb2.change_notify_disabled` joins it: it wants a share that answers no notification, which only Samba can be set to, and on any other its watch waits for a change nobody makes. RFC 22 §18's row on `mask-change` gains the words "never ends, so it is not run". A test that never ends because its handler isn't there yet leaves too, with its issue beside its reason. *Prior art:* the header of `tests.txt`.
 
@@ -159,7 +159,7 @@ Not obligations of this epic: §18's rows (each belongs to the epic that turns i
 
 **D8. A reset waits for the old share to be gone.** `Reset`'s `decision:` on `develop` says a share's deletion never ends, so a fixture must keep no files in a share it resets. It ends now (`TestAShareDeletedThroughTheAPIEndsSucceeded`, `internal/node`), so `Reset` waits for the deletion's operation and then creates the share. If the wait makes smbtorture's resets, one a test, too slow, each takes a namespace of its own instead, as that comment has it. *Prior art:* none needed: it is the order an administrator follows.
 
-**D9. WPTS's domain tests are an option, on a domain dt starts.** `wpts/domain` runs the few tests a workgroup leaves out, after each merge. The base cell keeps the workgroup, so that every pull request's WPTS run doesn't wait for a domain controller, nor fail with it; there, those tests are expected skips that name the option. The fixture gains `domain: true`: dt starts the controller of `test/integration/ad-dc`, has the server join through the API as an administrator would, and gives `{realm}` and `{dc}` to the cell. `fs-fuzz` takes that controller instead of its own and joins its reference to it; its control option, with no DittoFS, keeps starting its own. *Marker:* `decision:` at the field: the join is online, with the image's own administrator. *Prior art:* `smbtorture/kerberos`, an option for the tests that need a KDC, and the NFS side of `fs-fuzz`, where dt starts DittoFS and hands over its address.
+**D9. WPTS's domain tests are an option, on a domain dt starts.** `wpts/domain` runs the few tests a workgroup leaves out, after each merge. The base cell keeps the workgroup, so that every pull request's WPTS run doesn't wait for a domain controller, nor fail with it; there, those tests are expected skips that name the option. The fixture gains `domain: true`: dt starts the controller of `test/integration/ad-dc`, has the server join through the API as an administrator would, and gives `{realm}` and `{dc}` to the cell. `fs-fuzz` gets an option for DittoFS over SMB, `fs-fuzz/smb`, which takes that controller instead of its own and joins its reference to it. It can't be the base cell, whose fixture every option would inherit with no way to drop it: the base stays without one and becomes today's control, one reference against another, which starts its own controller, and the option `samba` goes. *Marker:* `decision:` at the field: the join is online, with the image's own administrator. *Prior art:* `smbtorture/kerberos`, an option for the tests that need a KDC, and `fs-fuzz/nfs`, where dt starts DittoFS and hands over its address.
 
 **D10. `encryption: preferred` goes.** RFC 29 §4.2 has the field set one setting of the adapter, which v2 does not have: a session encrypts when its client offers it, and a share says when it must (RFC 22 §5.1). `wpts` is the only fixture that names the field. *Prior art:* none needed: it removes a field nothing reads.
 
@@ -170,9 +170,11 @@ Not obligations of this epic: §18's rows (each belongs to the epic that turns i
 ```text
 .github/workflows/tests.yml                    T15.3 to T15.9   the suites leave the filter, their badger-s3 cells named in
                                                                 it; the SMB cells on Linux get the disk set aside up front
-test/suites.yaml                               T15.3 to T15.11  badger; wpts/domain, clients/s3; the scenarios' select
+test/suites.yaml                               T15.3 to T15.11  badger; wpts/domain, clients/s3, fs-fuzz/smb; the
+                                                                scenarios' select
 test/harness/registry/{registry,yaml,check}.go T15.1, T15.6     SMB.Encryption gone; Fixture.Domain, and the needs it
                                                                 implies
+                                               T15.4            {hosts} among the placeholders
 test/harness/run/fixture.go                    T15.1, T15.6     the fields a cell's axes fill in
 test/harness/fixture/spec.go                   T15.1, T15.2,    Unserved gives up a refusal in each; badger-s3's stays
                                                T15.8
@@ -191,7 +193,8 @@ test/smb-conformance/smbtorture/known.yaml     T15.3            written for v2
 test/smb-conformance/smbtorture/baseline-results.md  T15.3      written again with `dt known baseline`
 test/smb-conformance/smbtorture/known-kerberos.yaml  T15.4      written for v2
 test/smb-conformance/ptfconfig/*.template      T15.5, T15.6     what v2 serves; the domain's values
-test/smb-conformance/known.yaml                T15.5, T15.6     written for v2
+test/smb-conformance/known.yaml                T15.5            written for v2
+test/smb-conformance/known-domain.yaml         T15.6            wpts/domain's own
 test/smb-conformance/README.md                 T15.5            how to run the cells, v1's text gone
 test/fsfuzz/fixture/smb/fixture.go             T15.7            the DittoFS side, on dt's controller
 test/fsfuzz/cmd/fsfuzz/main.go                 T15.7            its flags; "not run" for SMB gone
@@ -206,6 +209,7 @@ docs/internals/rfcs/rfc-22-smb.md              T15.3, T15.6,    §18: mask-chang
 docs/internals/rfcs/rfc-29-test-harness.md     T15.1, T15.2,    §4.2: `encryption` gone, the shares keys, `domain`
                                                T15.6
                                                T15.3            §4.3: the profile conformance runs on
+                                               T15.4            §4.2: what `{server}` is, and `{hosts}`
 ```
 
 ## 6. Subtasks
@@ -245,12 +249,12 @@ docs/internals/rfcs/rfc-29-test-harness.md     T15.1, T15.2,    §4.2: `encrypti
 - **Covers:** R1, R2, R9, R10, R11, R12, R22.
 - **Deliverables:**
   - The suite on `badger`, out of CI's filter and blocking (D2, D3), and RFC 29 §4.3's sentence on the profile conformance runs on. The step of `tests.yml` that gives a fixture's server a disk set aside up front, for the SMB cells on Linux too.
-  - `--option=torture:user2name={user2}` and its password, for the tests that need a second user: `smb2.session.bind_different_user`, an entry of T5.6's until it lands, and `smb2.durable-open.reopen6`, which E10's document leaves to this suite and 4.22.6 doesn't have: it runs, in `smb2.durable-open`, once the pin moves.
+  - `--option=torture:user2name={user2}` and its password, for the tests that need a second user: `smb2.session.bind_different_user`, an entry naming #8738 until T5.6 lands, and `smb2.durable-open.reopen6`, which E10's document leaves to this suite and 4.22.6 doesn't have: it runs, in `smb2.durable-open`, once the pin moves.
   - Three lines in `tests.txt` and one out (R2, D5), and `subunit.go` keeping an `rpc.` name as it is. Today it puts `smb2.` before every name that lacks it, and cuts a name at its first space, which would give every test of the group `srvsvc (admin access)` one name.
   - `known.yaml` written from the first runs: §18's list by name; Witness; D6's two; the tests of a null or guest session that asks for a key, which RFC 22 §4.1 gives none, naming #8738; the `smb2.ioctl` tests E13 listed on #8748 and the calls of `rpc.srvsvc` that RFC 22 §5.2 declines (§9, point 1); every other failure by D4. Consumed by T16.3.
   - The time each line and shard takes, and `shards:` set from it.
 - **Acceptance criteria:**
-  - Three runs in a row on `develop` grade green, inside the time a pull request's cell may take. A test that fails in some of them is `intermittent`, with its issue.
+  - Three runs in a row of the branch, rebased on `develop`, grade green (D3), inside the time a pull request's cell may take. A test that fails in some of them for a known reason is an `intermittent` entry, with its issue. Any other flake is quarantined, with an issue and an expiry date.
   - No entry keeps a v1 reason, and the issue of every planned entry is open.
   - Every test §18 names is run, or is out of the list with its reason there: it never ends (D5), or the pinned smbtorture doesn't have it (R2).
 - **Tests:** the cell itself. In dt's `unit` tests: an `rpc.srvsvc` result read under its own name, beside an `smb2.` one (catches the prefix that would hide it from the list).
@@ -260,9 +264,9 @@ docs/internals/rfcs/rfc-29-test-harness.md     T15.1, T15.2,    §4.2: `encrypti
 
 **Subtask T15.4 estimate: 1.5 man-days.**
 
-- **Track:** the team. **Depends on:** T15.3, T5.5.
+- **Track:** the team. **Depends on:** T15.3, T5.5, S6b.
 - **Covers:** R3, R9, R10, R12, R19, R20, R22.
-- **Deliverables:** `smbtorture/kerberos` on `badger`, out of CI's filter. `{server}` becomes the machine's name where the fixture serves SMB, for the server's principal and for the ticket: today the fixture gives an address. A new placeholder, `{hosts}`, is an `/etc/hosts` that gives that name the address the server listens on. The tool's container mounts it, since a machine's own file often gives its name a loopback address. RFC 29 §4.2 says both in the same pull request. `{user2}`'s principal in dt's KDC. `known-kerberos.yaml` written for v2. Needs S6b's Kerberos half. Consumed by T16.3.
+- **Deliverables:** `smbtorture/kerberos` on `badger`, out of CI's filter. `{server}` becomes the machine's name where the fixture serves SMB, for the server's principal and for the ticket: today the fixture gives an address. A new placeholder, `{hosts}`, is an `/etc/hosts` that gives that name the address the server listens on. The tool's container mounts it, since a machine's own file often gives its name a loopback address. The registry's check knows it, and RFC 29 §4.2 says both in the same pull request. `{user2}`'s principal in dt's KDC, and `{user2}` with its password in the option's command, which is its own and doesn't get T15.3's. `known-kerberos.yaml` written for v2. Needs S6b's Kerberos half. Consumed by T16.3.
 - **Acceptance criteria:**
   - Every session of the cell signs in with a ticket: `--use-kerberos=required` stays.
   - In the tool's container `{server}` resolves to the address whose SMB port the fixture has checked, whatever the machine's own files say.
@@ -277,20 +281,20 @@ docs/internals/rfcs/rfc-29-test-harness.md     T15.1, T15.2,    §4.2: `encrypti
 - **Deliverables:**
   - The suite on `badger`, out of CI's filter and blocking (D2, D3).
   - The templates say what v2 serves: directory leases unsupported (RFC 22 §6.2); persistent handles supported, with `CAShareName` naming `smbpersistent`; the two application-instance contexts out of `UnsupportedCreateContexts`; the group that holds `SharePath`, `IsSetZeroDataImplemented` and `VolumnClusterSize`, so `BVT_SMBDialect`, `BVT_SetZeroData` and `BVT_DuplicateExtentsToFile` run. Every other property is compared once with what RFC 22 says.
-  - `known.yaml` written for v2: §18's list by name, the shared-disk tests one by one; the domain's tests as skips that name `wpts/domain` (D9); `BVT_EnumerateSnapShots` as a skip that cites RFC 22 §15; the tests of more than one channel as entries naming #8881.
+  - `known.yaml` written for v2: §18's list by name, the shared-disk tests one by one; the domain's tests as skips that name `wpts/domain` (D9); `BVT_EnumerateSnapShots` as a skip that cites RFC 22 §15; the tests of more than one channel as entries naming #8738, epic 5's issue, until T5.6 lands.
   - `test/smb-conformance/README.md` rewritten. Consumed by T15.6 and T16.3.
 - **Acceptance criteria:**
   - No test is skipped because of a property that contradicts RFC 22: every skip's entry names a section or an owner.
-  - Three runs in a row on `develop` grade green.
+  - Three runs in a row of the branch, rebased on `develop`, grade green (D3).
 - **Tests:** the cell. A property turned back to its old value leaves a test skipped with no entry, and the cell is "not run".
 
 ### T15.6 A domain, and WPTS in it
 
 **Subtask T15.6 estimate: 3.5 man-days.**
 
-- **Track:** the team. **Depends on:** T15.5.
+- **Track:** the team. **Depends on:** T15.5, S6b.
 - **Covers:** R4, R9, R10, R11, R12, R20, R21, R22, R23.
-- **Deliverables:** `domain: true` in the registry and `domain.go` in the fixture (D9): the controller started and ready, `{user}` and `{user2}` accounts of it, the server joined through the API, and left when the cell ends. Placeholders `{realm}` and `{dc}`. `wpts/domain` with the domain's values in the templates: `BVT_FilePermission_AccessAllow_UserSid`, `BVT_FolderPermission_AccessAllow_UserSid`, `BVT_SMB2Basic_Query_Quota_Info`, `BVT_KerbAuth_Success`, and the entries `BVT_CBAC_*` (RFC 22 §11) and `BVT_SharePermission_AccessAllow_UserSid` (`env`). RFC 29 §4.2 gains the field, and RFC 22's suites paragraph the option. Needs S6b. Consumed by T15.7 and T16.3.
+- **Deliverables:** `domain: true` in the registry and `domain.go` in the fixture (D9): the controller started and ready, `{user}` and `{user2}` accounts of it, the server joined through the API, and left when the cell ends. Placeholders `{realm}` and `{dc}`. `wpts/domain` with the domain's values in the templates: `BVT_FilePermission_AccessAllow_UserSid`, `BVT_FolderPermission_AccessAllow_UserSid`, `BVT_SMB2Basic_Query_Quota_Info`, `BVT_KerbAuth_Success`, and the entries `BVT_CBAC_*` (RFC 22 §11) and `BVT_SharePermission_AccessAllow_UserSid` (`env`). They are in a file of the option's own, `known-domain.yaml`: the base's skips run here, and an entry can't be held to the base cell alone. RFC 29 §4.2 gains the field, and RFC 22's suites paragraph the option. Needs S6b. Consumed by T15.7 and T16.3.
 - **Acceptance criteria:**
   - The four tests run and pass, or are planned entries.
   - A join that fails ends the cell with exit 2 and the operation's error.
@@ -304,10 +308,10 @@ docs/internals/rfcs/rfc-29-test-harness.md     T15.1, T15.2,    §4.2: `encrypti
 
 - **Track:** the team. **Depends on:** T15.6, T8.4b, T8.5, T8.6b.
 - **Covers:** R6, R9, R11, R12, R22, R23.
-- **Deliverables:** `fs-fuzz`'s base cell with a DittoFS fixture on `badger` in a domain, one share, `profiles`, where Domain Users hold read-write. `fixture up --proto smb --dut dfs` takes the server's address and port, and the controller's, joins the reference there, adds its own accounts and mounts both shares; `fixture down` leaves dt's controller alone. `WriteNotRun`'s SMB case goes. `known-smb.yaml` from the first blocks: a divergence by design cites its section, one where the reference departs from the protocol says so, any other names its issue. The base cell loses `blocking: false`, which today nobody would hear fail at night, and the control option states its own. `DESIGN.md` §3 follows, and the suites paragraph stops saying the cell reports not run. Consumed by T16.3.
+- **Deliverables:** the option `fs-fuzz/smb` (D9), with a DittoFS fixture on `badger` in a domain, one share, `profiles`, where Domain Users hold read-write. The base cell becomes the control, in the place of the option `samba`. `fixture up --proto smb --dut dfs` takes the server's address and port, and the controller's, joins the reference there, adds its own accounts and mounts both shares; `fixture down` leaves dt's controller alone. `WriteNotRun`'s SMB case goes. `known-smb.yaml` from the first blocks: a divergence by design cites its section, one where the reference departs from the protocol says so, any other names its issue. The option blocks, since nobody hears a cell that doesn't fail at night; the control stays as it is, not blocking. `DESIGN.md` §3 follows, and the suites paragraph stops saying the cell reports not run. Consumed by T16.3.
 - **Acceptance criteria:**
   - Three blocks of rounds, each from a random start, end with no divergence outside the list, over NTLM. The rounds a night runs are set from the time measured.
-  - The control option runs as before.
+  - The control and `fs-fuzz`'s NFS cells run as before, with no DittoFS started for the first.
 - **Tests:** the cell; the fixture's own tests with a DittoFS side whose address is missing or whose share is not there (each refused, never "no divergence").
 
 ### T15.8 The Linux client at 3.1.1 and at 2.1
@@ -341,7 +345,7 @@ docs/internals/rfcs/rfc-29-test-harness.md     T15.1, T15.2,    §4.2: `encrypti
 
 - **Track:** the team. **Depends on:** T5.3, T5.4, T8.4b, T8.5, T8.6b.
 - **Covers:** R7, R9, R12.
-- **Deliverables:** the `select` of `e2e/system` widened in both tiers from the NFS scenarios to all but the three longest, `90`, `91` and `92`, to which T16.5b gives room. The 36 SMB entries of `test/scenarios/known.yaml` written again from a run: 32 say today that sign-in is refused, and `13`, `20`, `21` and `91` stop before it for causes of their own, which stay until those are fixed. Consumed by T16.5b.
+- **Deliverables:** the `select` of `e2e/system` widened in both tiers from the NFS scenarios to all but the three longest, `90`, `91` and `92`, to which T16.5b gives room, and its `decision:` comment without "(roadmap v1.1)". The 36 SMB entries of `test/scenarios/known.yaml` written again from a run: 32 say today that sign-in is refused, and `13`, `20`, `21` and `91` stop before it for causes of their own, which stay until those are fixed. Consumed by T16.5b.
 - **Acceptance criteria:**
   - A merge run on the dedicated host grades green inside the suite's 90 minutes.
   - Each entry left names where its scenario stops now, and an open issue.
