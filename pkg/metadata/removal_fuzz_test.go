@@ -41,6 +41,69 @@ func fuzzRemovals() []entity.Removal {
 	return []entity.Removal{truncate, deallocate, release, clone}
 }
 
+// damagedRemoval is a removal no writer records.
+type damagedRemoval struct {
+	name    string
+	removal entity.Removal
+}
+
+// damagedRemovals is a valid clone, truncate or punch damaged in one way each:
+// a clone's spec that is not its extent's or reads outside any file, and a
+// cursor outside the extent.
+func damagedRemovals() []damagedRemoval {
+	clone := func(damage func(m *entity.Removal)) entity.Removal {
+		m := fuzzRemovals()[3]
+		m.Extent = entity.ExtentOf(2*mib, 3*mib)
+		m.Cursor = 2 * mib
+		m.Clone.DstOff = 2 * mib
+		damage(&m)
+
+		return m
+	}
+	truncate := fuzzRemovals()[0]
+	truncate.Cursor = truncate.Extent.Offset - 1
+	punch := fuzzRemovals()[1]
+	punch.Cursor = punch.Extent.End() + 1
+
+	return []damagedRemoval{
+		{"source below zero", clone(func(m *entity.Removal) {
+			m.Clone.SrcOff = -1
+		})},
+		{"source end past the largest offset", clone(func(m *entity.Removal) {
+			m.Clone.SrcOff = entity.EndOfFile - mib + 1
+		})},
+		{"destination below zero", clone(func(m *entity.Removal) {
+			m.Clone.DstOff = -1
+		})},
+		{"destination end past the largest offset", clone(func(m *entity.Removal) {
+			m.Clone.DstOff = entity.EndOfFile
+		})},
+		{"destination not the extent's start", clone(func(m *entity.Removal) {
+			m.Clone.DstOff = mib
+		})},
+		{"length below zero", clone(func(m *entity.Removal) {
+			m.Clone.Len = -1
+		})},
+		{"length shorter than the extent", clone(func(m *entity.Removal) {
+			m.Clone.Len = mib / 2
+		})},
+		{"length longer than the extent", clone(func(m *entity.Removal) {
+			m.Clone.Len = 2 * mib
+		})},
+		{"length zero over an empty extent", clone(func(m *entity.Removal) {
+			m.Extent.Length, m.Clone.Len = 0, 0
+		})},
+		{"clone's cursor below the extent", clone(func(m *entity.Removal) {
+			m.Cursor = 2*mib - 1
+		})},
+		{"clone's cursor past the extent", clone(func(m *entity.Removal) {
+			m.Cursor = 3*mib + 1
+		})},
+		{"truncate's cursor below the extent", truncate},
+		{"punch's cursor past the extent", punch},
+	}
+}
+
 // undecodableRecord is a record refused as the decoders' callers expect: one
 // of a file's own records that does not decode, so the removal that reads it
 // wedges that file alone.
@@ -90,11 +153,13 @@ func FuzzRemovalIndexKey(f *testing.F) {
 
 // FuzzRemovalRecord decodes any bytes as a removal record's value. Nothing
 // panics; a refusal is an undecodable file record; what it accepts holds an
-// extent no lower than zero that ends no earlier than it starts, a named
-// kind, a clone's spec exactly when it is a clone, and versions with no
-// epoch, and is written back as the very bytes it read, so no field was read
-// past the value or left unread. The decoder reads nothing else, so those
-// bytes decode to the same removal.
+// extent no lower than zero that ends no earlier than it starts, a cursor
+// inside it or at its end, a named kind, a clone's spec exactly when it is a
+// clone, the key's version, and versions with no epoch. A clone's spec copies
+// some bytes, onto the extent and nothing else, from a source range no lower
+// than zero that ends no later than EndOfFile. It is written back as the very
+// bytes it read, so no field was read past the value or left unread. The
+// decoder reads nothing else, so those bytes decode to the same removal.
 func FuzzRemovalRecord(f *testing.F) {
 	for _, m := range fuzzRemovals() {
 		f.Add(fuzzVersion[:], encodeRemoval(m))
@@ -127,6 +192,10 @@ func FuzzRemovalRecord(f *testing.F) {
 	cloneWithoutSpec.Clone = nil
 	f.Add(fuzzVersion[:], encodeRemoval(cloneWithoutSpec))
 
+	for _, c := range damagedRemovals() {
+		f.Add(fuzzVersion[:], encodeRemoval(c.removal))
+	}
+
 	f.Fuzz(func(t *testing.T, version, value []byte) {
 		var v entity.JournalVersion
 		copy(v[:], version) // a key holds sixteen bytes; any other count is padded or cut
@@ -145,6 +214,35 @@ func FuzzRemovalRecord(f *testing.F) {
 		}
 		if (m.Kind == entity.RemoveClone) != (m.Clone != nil) {
 			t.Fatalf("value %x: accepted kind %v with clone spec %t, want a spec exactly on a clone", value, m.Kind, m.Clone != nil)
+		}
+
+		if m.Version != v {
+			t.Fatalf("value %x: version %x, want the key's %x", value, m.Version, v)
+		}
+
+		if m.Cursor < m.Extent.Offset || m.Cursor > m.Extent.End() {
+			t.Fatalf(
+				"value %x: accepted cursor %d outside extent %+v",
+				value,
+				m.Cursor,
+				m.Extent,
+			)
+		}
+
+		if c := m.Clone; c != nil {
+			if c.Len <= 0 || c.DstOff != m.Extent.Offset || c.Len != m.Extent.Length {
+				t.Fatalf(
+					"value %x: accepted a clone of %d bytes at %d over extent %+v",
+					value,
+					c.Len,
+					c.DstOff,
+					m.Extent,
+				)
+			}
+
+			if c.SrcOff < 0 || c.SrcOff > entity.EndOfFile-c.Len {
+				t.Fatalf("value %x: accepted a clone of %d bytes from %d", value, c.Len, c.SrcOff)
+			}
 		}
 		vs := []entity.JournalVersion{v, m.FileVersion}
 		if m.Clone != nil {

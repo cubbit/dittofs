@@ -199,8 +199,10 @@ func decodeRemoval(version entity.JournalVersion, b []byte) (entity.Removal, err
 		return m, fileRecord(err)
 	}
 	// No writer records an extent below zero or one ending before it starts,
-	// a kind it does not name, a clone's spec on any kind but a clone's, or a
-	// clone without its spec.
+	// a kind it does not name, a clone's spec on any kind but a clone's, a
+	// clone without its spec, or a cursor outside the extent. A batch runs from
+	// the cursor on, so one below the extent changes bytes outside it, and one
+	// past it finishes a removal that removed nothing.
 	if err := checkExtent("removal", start, end); err != nil {
 		return entity.Removal{}, err
 	}
@@ -209,8 +211,34 @@ func decodeRemoval(version entity.JournalVersion, b []byte) (entity.Removal, err
 		return entity.Removal{}, fileRecord(fmt.Errorf("%w: removal kind %d", errMalformed, m.Kind))
 	case (m.Kind == entity.RemoveClone) != (m.Clone != nil):
 		return entity.Removal{}, fileRecord(fmt.Errorf("%w: removal kind %v with clone spec %t", errMalformed, m.Kind, m.Clone != nil))
+	case m.Cursor < start || m.Cursor > end:
+		return entity.Removal{}, fileRecord(fmt.Errorf(
+			"%w: removal cursor %d outside [%d, %d]", errMalformed, m.Cursor, start, end,
+		))
+	}
+
+	if m.Clone != nil {
+		if err := checkCloneSpec(*m.Clone, m.Extent); err != nil {
+			return entity.Removal{}, err
+		}
 	}
 	return m, nil
+}
+
+// checkCloneSpec refuses the spec of a clone over ext that copies nothing,
+// writes anything but ext, or reads below zero or past EndOfFile: phase 1
+// records none of them, and a batch would copy the wrong bytes. ext passed
+// checkExtent, so a destination equal to it is in range too.
+func checkCloneSpec(c entity.CloneSpec, ext entity.Extent) error {
+	if c.Len == 0 || c.DstOff != ext.Offset || c.Len != ext.Length ||
+		c.SrcOff < 0 || c.SrcOff > entity.EndOfFile-c.Len {
+		return fileRecord(fmt.Errorf(
+			"%w: clone of %d bytes from %d to %d over [%d, %d)",
+			errMalformed, c.Len, c.SrcOff, c.DstOff, ext.Offset, ext.End(),
+		))
+	}
+
+	return nil
 }
 
 // fence is the (shard, epoch) a file's commits on one path must carry.
