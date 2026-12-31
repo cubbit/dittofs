@@ -368,7 +368,7 @@ A client's first request (`NEGOTIATE`) lists the protocol versions (dialects)
 it speaks and, from 3.1.1, the signing and encryption algorithms it supports;
 the server picks one of each, and which to offer is its choice. We serve the
 SMB 2 and 3 dialects supported Windows releases use, refuse older ones, and
-prefer the strongest algorithms.
+prefer the strongest algorithms that clients in use handle correctly (§3.2).
 
 ### 3.1 Dialects
 
@@ -436,11 +436,23 @@ takes the first of its own order that the client also offers:
 
 - protecting the negotiation (preauthentication integrity): SHA-512, the only
   one defined;
-- encryption: AES-256-GCM, AES-128-GCM, AES-256-CCM, AES-128-CCM;
+- encryption: AES-128-GCM, AES-256-GCM, AES-128-CCM, AES-256-CCM;
 - signing: AES-GMAC, AES-CMAC; HMAC-SHA256 on 2.1;
 - the server name the client meant (netname context): read, not checked;
 - **not offered**: compression, the RDMA transform, and the transport
   capabilities context that signals QUIC.
+
+> decision: an AES-128 cipher comes before the AES-256 one of its mode. The
+> cipher is chosen for every 3.1.1 connection, encrypted or not, and Linux's
+> client, which offers both, derives its signing key with a length of 256 bits
+> once it is an AES-256 one, where a signing key is of 128: its signatures are
+> then wrong and its mount is refused. A client that offers AES-256 alone gets
+> it, though a Linux one set to do so is still refused. MS-SMB2 3.1.4.2 read
+> literally gives the signing key 256 bits too; it stays at 128, as other
+> implementations have it. AES-128 first is also the default of Windows and of
+> Samba. The cost: clients that offer both encrypt with 128-bit keys. Overturned
+> by a setting that names the ciphers, or by a client that must have AES-256 and
+> offers both.
 
 A 3.1.1 client that offers no cipher the server shares gets no encryption, and
 cannot reach a share that requires it ([§5.1](#5.1%20Share%20flags)).
@@ -4218,7 +4230,7 @@ name, a SID, a principal or a client address
 
 | Requirement | Check | Fails without the rule |
 | --- | --- | --- |
-| §3.1 dialects | An SMB1-only and a 2.0.2-only negotiate are refused; a 3.1.1 client gets SHA-512 and its first shared cipher. | an SMB1 fallback left in |
+| §3.1 dialects | An SMB1-only and a 2.0.2-only negotiate are refused; a 3.1.1 client gets SHA-512 and the first cipher of the server's order that it offers. Mount from Linux at 3.1.1, whose client offers AES-128-GCM and AES-256-GCM: assert success. | an SMB1 fallback left in, or AES-256 chosen for a Linux client |
 | §3.1 server GUID | Negotiate, restart the node, negotiate again: assert one `ServerGuid`, the installation's ID. **(cluster)** Negotiate with a second gateway node: assert the same one. | a GUID drawn at each start, or the node's own ID |
 | §4.1 signing | Negotiate from 2.1, 3.0 and 3.1.1 clients; assert `SMB2_NEGOTIATE_SIGNING_REQUIRED` in every response. After session setup, send an unsigned, unencrypted request; assert `STATUS_ACCESS_DENIED`. Replay a message ID already answered, with a bad signature: assert the connection closed and no second signed response for that ID. Set up a null session and a guest one: assert each `TREE_CONNECT` to `IPC$` succeeds and to a data share without the guest flag is `STATUS_ACCESS_DENIED`. Set the share's guest flag: assert the guest's `TREE_CONNECT` succeeds unsigned and the null session's is still `STATUS_ACCESS_DENIED`; set the share to encrypt as well: assert the guest refused. Re-authenticate a signed session as guest: assert `STATUS_ACCESS_DENIED`, and the session and its trees gone. Send a signed request with one signature byte flipped; assert `STATUS_ACCESS_DENIED` on its message ID and the next request on the connection served. Under each signing algorithm, hold a blocking `LOCK` and send a signed `CANCEL` for it: assert `STATUS_CANCELLED` and the connection open. Hold one again and send an unsigned `CANCEL` for it naming the session: assert `STATUS_ACCESS_DENIED` under a zero signature and the `LOCK` still held pending. Send a `CANCEL` with one signature byte flipped: assert the connection closed with no response. | a per-share signing flag, unsigned requests accepted, a null session or a guest without the share's flag reaching data, a guest on an encrypting share, or a bad signature on any request but a `CANCEL` dropped unanswered, or one on a `CANCEL` answered, or an unsigned `CANCEL` ending the hold |
 | §10 `IOCTL` header | Send an `IOCTL` with `Flags` 0 and a `FileId` naming no open: `STATUS_NOT_SUPPORTED`. From a 3.0 client, send `VALIDATE_NEGOTIATE_INFO` with `MaxOutputResponse` 0, 1 and 23, each on its own connection: each closes it with no response. Send `VALIDATE_NEGOTIATE_INFO` with `Flags` 0 and `MaxOutputResponse` 0: `STATUS_NOT_SUPPORTED`, the connection open. | an `IOCTL` run as an FSCTL, a validation answered into a buffer the client did not offer, or a connection closed for one without the flag |
