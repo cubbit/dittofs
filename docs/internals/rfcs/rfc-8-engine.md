@@ -2501,7 +2501,12 @@ The scheduler **MUST**:
 - **share fairly**: under contention, sources receive dispatch in proportion to
   their `Weight`, and a source's tenants in proportion to theirs. A source's
   weight orders launches among sources with a free slot; it does not cap
-  throughput, and no source with a free slot waits for another;
+  throughput, and no source with a free slot waits for another. A tenant held at
+  its bound with entries due falls behind its proportion and catches up once freed,
+  but only up to a limit: it is owed at most `Concurrency` × `Batch` × its weight ÷
+  the least weight among the source's tenants with work, in items, and what it
+  missed beyond that is not given back. So however long tenants were held, what
+  they take ahead of another with work due is bounded;
 - **rate-limit, once its first caller, GC's sources, lands**: a source with a `Rate`
   is paced to it, and a `Throttled` result lowers only its tenant's pace, until that
   tenant's next `Done`. So one throttled store slows no other: GC's tenant is a

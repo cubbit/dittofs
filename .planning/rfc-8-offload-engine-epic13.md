@@ -156,7 +156,7 @@ rules (R21, R22, R23, R24, R36, R37) amend it.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R25 | At most `Concurrency` runs per source, and per tenant at most max(1, ⌈`Concurrency` × its weight ÷ the weights of the source's tenants with work⌉), checked when a run starts, so a slow or throttled tenant holds only its own slots; a run from before a cancel counts for the tenant added back (D15) | MUST | §6.1.1 | T13.2, T13.5 |
-| R26 | Under contention, sources receive dispatch in proportion to their `Weight`, and a source's tenants in proportion to theirs; a source's weight orders launches among sources with a free slot, it does not cap throughput, and no source with a free slot waits for another | MUST | §6.1.1 | T13.2 |
+| R26 | Under contention, sources receive dispatch in proportion to their `Weight`, and a source's tenants in proportion to theirs; a source's weight orders launches among sources with a free slot, it does not cap throughput, and no source with a free slot waits for another; a tenant that fell behind while held at its bound is owed no more than D2's limit | MUST | §6.1.1 | T13.2 |
 
 **Reservations**
 
@@ -193,15 +193,27 @@ rules (R21, R22, R23, R24, R36, R37) amend it.
   same way by the tenant's weight; the dispatcher serves the lowest pass at each level, among those
   with an entry dispatchable now (R23). Each level keeps a floor, the highest pass it has picked,
   taken before the pick advances it; a source or tenant that becomes active joins at the higher of
-  its own pass and the floor, so idle time earns no credit and no debt is forgiven. Active means
-  having an entry due, its key in no run, held back by a bound or not: a run in flight with no entry
-  due does not count, though it does for the tenant's bound (D13). One long held at a bound with
-  entries due was never idle: once freed it catches up, within its bounds. `ponytail:` at the pick:
-  it scans a source's tenants, O(tenants) per dispatch, and counts items, not `Cost`, so a source
-  whose items are heavier gets more work per share; upgrade to a heap of passes when a profile at
-  the engine's 10⁴ shares shows the scan, and to `Cost` with positive-rate pacing (RFC 9), which
-  gives `Cost` its first reader. Prior art: Waldspurger and Weihl's stride scheduling (1995) and
-  Linux CFS's placement of a waking thread at the minimum virtual runtime (from memory).
+  its own pass and the floor, so idle time earns no credit and emptying a queue lowers no pass.
+  Active means having an entry due, its key in no run, held back by a bound or not: a run in flight
+  with no entry due does not count, though it does for the tenant's bound (D13). One long held at a
+  bound with entries due was never idle: once freed it catches up, within its bounds, a source in
+  full and a tenant up to a limit. A tenant's pass is never further below its source's floor than
+  `Concurrency` full batches of the source's lightest tenant with work, `Concurrency` × `Batch` ÷
+  that tenant's weight: up to that it is owed all it is behind by, and the rest is dropped, its
+  entries still queued. Without the limit, tenants freed together, whose bounds can add up to every
+  slot of the source, keep a third with work due waiting for longer the longer they were held. The
+  cost is that a tenant held for long, even through no fault of its own, does not get every turn
+  back; and with uneven weights, a tenant whose share fills its bound can get a little less than
+  that share when run lengths vary. The limit counts the lightest tenant's batches because a heavy
+  tenant's own are a smaller distance in pass, which would bend the split by weight (R26). A source
+  needs no limit: each has its own slots, so one catching up keeps no other waiting. `decision:` at
+  the limit, withdrawn if a tenant's work is shown passing its age bound for want of the turns not
+  given back. `ponytail:` at the pick: it scans a source's tenants, O(tenants) per dispatch, and
+  counts items, not `Cost`, so a source whose items are heavier gets more work per share; upgrade to
+  a heap of passes when a profile at the engine's 10⁴ shares shows the scan, and to `Cost` with
+  positive-rate pacing (RFC 9), which gives `Cost` its first reader. Prior art: Waldspurger and
+  Weihl's stride scheduling (1995) and Linux CFS's placement of a waking thread at the minimum
+  virtual runtime (from memory).
 - **D3, jitter is a hash, not a random source.** `New` takes no random source and §6.1.1 freezes
   it, so the delay of a key's n-th consecutive failure is drawn between d/2 and d, and never below
   `BackoffMin`, where d is `BackoffMin` doubled n times and stopped at `BackoffMax` (doubling stops
@@ -494,28 +506,34 @@ docs/internals/rfcs/rfc-8-engine.md   this pull request: §6.1.1's Stats gains R
 - **Track:** A. **Depends on:** T13.1.
 - **Covers:** R25, R26.
 - **Deliverables:** in `dispatch.go`, the per-source and per-tenant run bounds of R25, the tenants
-  with work counted as D13 says, and D2's two-level stride passes with its `ponytail:`; in
-  `export_test.go`, D9's launch hook. Consumed by
+  with work counted as D13 says, and D2's two-level stride passes with its `ponytail:` and its limit
+  on what a tenant catches up, with its `decision:`; in `export_test.go`, D9's launch hook. Consumed by
   T13.4, whose stuck-run row needs a tenant's slots bounded, and by epic 14's tenant weights.
 - **Acceptance criteria:**
   - A source never has more than `Concurrency` runs, and no run starts that takes a tenant past
     R25's bound, while tenants gain and lose work; runs already in flight when a bound falls finish.
   - With two sources of weights 1 and 3 and work queued for both, and a free slot for every batch,
     the first 400 items launched split within one batch of 1 : 3; tenants of one source, all with
-    work queued and competing for its slots, split by their weights within one batch.
+    work queued and competing for its slots, split by their weights within one batch when their runs
+    return in order (D2).
   - A tenant that was idle does not take more than its share when it gains work.
+  - The items that two tenants held at their bounds, then freed together, take ahead of a third with
+    work due stay under a bound that does not depend on how long the two were held (D2's limit).
   - If T13.5 merged first, this subtask adds what T13.5's criteria leave to the second to merge: a
     run from before a cancel counted in R25's bound, with its test.
 - **Tests:** at the batches the workload receives, the order between sources read at D9's launch
   hook, since batches reach the workload from their own goroutines: a table of weights and tenant
   counts, each asserting the in-flight maximum per source and per tenant (catches a missing or
   rounded-down bound, R25); the first 400 items launched of two sources, each with a free slot, and
-  a contended run of three tenants of one source, counting the items of each against its weight
-  within one batch (catches a dispatcher that serves in arrival order, R26); a tenant idle for 100
-  dispatches, then posting, whose next 20 dispatches stay within its share (catches credit for idle
-  time); the same for a tenant, and for a source, that has only a run in flight and no entry due
-  through the 100 (catches active read as D13's "with work"). No test double.
-- **Rules:** rule 9: D2's `ponytail:`.
+  a contended run of three tenants of one source, their runs returning in order, counting the items
+  of each against its weight within one batch (catches a dispatcher that serves in arrival order,
+  R26); a tenant idle for 100 dispatches, then posting, whose next 20 dispatches stay within its
+  share (catches credit for idle time); the same for a tenant, and for a source, that has only a run
+  in flight and no entry due through the 100 (catches active read as D13's "with work"); two tenants
+  with full batches queued, held while others are served, then freed together as a third gains work,
+  the third served within one fixed number of batches after two holds that both pass D2's limit, one
+  many times longer than the other (catches a catch-up with no limit, D2). No test double.
+- **Rules:** rule 9: D2's `ponytail:` and `decision:`.
 
 ### T13.3 Backoff, deadlines and pausing
 
