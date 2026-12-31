@@ -27,9 +27,10 @@ const (
 	checkPending = 500   // dirty files the crash catches before their existence commits
 )
 
-// checkFiles is how many dirty files the crash leaves. The nightly run gives
+// checkFiles is how many small dirty files the test adds before the crash, on
+// top of the six whose removals or clone it cuts short. The nightly run gives
 // RFC 8 §15's count, 100,000.
-var checkFiles = flag.Int("rebuild.files", 1000, "dirty files the crash leaves")
+var checkFiles = flag.Int("rebuild.files", 1000, "small dirty files added before the crash")
 
 // offered counts, for each file, the times the offload source was handed it
 // since the last start.

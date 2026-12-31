@@ -573,6 +573,12 @@ func TestRFC8B_AStuckRun(t *testing.T) {
 				when, st.Overdue, st.OverdueRuns, stuck)
 		}
 
+		st, ok := f.E.Stats().Journals[f.Dir].Work["offload"][one]
+		if !ok || st.Stalled || st.Overdue != 0 || st.OverdueRuns != 0 {
+			t.Errorf("%s: the offload source's figures for that tenant are %+v, reported %t, "+
+				"want them with no stall and no overdue run", when, st, ok)
+		}
+
 		if st := shardWork(f, other); st.Stalled || st.Overdue != 0 || st.OverdueRuns != 0 {
 			t.Errorf("%s: the other tenant's figures are %+v, want no stall and no overdue run",
 				when, st)
