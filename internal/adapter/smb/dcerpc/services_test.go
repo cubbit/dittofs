@@ -347,6 +347,17 @@ func TestCapturedCallsAreAnsweredAsSambaDoes(t *testing.T) {
 			c.Buffer, c.EntriesRead, r.TotalEntries = c.Buffer[:1], 1, 1
 			c.Buffer[0].Path, c.Buffer[0].CurrentUses = "", 0
 		}},
+		{"enumshares0", server, opEnum, &srvs.ShareEnumResponse{}, &srvs.ShareEnumResponse{}, func(v any) {
+			r := v.(*srvs.ShareEnumResponse)
+			c := r.Info.ShareInfo.GetValue().(*srvs.ShareInfo0Container)
+			c.Buffer, c.EntriesRead, r.TotalEntries = c.Buffer[:1], 1, 1
+		}},
+		{"enumshares501", server, opEnum, &srvs.ShareEnumResponse{}, &srvs.ShareEnumResponse{}, func(v any) {
+			r := v.(*srvs.ShareEnumResponse)
+			c := r.Info.ShareInfo.GetValue().(*srvs.ShareInfo501Container)
+			c.Buffer, c.EntriesRead, r.TotalEntries = c.Buffer[:1], 1, 1
+		}},
+		{"shareinfo0", server, opShare, &srvs.ShareGetInfoResponse{}, &srvs.ShareGetInfoResponse{}, nil},
 		{"shareinfo1", server, opShare, &srvs.ShareGetInfoResponse{}, &srvs.ShareGetInfoResponse{}, nil},
 		{"shareinfo2", server, opShare, &srvs.ShareGetInfoResponse{}, &srvs.ShareGetInfoResponse{}, func(v any) {
 			sh := v.(*srvs.ShareGetInfoResponse).Info.GetValue().(*srvs.ShareInfo2)
@@ -358,6 +369,7 @@ func TestCapturedCallsAreAnsweredAsSambaDoes(t *testing.T) {
 			i := v.(*srvs.GetInfoResponse).Info.GetValue().(*dtyp.ServerInfo101)
 			i.Comment, i.VersionType = "", 0x9003 // a workstation and a server, of NT
 		}},
+		{"srvinfo100", server, opServer, &srvs.GetInfoResponse{}, &srvs.GetInfoResponse{}, nil},
 		{"wkstainfo100", workstation, opWorkstation, &wkst.GetInfoResponse{}, &wkst.GetInfoResponse{}, func(v any) {
 			v.(*wkst.GetInfoResponse).WorkstationInfo.GetValue().(*wkst.WorkstationInfo100).LANGroup = "REF"
 		}},
@@ -386,8 +398,8 @@ func TestCapturedCallsAreAnsweredAsSambaDoes(t *testing.T) {
 	}
 }
 
-// The levels Samba's client did not ask while it was captured, and the flags,
-// which its share did not set.
+// The levels that list no more than names and flags, of two shares, and the flags,
+// which the share of the capture did not set.
 func TestSharesAtEveryLevel(t *testing.T) {
 	s, ids := serving(t, "plain", "listed")
 	s.SMBFlags(t, ids[1], vfs.SMBAccessBasedEnumeration)

@@ -243,6 +243,7 @@ area_tree() {
     -U "$user" --client-protection=sign -c quit
   docker exec "$client" smbclient -L "//$server" -U "$user" --client-protection=sign >/dev/null
   rpc 'srvinfo; netshareenumall; netsharegetinfo profiles 1; netsharegetinfo profiles 2; netsharegetinfo profiles 501; netsharegetinfo profiles 1005' || true
+  rpc 'srvinfo 100; netshareenumall 0; netshareenumall 501; netsharegetinfo profiles 0' || true
   rpc 'wkssvc_wkstagetinfo 100; wkssvc_wkstagetinfo 101' || true
   rpc 'lsaquery; lookupnames DITTOFS\alice; lookupsids S-1-1-0; lookupsids3 S-1-1-0; lookupnames4 DITTOFS\alice' || true
   torture smb2.tcon
