@@ -134,20 +134,21 @@ Introduced by: #<PR> | unknown
 `git bisect` between the two finds `Introduced by` when a test or a script shows the
 defect. Then what used to happen, what happens now, and how to see it.
 
-A `shipped-bug`, of any kind, has these lines too, after its kind's own fields, or first in
-the body of a plain `bug`:
+A `shipped-bug`, of any kind, has these lines too, after its kind's own fields, or anywhere in
+the body of a plain `bug`, each on a line of its own:
 
 ```text
 Verified in version: v1.0.0-rc1
-Introduced by commit: 123abc4
+Introduced by commit: 123abc456def
 ```
 
 - `Verified in version` is required: the release's tag, exactly, and nothing else on the
   line. One line per release checked, never a list or a range. The burn-up counts the bug in
   each release named, and in none when no line matches
   `^Verified in version: (v[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?)$`.
-- `Introduced by commit` is optional: the commit's SHA on `develop`, matching
-  `^Introduced by commit: ([0-9a-f]{7,40})$`. Leave the line out when it is not known. It
+- `Introduced by commit` is optional, unless the bug is a P0 ("The commit that introduced a
+  P0" below): the commit's SHA on `develop`, at least 10 digits of it, matching
+  `^Introduced by commit: ([0-9a-f]{10,40})$`. Leave the line out when it is not known. It
   does not replace the `Introduced by` of a `flaky` or a `regression`, which names the pull
   request.
 - Write them as plain lines, with no list mark, quote, bold or code block around them.
@@ -158,10 +159,10 @@ version or the commit.
 ### The commit that introduced a P0
 
 Every `bug` whose board `Priority` is P0, of any kind, names the commit that introduced it, on
-a line after its kind's own fields, or first in the body of a plain `bug`:
+a line of its own, after its kind's own fields, or anywhere in the body of a plain `bug`:
 
 ```text
-Introduced by commit: 123abc4
+Introduced by commit: 123abc456def
 ```
 
 The burn-up measures how long a P0 takes to fix from this commit's day to the day the fix
@@ -169,10 +170,11 @@ merges, and leaves out a P0 without the line.
 
 - Write it when the issue is opened, or when the bug becomes a P0. When the commit is not known
   yet, leave the line out, never a guess: whoever fixes the bug adds it before the fix merges.
-- One line, one commit: its SHA on `develop`, matching
-  `^Introduced by commit: ([0-9a-f]{7,40})$`, as a plain line, with no list mark, quote, bold
+- One line, one commit: its SHA on `develop`, at least 10 digits of it, matching
+  `^Introduced by commit: ([0-9a-f]{10,40})$`, as a plain line, with no list mark, quote, bold
   or code block around it. `develop` squash-merges, so it is the commit its pull request landed
-  as: `gh pr view <PR> -R cubbit/dittofs --json mergeCommit --jq .mergeCommit.oid`.
+  as: `gh pr view <PR> -R cubbit/dittofs --json mergeCommit --jq .mergeCommit.oid`. For a pull
+  request merged into another pull request's branch, it is the commit that branch landed as.
 - It is the commit that made the defect possible, not the one that showed it, and not one that
   only moved the code: `git blame -w -C` on the lines the fix changes, or `git bisect`.
 - For a defect of a test, it is the commit that added the test, or the one that last changed
