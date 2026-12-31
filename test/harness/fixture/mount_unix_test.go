@@ -189,6 +189,9 @@ func TestMountSMB(t *testing.T) {
 			if creds, _ := os.ReadFile(filepath.Join(s.data, "smb-credentials")); tc.goos == "linux" && string(creds) != "username=dt-user\npassword=s3cret\n" {
 				t.Errorf("credentials %q", creds)
 			}
+			if info, err := os.Stat(filepath.Join(s.data, "smb-credentials")); tc.goos == "linux" && (err != nil || info.Mode().Perm() != 0o600) {
+				t.Errorf("the credentials file: %v, %v; want mode 0600", info, err)
+			}
 			if mount := map[string]string{"windows": "Z:"}[tc.goos]; mount != "" && s.mount != mount || !strings.Contains(w.String(), "SMB "+cmp.Or(tc.dialect, "3.1.1")+" mounted at "+s.mount+", as dt-user") {
 				t.Errorf("{mount} %q; dt's lines:\n%s", s.mount, w.String())
 			}

@@ -70,7 +70,13 @@ func TestShareRoot(t *testing.T) {
 		if got := *shareRoot(tc.f, "u1"); got != want {
 			t.Errorf("%s: share root %+v, want %+v", tc.name, got, want)
 		}
-		tc.f.Shares, want.Owner = "shares.yaml", "u1"
+		want.Owner = "u1"
+		mounted := tc.f
+		mounted.SMB = registry.SMB{Enabled: true, Mount: true}
+		if got := *shareRoot(mounted, "u1"); got != want {
+			t.Errorf("%s, mounted over SMB as u1: share root %+v, want %+v", tc.name, got, want)
+		}
+		tc.f.Shares = "shares.yaml"
 		if got := *shareRoot(tc.f, "u1"); got != want {
 			t.Errorf("%s, on a shares file's share: share root %+v, want %+v", tc.name, got, want)
 		}
