@@ -211,6 +211,7 @@ type Fixture struct {
 	handedIn    atomic.Pointer[[]entity.SyncMark] // the marks the last Open was handed
 
 	kv      *failingKV                // the store's kv.KV, failing Updates when a test asks
+	holds   runHolds                  // the removal runs BlockNextRun blocks
 	batches atomic.Pointer[batchHold] // holds every removal batch at its span while set
 	ended   chan struct{}             // one value per removal batch span that ended
 	spansMu sync.Mutex
@@ -227,6 +228,7 @@ type Fixture struct {
 	afterSync func([]journal.FileID) bool // see AfterSync; nil once it answered true
 
 	compose  func(*Fixture, *engine.Engine) Service // builds the service each process start composes; nil for none
+	built    func(*engine.Engine)                   // see WithBuilt
 	settings journal.Settings                       // the settings every open of the journal in Dir takes
 	// journalFormatVersion is the journal format version the fixture's
 	// installation records as active, and the version its journal writes.
@@ -631,6 +633,14 @@ func (f *Fixture) FailUpdatesSetting(match func(key []byte) bool) {
 	f.kv.setting.Store(&match)
 }
 
+// SetsRemoval reports whether key is a removal record of file id in the first
+// share, for FailUpdatesSetting.
+func (f *Fixture) SetsRemoval(key []byte, id entity.FileID) bool {
+	file := keys.ID(keys.ID([]byte{keys.KindF}, f.Share.ID[:]), id[:])
+
+	return bytes.HasPrefix(key, append(file, keys.FRm))
+}
+
 // FailUpdatesAfter lets the store's next n Updates through and fails every
 // one after them, as a store that stopped between two batches of a removal
 // does. The next Crash clears it.
@@ -873,6 +883,13 @@ func (f *Fixture) stopService(clean bool) {
 		report("fixture: service stop: %v", err)
 	}
 	f.svc, f.serving = nil, false
+}
+
+// WithBuilt runs built on each engine a start builds, a crash's restart
+// included, before that engine starts: a hook set later misses what a start
+// queues.
+func WithBuilt(built func(*engine.Engine)) Option {
+	return func(f *Fixture) { f.built = built }
 }
 
 // FloorEntries is the smallest entry limit a store opens over, which leaves K at
@@ -1198,6 +1215,7 @@ func (f *Fixture) crash(change func(), opts ...kit.CrashOption) (refused error) 
 	f.crashed.Store(true) // before the crash, so nothing the old engine runs meanwhile reaches the store
 	f.kv.left.Store(-1)
 	f.kv.setting.Store(nil)
+	f.holds.end()
 	err := f.Seam.Crash(opts...)
 	if errors.Is(err, kit.ErrCrashRefused) {
 		refused = err
@@ -1505,7 +1523,7 @@ func (f *Fixture) startOrErr() error {
 		appliedGate: &f.appliedGate,
 		stored:      f.store,
 	}
-	d.Content = fencedContent{Content: d.Content, crashed: f.crashed}
+	d.Content = fencedContent{Content: d.Content, crashed: f.crashed, holds: &f.holds}
 	d.Lifecycle = gatedLifecycle{Lifecycle: d.Lifecycle, startGate: &f.startGate}
 	trace := d.Tracer
 	d.Tracer = func(ctx context.Context, name string, attrs ...slog.Attr) (context.Context, func(error)) {
@@ -1517,6 +1535,10 @@ func (f *Fixture) startOrErr() error {
 	e, err := engine.New(d)
 	if err != nil {
 		t.Fatalf("fixture: engine: %v", err)
+	}
+
+	if f.built != nil {
+		f.built(e)
 	}
 
 	if f.closes && f.compose != nil {
@@ -1806,10 +1828,12 @@ func (l gatedLifecycle) RaiseAtStart(ctx context.Context, shards []entity.ShardI
 }
 
 // fencedContent is the store's content view, refusing its changes once
-// crashed is set, as fencedExistence's Remove and Clone do.
+// crashed is set, as fencedExistence's Remove and Clone do. Its Resume blocks
+// the runs of holds.
 type fencedContent struct {
 	engine.Content
 	crashed *atomic.Bool
+	holds   *runHolds
 }
 
 func (c fencedContent) Resume(
@@ -1818,6 +1842,10 @@ func (c fencedContent) Resume(
 	file entity.FileID,
 	held entity.JournalVersion,
 ) (bool, error) {
+	// A crashed engine's run leaves the holds to the next process.
+	if !c.crashed.Load() {
+		c.holds.block(share)
+	}
 	if c.crashed.Load() {
 		return false, errCrashed
 	}
