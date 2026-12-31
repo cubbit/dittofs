@@ -37,7 +37,8 @@ gh issue view <N> --comments
 
 Check its labels against the `issue-opening` skill: a defect carries `bug`, and `flaky` or
 `regression` when one applies, `shipped-bug` with its `Verified in version` lines when a release
-holds it, and has a board `Priority`. Add what is missing
+holds it, and has a board `Priority`. A P0 `bug` also names the commit that introduced it, on
+its `Introduced by commit` line: find it with the root cause. Add what is missing
 before the fix lands: the labels are how defects get counted, and the fix's PR is
 counted through them.
 
