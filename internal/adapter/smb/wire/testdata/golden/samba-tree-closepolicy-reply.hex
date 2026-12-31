@@ -1,11 +1,11 @@
-# test/pcap-corpus/smb/tree/reference.pcap, frame 158, cut by test/pcap-corpus/cut-golden.sh with framing smb2:
-# tshark -r test/pcap-corpus/smb/tree/reference.pcap -Y frame.number==158 -T fields -e tcp.reassembled.data -e tcp.payload -e udp.payload
+# test/pcap-corpus/smb/tree/reference.pcap, frame 194, cut by test/pcap-corpus/cut-golden.sh with framing smb2:
+# tshark -r test/pcap-corpus/smb/tree/reference.pcap -Y frame.number==194 -T fields -e tcp.reassembled.data -e tcp.payload -e udp.payload
 fe534d42 40000100 00000000 0b000100
 19000000 00000000 11000000 00000000
-00000000 1e8e727a ad3564aa 00000000
-bbd43c4f f539039f 1c8f0bcd 1a5958eb
-31000000 17c01100 b5226597 00000000
-a50da6b7 00000000 70000000 00000000
+00000000 775f6e99 643c43dd 00000000
+cfc939b1 c058bae2 10ef22ad 7f96a74c
+31000000 17c01100 3aa180db 00000000
+f539b12e 00000000 70000000 00000000
 70000000 30000000 00000000 00000000
 05000203 10000000 30000000 04000000
 18000000 00000000 00000000 00000000
