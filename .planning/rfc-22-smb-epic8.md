@@ -701,6 +701,8 @@ internal/adapter/smb/
     Catches a directory given a default stream.
   - The §18 rows named under Deliverables, on `memory.New`. Catches a row of one subtask broken by
     another.
+  - A non-failure in a chain, as §16.6 writes it. Catches a related `CLOSE` refused after a
+    `QUERY_INFO` that answers `STATUS_BUFFER_OVERFLOW`.
   - A file and a directory with streams, run when the service lists them (§9, O4). Catches a wrong
     name form.
   - Two streams differing only in case, on a share that compares case: one stream, under the same
