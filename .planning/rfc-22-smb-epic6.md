@@ -684,9 +684,9 @@ PR 3 runs beside PRs 1 and 2. A suggestion only: one pull request per subtask wo
   compares the domain with NetBIOS names alone and searches the directory by account name, so
   `corp.example.com\alice` and `alice@corp.example.com` are both unmapped. Owner: RFC 18 §4.6, and
   `Find` after it; T6.5 passes the name on as sent and changes nothing.
-- **O12, an unsigned `TREE_CONNECT` at 3.1.1.** [MS-SMB2
+- **O12, settled: an unsigned `TREE_CONNECT` at 3.1.1** is `STATUS_ACCESS_DENIED` and the connection
+  stays open, as RFC 22 §4.1 has for any unsigned request. [MS-SMB2
   3.3.5.7](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-smb2/652e0c14-5014-4470-999d-b174d7b2da87)
-  has the server disconnect when the session is neither anonymous nor a guest and the request is not
-  signed or not encrypted, and Samba does (`require_signed_tcon`). RFC 22 §4.1 answers any unsigned
-  request with `STATUS_ACCESS_DENIED` and does not name this case, nor do epics 3 and 5. Owner: RFC 22
-  §4.1, before T6.1d, which runs the signing row.
+  has the server disconnect, but a session that requires signing, which every one with a key does here,
+  is refused before that by 3.3.5.2.4. Samba's order is the same: `smbd_smb2_request_dispatch` checks
+  a required signature first, so `require_signed_tcon` acts only where signing is optional.
