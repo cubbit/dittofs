@@ -76,9 +76,11 @@ type logExistence struct {
 	failAt    int                     // the Commit call that fails, from 1; 0 for all
 	calls     int
 	removeErr error
-	gate      *gate
-	before    func()
-	after     func()
+	// appliedErr, when set, is what Applied answers.
+	appliedErr error
+	gate       *gate
+	before     func()
+	after      func()
 }
 
 func (x *logExistence) Commit(
@@ -151,6 +153,18 @@ func (x *logExistence) Remove(
 	}
 
 	return x.Existence.Remove(ctx, share, file, epoch, op, pending, marks)
+}
+
+func (x *logExistence) Applied(ctx context.Context, share entity.ShareID, file entity.FileID) (entity.JournalVersion, error) {
+	x.mu.Lock()
+	err := x.appliedErr
+	x.mu.Unlock()
+
+	if err != nil {
+		return entity.JournalVersion{}, err
+	}
+
+	return x.Existence.Applied(ctx, share, file)
 }
 
 func (x *logExistence) setCommitErr(err error) {

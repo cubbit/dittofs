@@ -473,7 +473,7 @@ func (e *Engine) attach(ctx context.Context, s Share, vl *versionLimit, raised b
 		inc uint64
 	)
 
-	owed, err := e.startOwed(ctx, s, h)
+	owed, err := e.startOwed(ctx, s, vl.open.dir, h)
 	if err == nil && owed != nil {
 		err = e.refuseOwed(s.ID, vl.open.dir, owed)
 	}
@@ -510,9 +510,9 @@ func (e *Engine) attach(ctx context.Context, s Share, vl *versionLimit, raised b
 	return e.addShare(b)
 }
 
-// startOwed is why share s, whose handle is h, cannot be attached by a Bind,
-// nil when it can: its journal holds a change above a file's applied version,
-// or its store a clone not done. Start applies the first and rebuilds the
+// startOwed is why share s, whose handle on device dir is h, cannot be attached
+// by a Bind, nil when it can: its journal holds a change above a file's applied
+// version, or its store a clone not done. Start applies the first and rebuilds the
 // second (RFC 8 §2.5 steps 3 and 4), and Bind neither: served without them, the
 // share's next commit would raise the file's applied version past the change,
 // which no later start would then apply. err is a read that failed, which says
@@ -522,16 +522,23 @@ func (e *Engine) attach(ctx context.Context, s Share, vl *versionLimit, raised b
 // it holds above the applied version cannot be read. Start holds such a file
 // alone and serves the rest. Overturned by a Bind that runs step 3.
 //
-// decision: a file the store no longer holds, and a removal that is no clone,
-// do not refuse the share: nothing of the first is left to apply, and the
-// second hides its range already and only has its keys left to delete, which
-// the next start resumes.
+// decision: a file the store no longer holds, and a removal already applied
+// that is no clone, do not refuse the share: nothing of the first is left to
+// apply, though what the journal keeps of it stays until the next start settles
+// it, and the second hides its range already and only has its keys left to
+// delete, which the next start resumes. Overturned by such a file seen to pin
+// journal space, or by a removal whose range a read can still see.
+//
+// decision: only the share that owes the step is refused, not the source of its
+// clone, which a Bind still attaches and which then takes writes the rebuild at
+// the next start may copy. Overturned by a start that learns of the shares not
+// served, so it holds both sides back.
 //
 // ponytail: it reads the applied version of each file the share's journal
 // holds, one after another, so the Bind of a share that comes back with many
 // takes as long as its replay at a start would. Read them in batches if such a
 // Bind is seen to hold up a node's reconcile.
-func (e *Engine) startOwed(ctx context.Context, s Share, h Handle) (owed, err error) {
+func (e *Engine) startOwed(ctx context.Context, s Share, dir string, h Handle) (owed, err error) {
 	for u, err := range e.d.Content.UnfinishedRemovals(ctx, s.ID, uint64(s.Shard)) {
 		if err != nil {
 			return nil, storeErr(err)
@@ -554,16 +561,21 @@ func (e *Engine) startOwed(ctx context.Context, s Share, h Handle) (owed, err er
 			return nil, storeErr(err)
 		}
 
-		for _, err := range h.Since(ctx, id, journal.VersionFromBytes(applied)) {
+		from := journal.VersionFromBytes(applied)
+
+		for _, err := range h.Since(ctx, id, from) {
 			switch {
 			case errors.Is(err, journal.ErrUnreadable):
 				return fmt.Errorf("a journal record of file %v is unread", f), nil
 			case err != nil:
-				return nil, fmt.Errorf("engine: share %v: read the journal's changes of file %v: %w", s.ID, f, err)
+				return nil, e.journalErr(dir, fmt.Errorf("share %v: read the changes of file %v: %w", s.ID, f, err))
 			}
 
 			return fmt.Errorf("the journal holds a change of file %v not applied to the store", f), nil
 		}
+
+		// Recovery rebuilt the markers the store has applied, as at a start.
+		h.Settle(id, from)
 	}
 
 	return nil, nil

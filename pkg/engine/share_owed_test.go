@@ -3,6 +3,7 @@ package engine_test
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/engine"
@@ -17,6 +18,22 @@ func (r *rig) writeTo(t *testing.T, sh engine.Share, f entity.FileID) error {
 	t.Helper()
 	_, err := r.e.Write(t.Context(), sh.ID, f, 0, []byte("x"), engine.WriteOpts{Done: func() {}})
 	return err
+}
+
+// appliedFile writes a file of share sh to its journal and commits the write to
+// the store, as before a crash that left nothing to apply.
+func (r *rig) appliedFile(t *testing.T, sh engine.Share) entity.FileID {
+	t.Helper()
+	h := r.handle(t, sh.Tag)
+	f := r.fileIn(t, sh, "f")
+	v := r.writeOn(t, h, f, 0, 4096, committed)
+	pending := []metadata.PendingExistence{{Share: sh.ID, File: f, Ops: []metadata.PendingOp{{
+		Version: jver(v), Kind: metadata.OpWrite, Extent: entity.Extent{Length: 4096}, Mtime: committed, Ctime: committed,
+	}}}}
+	if failed, err := r.fs.Store.Existence().Commit(t.Context(), pending, nil); err != nil || failed[f] != nil {
+		t.Fatalf("commit the write: %v, %v", err, failed[f])
+	}
+	return f
 }
 
 // A share Start was not handed is refused by every Bind while its journal
@@ -100,22 +117,89 @@ func TestALateBindKeepsAWriteNotApplied(t *testing.T) {
 func TestBindAttachesAShareWhoseJournalIsApplied(t *testing.T) {
 	r := newRig(t)
 	late := r.sibling(t, "late")
-	h := r.handle(t, late.Tag)
-	f := r.fileIn(t, late, "f")
-	v := r.writeOn(t, h, f, 0, 4096, committed)
-	pending := []metadata.PendingExistence{{Share: late.ID, File: f, Ops: []metadata.PendingOp{{
-		Version: jver(v), Kind: metadata.OpWrite, Extent: entity.Extent{Length: 4096}, Mtime: committed, Ctime: committed,
-	}}}}
-	if failed, err := r.fs.Store.Existence().Commit(t.Context(), pending, nil); err != nil || failed[f] != nil {
-		t.Fatalf("commit the write: %v, %v", err, failed[f])
-	}
-	r.writeOn(t, h, entity.NewFileID(), 0, 4096, committed)
+	f := r.appliedFile(t, late)
+	r.writeOn(t, r.handle(t, late.Tag), entity.NewFileID(), 0, 4096, committed)
 	r.begin(t)
 
 	if err := r.e.Bind(t.Context(), late); err != nil {
 		t.Fatalf("Bind of a share whose journal is applied = %v, want it attached", err)
 	}
+	if got := r.j.Settled(journal.NewFileID(f)); got == (journal.Version{}) {
+		t.Error("the applied file is not settled, so the journal keeps its markers until the next start")
+	}
 	if err := r.writeTo(t, late, f); err != nil {
 		t.Errorf("a write on the share = %v, want it served", err)
+	}
+}
+
+// A read that fails while a Bind looks for a start step says nothing of the
+// share: the Bind fails with an error its caller retries, refuses nothing, and
+// the next Bind, its reads answered, attaches the share.
+func TestABindWhoseReadFailsIsRetried(t *testing.T) {
+	broken := errors.New("the device failed the read")
+	for _, c := range []struct {
+		name string
+		set  func(r *rig, f entity.FileID, err error)
+	}{
+		{"the removals", func(r *rig, _ entity.FileID, err error) { r.content.listErr = err }},
+		{"a file's applied version", func(r *rig, _ entity.FileID, err error) { r.ex.appliedErr = err }},
+		{"a file's changes", func(r *rig, f entity.FileID, err error) {
+			r.j.fail = map[string]error{"since " + fname(f): err}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRig(t)
+			late := r.sibling(t, "late")
+			f := r.appliedFile(t, late)
+			r.begin(t)
+
+			c.set(r, f, broken)
+			if err := r.e.Bind(t.Context(), late); !errors.Is(err, vfserr.ErrUnavailable) {
+				t.Errorf("Bind while the read of %s fails = %v, want ErrUnavailable", c.name, err)
+			}
+			if got := r.e.Stats().Shares[late.ID].Refused; got != nil {
+				t.Errorf("Stats names the share refused with %v after a read that failed, want no refusal", got)
+			}
+			c.set(r, f, nil)
+			if err := r.e.Bind(t.Context(), late); err != nil {
+				t.Errorf("the next Bind, its reads answered, = %v, want the share attached", err)
+			}
+		})
+	}
+}
+
+// A removal already applied that is no clone, and a clone done, leave a start
+// nothing the share's writes could lose, so Bind attaches the share.
+func TestBindAttachesAShareWhoseRemovalsAreApplied(t *testing.T) {
+	r := newRig(t)
+	late := r.sibling(t, "late")
+	r.removalIn(t, late, "truncated", entity.VersionOf(7))
+	src, dst := r.fileIn(t, late, "src"), r.fileIn(t, late, "dst")
+	r.commitSize(t, late.ID, src, 4096)
+	spec := entity.CloneSpec{SrcShare: late.ID, Src: src, Len: 4096, AsOf: entity.VersionOf(1)}
+	op := metadata.CloneOp{Share: late.ID, File: dst, Spec: spec, Version: entity.VersionOf(7), Time: committed}
+	if err := r.fs.Store.Existence().Clone(t.Context(), op, nil); err != nil {
+		t.Fatal(err)
+	}
+	for done := false; !done; {
+		var err error
+		if done, err = r.fs.Store.Content().Resume(t.Context(), late.ID, dst); err != nil {
+			t.Fatal(err)
+		}
+	}
+	left := map[entity.RemovalKind]bool{}
+	for u, err := range r.fs.Store.Content().UnfinishedRemovals(t.Context(), late.ID, uint64(late.Shard)) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		left[u.Removal.Kind] = u.Removal.Done
+	}
+	if want := map[entity.RemovalKind]bool{entity.RemoveTruncate: false, entity.RemoveClone: true}; !maps.Equal(left, want) {
+		t.Fatalf("setup: the store lists the removals %v, by kind and whether done; want %v", left, want)
+	}
+	r.begin(t)
+
+	if err := r.e.Bind(t.Context(), late); err != nil {
+		t.Errorf("Bind of a share with a truncate to resume and a clone done = %v, want it attached", err)
 	}
 }
