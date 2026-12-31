@@ -428,6 +428,15 @@ func (e *Engine) ClearOps(f entity.FileID) {
 	e.files.unlock(f, fe)
 }
 
+// EnteredCommitThrough is commitThrough for a call that has share s's binding
+// already, as one a Close finds inside the engine.
+func (e *Engine) EnteredCommitThrough(s entity.ShareID) (func(context.Context, entity.FileID, journal.Version) error, error) {
+	b, err := e.bindingOf(s)
+	return func(ctx context.Context, f entity.FileID, v journal.Version) error {
+		return e.commitThrough(ctx, b, f, v)
+	}, err
+}
+
 // CommitThrough is commitThrough on share s's file f, through version v.
 func (e *Engine) CommitThrough(ctx context.Context, s entity.ShareID, f entity.FileID, v journal.Version) error {
 	b, err := e.bindingOf(s)

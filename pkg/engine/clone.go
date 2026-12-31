@@ -783,6 +783,31 @@ func (e *Engine) narrow(ctx context.Context, c *cloneRun, off, n int64, held []j
 	return held, nil
 }
 
+// beginClone is begin for clone c, whose wait ends with errRemoved once an
+// Unbind of its destination's share begins: the guard it waits for may be of a
+// removal that Unbind leaves for Drop, while the Unbind waits for this clone.
+// Nothing of the clone is in the journal yet. A clone that has no wait left goes
+// on, and the Unbind waits for it.
+func (e *Engine) beginClone(ctx context.Context, c *cloneRun) (*removal, error) {
+	wait, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+
+	go func() {
+		select {
+		case <-c.db.gate.shutdown():
+			cancel(errRemoved)
+		case <-wait.Done():
+		}
+	}()
+
+	r, err := e.begin(wait, c.db, c.dst, entity.RemoveClone, c.rd.Extent)
+	if err != nil && errors.Is(context.Cause(wait), errRemoved) {
+		err = errRemoved
+	}
+
+	return r, err
+}
+
 // runClone is the clone from its journal step on, on its own goroutine under
 // the removal work's context: a run of the destination's removals
 // in flight waited out, the destination's guard, a batch in flight on it
@@ -791,13 +816,13 @@ func (e *Engine) narrow(ctx context.Context, c *cloneRun, off, n int64, held []j
 // clone; from CloneTarget on it never fails: what attempt cannot finish, the
 // destination's removal runs retry, the guard held.
 func (e *Engine) runClone(c *cloneRun) {
-	ctx := c.db.gc.queue.removalCtx()
+	ctx := withRetried(c.db.gc.queue.removalCtx(), c.dst)
 
 	var r *removal
 
 	err := e.awaitResume(ctx, c.dst)
 	if err == nil {
-		r, err = e.begin(ctx, c.db, c.dst, entity.RemoveClone, c.rd.Extent)
+		r, err = e.beginClone(ctx, c)
 	}
 
 	if err == nil {
