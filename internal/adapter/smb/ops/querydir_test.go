@@ -496,17 +496,27 @@ func TestASymlinksEntryHasItsTag(t *testing.T) {
 }
 
 // A name SMB cannot carry is listed in its private-use spelling, and found by
-// it, after a restart too. One it cannot show is not listed.
+// it, after a restart too, whether the share stores the name as NFS gave it or in
+// that spelling. One it cannot show is not listed. Catches a windows share's
+// names spelled as a posix share's, which hides them.
 func TestAListingSpellsNamesAsSMBDoes(t *testing.T) {
 	const shown = "a\uf022b"
-	f := newDirectory(t, memory.New, "a:b", "c\xff")
-	if got, want := f.lists(t, search{}), []string{".", "..", shown}; !slices.Equal(got, want) {
-		t.Errorf("the listing holds %q, want %q", got, want)
-	}
-	for _, flags := range []uint8{restartScans, reopen} {
-		if status, es := f.asks(t, search{flags: flags, pattern: shown}); status != 0 || !slices.Equal(namesOf(es), []string{shown}) {
-			t.Errorf("a restarted query for %q: status %#x and %q, want it found", shown, uint32(status), namesOf(es))
-		}
+	for _, share := range []struct {
+		name   string
+		newMem func(*testing.T) *memory.Service
+		names  []string
+	}{{"posix", memory.New, []string{"a:b", "c\xff"}}, {"windows", memory.NewCaseInsensitive, []string{"a:b"}}} {
+		t.Run(share.name, func(t *testing.T) {
+			f := newDirectory(t, share.newMem, share.names...)
+			if got, want := f.lists(t, search{}), []string{".", "..", shown}; !slices.Equal(got, want) {
+				t.Errorf("the listing holds %q, want %q", got, want)
+			}
+			for _, flags := range []uint8{restartScans, reopen} {
+				if status, es := f.asks(t, search{flags: flags, pattern: shown}); status != 0 || !slices.Equal(namesOf(es), []string{shown}) {
+					t.Errorf("a restarted query for %q: status %#x and %q, want it found", shown, uint32(status), namesOf(es))
+				}
+			}
+		})
 	}
 }
 
