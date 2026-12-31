@@ -115,8 +115,8 @@ a line after its kind's own fields, or first in the body of a plain `bug`:
 Introduced by commit: 123abc4
 ```
 
-The burn-up measures how long a P0 takes to fix from this commit's day to the day the fix
-merges, and leaves out a P0 without the line.
+The burn-up measures how long a P0 takes to fix, from this commit to the merge of the fix, and
+leaves out a P0 without the line.
 
 - Write it when the issue is opened, or when the bug becomes a P0. When the commit is not known
   yet, leave the line out, never a guess: whoever fixes the bug adds it before the fix merges.
