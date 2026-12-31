@@ -29,20 +29,16 @@ import (
 // rowReaders is how many readers the single-flight row starts at once.
 const rowReaders = 8
 
-// rowGet is the Link's wait before each get's first byte in the priority
-// row: long enough that the guesses hold every worker while the demand
-// arrives.
-const rowGet = time.Second
-
 // leaveBy is the first caller's timeout in the joining row: inside the
 // detach bound, so its reader leaves by timing out rather than by a detach.
 const leaveBy = pool.DetachBound / 2
 
-// heldLog records, in order, each worker the fetch half hands out or gives
-// back, through the held hook: the call's flow and class.
+// heldLog records, in order, the flow of each worker the fetch half hands
+// out and the class of each it gives back, through the held hook.
 type heldLog struct {
-	mu         sync.Mutex
-	took, gave []pool.Held
+	mu    sync.Mutex
+	flows []syncer.FlowID
+	cls   []int
 }
 
 // watchHeld starts a heldLog on s. Call it before any transfer.
@@ -52,9 +48,9 @@ func watchHeld(s syncer.Syncer) *heldLog {
 		l.mu.Lock()
 		defer l.mu.Unlock()
 		if h.Delta > 0 {
-			l.took = append(l.took, h)
+			l.flows = append(l.flows, h.Flow)
 		} else {
-			l.gave = append(l.gave, h)
+			l.cls = append(l.cls, h.Class)
 		}
 	})
 	return l
@@ -64,22 +60,14 @@ func watchHeld(s syncer.Syncer) *heldLog {
 func (l *heldLog) gaveClasses() []int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	var out []int
-	for _, h := range l.gave {
-		out = append(out, h.Class)
-	}
-	return out
+	return slices.Clone(l.cls)
 }
 
 // tookFlows is the flow of each worker handed out, in order.
 func (l *heldLog) tookFlows() []syncer.FlowID {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	var out []syncer.FlowID
-	for _, h := range l.took {
-		out = append(out, h.Flow)
-	}
-	return out
+	return slices.Clone(l.flows)
 }
 
 // §7.2 "§4.3 single flight" and §8.4's single-flight count: N readers of one
@@ -162,6 +150,9 @@ func TestJoinRowJoining(t *testing.T) {
 					}
 					if got := gets(e.mem); len(got) != 1 {
 						t.Errorf("%d gets reached the store, want 1", len(got))
+					}
+					if ss := e.storeStats(t); ss.Detached != (syncer.Detached{}) {
+						t.Errorf("Detached = %+v, want none: the first caller left on its own", ss.Detached)
 					}
 					noWaiters(t, e.s)
 				})
@@ -324,8 +315,9 @@ func TestJoinRowJoining(t *testing.T) {
 		})
 	})
 
-	// A caller that stops reading while another waits is detached within
-	// the detach bound, not before it, and the other is yielded every chunk
+	// A caller that stops reading while another waits is detached once it
+	// held its chunk for the detach bound, at the watchdog's next step, not
+	// a step before, and the other is yielded every chunk
 	// (a fetch with no detach holds the reader for as long as the stalled
 	// caller's loop body).
 	t.Run("a caller that stops reading", func(t *testing.T) {
@@ -335,12 +327,12 @@ func TestJoinRowJoining(t *testing.T) {
 			name, cs, _ := e.putBlock(t, 1)
 			e.faults(t).Link(linkCall, 0)
 			p := startPair(t, e.f.Fetch, name)
-			time.Sleep(pool.DetachBound)
+			time.Sleep(pool.DetachBound - pool.FloorSlot)
 			synctest.Wait()
 			if ss := e.storeStats(t); ss.Detached.Behind != 0 {
-				t.Fatalf("Detached.Behind = %d with the chunk held just short of the detach bound, want 0", ss.Detached.Behind)
+				t.Fatalf("Detached.Behind = %d a watchdog step short of the detach bound, want 0", ss.Detached.Behind)
 			}
-			time.Sleep(heldPast - pool.DetachBound)
+			time.Sleep(heldPast - pool.DetachBound + pool.FloorSlot)
 			synctest.Wait()
 			if res := ready(t, p.reader, "the reader, past the detach bound"); len(res.errs) != 0 || !sameChunks(res.cs, cs) {
 				t.Errorf("the reader yielded %x and %v, want every chunk and no error", hashes(res.cs), res.errs)
@@ -435,11 +427,15 @@ func TestJoinRowRehomeAndClose(t *testing.T) {
 			if ss := e.storeStats(t); ss.Detached != (syncer.Detached{FlowClosed: 1}) {
 				t.Errorf("Detached = %+v, want FlowClosed 1 alone", ss.Detached)
 			}
+			if got := gets(e.mem); len(got) != 2 {
+				t.Errorf("%d gets reached the store, want 2: A's fetch, and B's own", len(got))
+			}
 			noWaiters(t, e.s)
 		})
 	})
 
-	// Flow B's caller of every range, holding chunk 0 of flow A's fetch as A
+	// Beyond the row, RFC 3 §4.3's pass for a close's refetch: flow B's
+	// caller of every range, holding chunk 0 of flow A's fetch as A
 	// closes, has its rest split into runs at chunks another flow cut by the
 	// same close fetches again; every run passes B's queue length, so with
 	// B's queue full as its second run asks, and the freed worker gone to a
@@ -465,7 +461,8 @@ func TestJoinRowRehomeAndClose(t *testing.T) {
 
 			// B's caller holds chunk 0, then chunk 1, each until told to go
 			// on, which t's cleanup also does.
-			held, goOn, stop := make(chan int, 2), make(chan struct{}), make(chan struct{})
+			const holds = 2
+			held, goOn, stop := make(chan int, holds), make(chan struct{}), make(chan struct{})
 			t.Cleanup(func() { close(stop) })
 			joiner := make(chan result, 1)
 			go func() {
@@ -476,7 +473,7 @@ func TestJoinRowRehomeAndClose(t *testing.T) {
 						continue
 					}
 					res.cs = append(res.cs, remote.Chunk{Hash: ch.Hash, Bytes: slices.Clone(ch.Bytes)})
-					if n := len(res.cs); n <= 2 {
+					if n := len(res.cs); n <= holds {
 						held <- n - 1
 						select {
 						case <-goOn:
@@ -490,19 +487,26 @@ func TestJoinRowRehomeAndClose(t *testing.T) {
 			split := fetchAsync(c.Fetch(t.Context(), name, ranges[2:], nil))
 			synctest.Wait()
 			release()
-			if i := <-held; i != 0 {
-				t.Fatalf("B's caller first held chunk %d, want 0", i)
+			heldAt := func(want int) {
+				t.Helper()
+				select {
+				case i := <-held:
+					if i != want {
+						t.Fatalf("B's caller held chunk %d, want %d", i, want)
+					}
+				case res := <-joiner:
+					t.Fatalf("B's caller returned with %x and %v, want it holding chunk %d", hashes(res.cs), res.errs, want)
+				}
 			}
+			heldAt(0)
 			if err := a.Close(); err != nil {
 				t.Fatalf("Close of flow A = %v, want nil", err)
 			}
-			synctest.Wait() // the other flow's caller fetches chunks 2 on again
+			synctest.Wait() // the other flow's caller fetches chunk 2 onward again
 			goOn <- struct{}{}
-			if i := <-held; i != 1 {
-				t.Fatalf("B's caller next held chunk %d, want 1, its rest's first run", i)
-			}
+			heldAt(1) // its rest's first run
 			if res := <-split; len(res.errs) != 0 || !sameChunks(res.cs, cs[2:]) {
-				t.Errorf("the other flow's caller yielded %x and %v, want chunks 2 on and no error", hashes(res.cs), res.errs)
+				t.Errorf("the other flow's caller yielded %x and %v, want chunks 2 and 3 and no error", hashes(res.cs), res.errs)
 			}
 
 			// A third flow, D, queues one call, then B's queue fills: the
@@ -584,7 +588,7 @@ func TestJoinRowPriority(t *testing.T) {
 			n, _, _ := e.putBlock(t, i)
 			names = append(names, n)
 		}
-		e.faults(t).Link(rowGet, 0)
+		e.faults(t).Link(linkCall, 0)
 		hl := watchHeld(e.s)
 		var guesses []<-chan result
 		var flows []syncer.FlowID
@@ -616,7 +620,8 @@ func TestJoinRowPriority(t *testing.T) {
 // §7.2 "§4.4 abandonable": a Prefetch abandoned mid-stream, by its ctx
 // ending or by leaving its loop, with a demand joined to its fetch, fails
 // nothing: the demand is yielded every chunk from the one get, and that one
-// transfer ends well (a fetch run on its starter's ctx fails the demand).
+// transfer ends well (a fetch run on its starter's ctx, or ended as its
+// starter leaves, fails the demand).
 func TestJoinRowAbandonable(t *testing.T) {
 	for _, tc := range []struct {
 		label     string
