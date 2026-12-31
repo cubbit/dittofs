@@ -29,11 +29,12 @@ const (
 )
 
 // piping is a client on a tree of IPC$, over budgets that hold every pipe a
-// connection may open.
+// connection may open, and in one address's quarter every READ it may have pending.
 func piping(t *testing.T) (*signedIn, *memory.Service, *resources.Budgets) {
 	t.Helper()
 	b := newBudgets()
 	b.Connection = resources.NewBudget("connection", 64<<20)
+	b.Reply = resources.NewWaitBudget("reply", 32<<20)
 	adaptertest.CheckLeaks(t, b)
 	mem := memory.New(t)
 	c := signIn(t, mem, b)
@@ -239,13 +240,18 @@ func TestAParkedReadOfNoByteIsAnswered(t *testing.T) {
 	}
 }
 
-// What a pipe holds unread counts for its client's address, as its trees and opens
-// do (RFC 24 §4.5). Catches a pipe opened for no address.
+// A pipe, and what it holds unread, count for its client's address, as its trees
+// and opens do (RFC 24 §4.5). Catches a pipe opened for no address.
 func TestAPipesBytesCountForItsAddress(t *testing.T) {
+	const pipeCharge = 1 << 10 // RFC 24 §4.5
 	c, _, b := piping(t)
-	id := c.pipe()
 	from := c.conn.LocalAddr().(*net.TCPAddr).AddrPort().Addr().Unmap()
 	reserved, left := b.Connection.Reserved(), b.Connection.Left(from)
+	id := c.pipe()
+	if got, of := b.Connection.Reserved()-reserved, left-b.Connection.Left(from); got != pipeCharge || of != pipeCharge {
+		t.Errorf("an open pipe is charged %d bytes and takes %d of its address's share, want %d of each", got, of, pipeCharge)
+	}
+	reserved, left = b.Connection.Reserved(), b.Connection.Left(from)
 	if r := c.ask(writing(id, bind(t))); r.status != statusOK {
 		t.Fatalf("a WRITE of a bind is answered %#x", r.status)
 	}

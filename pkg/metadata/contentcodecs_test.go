@@ -45,6 +45,24 @@ func contentCodecCases() []codecCase {
 		{Transform: 2, Version: 1, Applied: true, Material: []entity.MaterialRef{{Kind: "data-key", ID: "k1", Fingerprint: fp}}},
 		{Transform: 1, Version: 3},
 	}
+	keyed := censusEntry{
+		transform: 2,
+		version:   1,
+		material: entity.MaterialRef{
+			Kind:        "data-key",
+			ID:          "k1",
+			Fingerprint: fp,
+		},
+	}
+	plain := censusEntry{
+		transform: 1,
+		version:   3,
+	}
+	censusCreated := censusDelta{entries: []censusEntry{keyed, plain}}
+	censusPruned := censusDelta{
+		pruned:  true,
+		entries: []censusEntry{plain},
+	}
 	return []codecCase{
 		{"ref", ref, encodeRef(ref),
 			"01" + hex.EncodeToString(hash[:]) + "00000001" + hexU64(512) + hexU64(1<<20) + v16(1) + v16(2) + hexU64(3),
@@ -93,6 +111,37 @@ func contentCodecCases() []codecCase {
 		{"intent", Intent{Domain: DomainShard, ID: 0, Epoch: 41, NodeEpoch: 3}, encodeIntent(Intent{Domain: DomainShard, Epoch: 41, NodeEpoch: 3}),
 			"01" + "01" + hexU64(0) + hexU64(41) + strings.Repeat("00", 16) + hexU64(3),
 			func(b []byte) (any, error) { return decodeIntent(b) }},
+		{
+			"census delta",
+			censusCreated,
+			encodeCensusDelta(censusCreated),
+			"01" + "00" + "02" +
+				"0002" + "01" + "08" + hex.EncodeToString([]byte("data-key")) +
+				"02" + hex.EncodeToString([]byte("k1")) + hex.EncodeToString(fp[:]) +
+				"0001" + "03" + "00" + "00" + strings.Repeat("00", 32),
+			func(b []byte) (any, error) { return decodeCensusDelta(b) },
+		},
+		{
+			"census delta of a prune",
+			censusPruned,
+			encodeCensusDelta(censusPruned),
+			"01" + "01" + "01" + "0001" + "03" + "00" + "00" + strings.Repeat("00", 32),
+			func(b []byte) (any, error) { return decodeCensusDelta(b) },
+		},
+		{
+			"census total",
+			int64(3),
+			encodeCensusTotal(3),
+			"01" + hexU64(3),
+			func(b []byte) (any, error) { return decodeCensusTotal(b) },
+		},
+		{
+			"census total below zero",
+			int64(-1),
+			encodeCensusTotal(-1),
+			"01" + "ffffffffffffffff",
+			func(b []byte) (any, error) { return decodeCensusTotal(b) },
+		},
 	}
 }
 
@@ -121,6 +170,56 @@ func TestContentCodecs(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A delta no writer makes is refused: one of no entry, one of more entries
+// than a block may name, and one that names an entry twice, which would count
+// its block twice under that entry, or take two off for one prune.
+func TestCensusDeltaRefused(t *testing.T) {
+	many := make([]censusEntry, maxCensusEntries+1)
+	for i := range many {
+		many[i].transform = uint16(i)
+	}
+
+	first, last := many[0], many[maxCensusEntries-1]
+
+	for _, c := range []struct {
+		name    string
+		entries []censusEntry
+	}{
+		{"no entry", nil},
+		{"too many entries", many},
+		{"an entry twice in a row", []censusEntry{first, first}},
+		{
+			"an entry twice, others between",
+			append(many[:maxCensusEntries-1:maxCensusEntries-1], first),
+		},
+		{"the last two the same", append(many[1:maxCensusEntries:maxCensusEntries], last)},
+	} {
+		for _, pruned := range []bool{false, true} {
+			d, err := decodeCensusDelta(encodeCensusDelta(censusDelta{
+				pruned:  pruned,
+				entries: c.entries,
+			}))
+			if !errors.Is(err, errMalformed) {
+				t.Errorf(
+					"%s, pruned %v: decoded %+v, %v, want %v",
+					c.name,
+					pruned,
+					d,
+					err,
+					errMalformed,
+				)
+			}
+		}
+	}
+
+	whole := censusDelta{entries: many[:maxCensusEntries]}
+
+	d, err := decodeCensusDelta(encodeCensusDelta(whole))
+	if err != nil || !reflect.DeepEqual(d, whole) {
+		t.Errorf("%d distinct entries: decoded %+v, %v", maxCensusEntries, d, err)
 	}
 }
 
@@ -160,6 +259,23 @@ func TestContentKeyGolden(t *testing.T) {
 		{"deleted", deletedKey(nsid, bname), "14" + n + b},
 		{"intent", intentKey(nsid, bname), "16" + n + b},
 		{"gc pause", gcPauseKey(nsid), "17" + n + "0106"},
+		{
+			"census delta", censusDeltaKey(nsid, [32]byte{0: 0xEE, 31: 1}),
+			"17" + n + "0cee" + strings.Repeat("00", 30) + "01",
+		},
+		{
+			"census total", censusTotalKey(nsid, censusEntry{
+				transform: 2,
+				version:   1,
+				material: entity.MaterialRef{
+					Kind:        "k",
+					ID:          "a\x00b",
+					Fingerprint: [32]byte{31: 7},
+				},
+			}),
+			"17" + n + "0d" + "0002" + "01" + "6b0001" + "6100ff620001" +
+				strings.Repeat("00", 31) + "07",
+		},
 	} {
 		if got := hex.EncodeToString(c.key); got != c.want {
 			t.Errorf("%s:\n got %s\nwant %s", c.name, got, c.want)

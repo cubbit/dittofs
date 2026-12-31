@@ -41,6 +41,7 @@ func TestCreateOptionsAreWires(t *testing.T) {
 		{"FileDeleteOnClose", wire.FileDeleteOnClose, deleted, 0},
 		{"FileOpenForBackupIntent", wire.FileOpenForBackupIntent, backup, 0},
 		{"FileWriteThrough", wire.FileWriteThrough, regular, 0},
+		{"FileSequentialOnly", wire.FileSequentialOnly, regular, 0},
 		{"FileNoEaKnowledge", wire.FileNoEaKnowledge, regular, 0},
 		{"FileOpenByFileID", wire.FileOpenByFileID, vfs.OpenRequest{}, statusNotSupported},
 		{"FileCreateTreeConnection", wire.FileCreateTreeConnection, vfs.OpenRequest{}, statusNotSupported},
@@ -56,6 +57,7 @@ func TestCreateOptionsAreWires(t *testing.T) {
 		got, want uint32
 	}{
 		{"FileWriteThrough", wire.FileWriteThrough, 0x00000002},
+		{"FileSequentialOnly", wire.FileSequentialOnly, 0x00000004},
 		{"FileNoEaKnowledge", wire.FileNoEaKnowledge, 0x00000200},
 		{"FileCreateTreeConnection", wire.FileCreateTreeConnection, 0x00000080},
 		{"FileOpenByFileID", wire.FileOpenByFileID, 0x00002000},

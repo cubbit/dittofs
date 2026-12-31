@@ -1660,14 +1660,18 @@ func memKV(tb testing.TB) kv.KV {
 // the fixture serves no protocol, so nothing it raises has anyone to reach.
 type quietSink struct{}
 
-func (quietSink) ClientEnded(entity.ClientID, []openstate.ShardID, openstate.RevokeReason) {}
-func (quietSink) Closed(entity.FileID, openstate.CloseResult)                              {}
-func (quietSink) LockWaitOver(openstate.LockWaiter, bool)                                  {}
-func (quietSink) RecallGrant(openstate.CachingGrant)                                       {}
-func (quietSink) RecallAny(entity.ClientID, int)                                           {}
-func (quietSink) Revoked(openstate.Revocation)                                             {}
-func (quietSink) Notify(entity.ClientID, openstate.WatchID, []openstate.Change)            {}
-func (quietSink) GraceEnded(entity.ShareID, openstate.ShardID)                             {}
+func (quietSink) ClientEnded(_ entity.ClientID, _ []openstate.ShardID, _ openstate.RevokeReason, told func()) {
+	if told != nil {
+		told()
+	}
+}
+func (quietSink) Closed(entity.FileID, openstate.CloseResult)                   {}
+func (quietSink) LockWaitOver(openstate.LockWaiter, bool)                       {}
+func (quietSink) RecallGrant(openstate.CachingGrant)                            {}
+func (quietSink) RecallAny(entity.ClientID, int)                                {}
+func (quietSink) Revoked(openstate.Revocation)                                  {}
+func (quietSink) Notify(entity.ClientID, openstate.WatchID, []openstate.Change) {}
+func (quietSink) GraceEnded(entity.ShareID, openstate.ShardID)                  {}
 
 // Sink is open state's Sink with no client and no service behind it,
 // recording each Closed: a file's last open closed, an orphan among them.

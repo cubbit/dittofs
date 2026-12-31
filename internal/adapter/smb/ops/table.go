@@ -26,6 +26,7 @@ func Table(h *Handlers) *core.OpTable {
 		core.Row(wire.CommandWrite, "WRITE", core.NeedsTree, h.write),
 		core.Row(wire.CommandLock, "LOCK", core.NeedsTree, h.lock, core.Hooks[wire.LockRequest]{Role: lockRole}),
 		core.Row(wire.CommandQueryInfo, "QUERY_INFO", core.NeedsTree, h.queryInfo, core.Hooks[queryInfoRequest]{Bound: queryInfoBound}),
+		core.Row(wire.CommandSetInfo, "SET_INFO", core.NeedsTree, h.setInfo),
 		core.Row(wire.CommandIoctl, "IOCTL", core.NeedsTree, codes.run, core.Hooks[ioctlRequest]{Bound: codes.bound}),
 		core.Row(wire.CommandEcho, "ECHO", core.NeedsNegotiated, h.echo),
 	}
@@ -38,6 +39,9 @@ func Table(h *Handlers) *core.OpTable {
 	)...)
 	for _, setup := range []uint32{wire.CommandNegotiate, protocol.OpMultiProtocol, wire.CommandTreeConnect} {
 		t.Ops[setup].Unannounced = true
+	}
+	for _, maker := range []uint32{wire.CommandTreeConnect, wire.CommandCreate} {
+		t.Ops[maker].FailsRelated = true
 	}
 	return t
 }

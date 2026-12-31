@@ -90,6 +90,12 @@ const (
 	FlagSparse   = entity.FlagSparse
 )
 
+// The times a TimeMask names.
+const (
+	TimeModify = entity.TimeModify
+	TimeAccess = entity.TimeAccess
+)
+
 // The flags a ShareInfo's SMB holds, each the store's, so an adapter names
 // them from here. A share hidden from enumeration is ShareInfo.Hidden.
 const (
@@ -405,12 +411,15 @@ type Page struct {
 // AttrChange is an attribute change. Guard, when set, refuses it unless the
 // file's ctime still equals it. Suspend and Resume are set only through an
 // open. ModeMask, when set, makes Attrs' mode apply only to the bits it
-// names, the stored mode keeping the rest, as a chmod of those bits: a zero
-// mask changes none, but for the setuid and setgid a truncate beside it clears;
-// Attrs' own FlagMask does the same for its flags. ACL,
-// when set, is an ACL set by its parts, applied with the attributes in one
+// names, the stored mode keeping the rest, as a chmod of those bits, but for
+// the setuid and setgid that RFC 7 §2.4 clears with them, and those a truncate
+// beside it clears; Attrs' own FlagMask does the same for its flags. ACL, when
+// set, is an ACL set by its parts, applied with the attributes in one
 // transaction: a set naming the access list is stored as sent, and only
 // setuid, setgid and sticky are then taken from the mode.
+//
+// ShrinkOnly is ErrInvalid unless the change sets a size, which it judges as any
+// other and drops where the file is no longer than it.
 //
 // IgnoreReadOnly and DeleteNow are ErrInvalid unless DeleteOnClose is set and
 // true. With IgnoreReadOnly the read-only marker does not refuse the delete
@@ -425,6 +434,7 @@ type AttrChange struct {
 	DeleteOnClose   *bool
 	IgnoreReadOnly  bool
 	DeleteNow       bool
+	ShrinkOnly      bool
 	Suspend, Resume TimeMask
 	ModeMask        *uint32
 	ACL             *ACLSet

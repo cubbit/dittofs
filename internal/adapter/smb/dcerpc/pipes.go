@@ -2,6 +2,7 @@ package dcerpc
 
 import (
 	"errors"
+	"fmt"
 	"net/netip"
 	"sync"
 
@@ -22,7 +23,15 @@ const (
 	maxKeyless = 128 << 10
 )
 
-// ErrTooMany refuses a pipe past its connection's bound.
+// pipeCost is what each open pipe is charged, beside the bytes it holds.
+//
+// ponytail: a proposed figure, over what an idle pipe and its entry in the FileId
+// table took in one measurement. Replace it with the heap a pipe is measured to
+// hold on the reference box.
+const pipeCost = 1 << 10
+
+// ErrTooMany refuses a pipe past its connection's bound, or one the pool cannot
+// charge.
 var ErrTooMany = errors.New("dcerpc: too many open pipes on the connection")
 
 // ErrClosed is a pipe that was closed.
@@ -34,9 +43,18 @@ type Pipes struct {
 	mu            sync.Mutex
 	open          int
 	held, keyless int // keyless is the part of held that keyless pipes hold
+
+	// running holds a token while no Write of a keyless pipe runs, made by the
+	// first Open.
+	//
+	// decision: the clients that proved no identity have one Write running between
+	// them on a connection, so what their calls run at once does not grow with
+	// the pipes they open. A slow one holds up the others of its connection alone.
+	// Overturned by a client that signs in as a guest and is slowed by it.
+	running chan struct{}
 }
 
-// Client is who opens a pipe: the pool its bytes are charged to, the address
+// Client is who opens a pipe: the pool it and its bytes are charged to, the address
 // they count for there, and whether it proved no identity.
 type Client struct {
 	Pool    *resources.Budget
@@ -50,16 +68,24 @@ type Client struct {
 	Lookup func(find func() error) error
 }
 
-// Open is a new pipe that serves i to c, or ErrTooMany. It is counted until it
-// is closed.
+// Open is a new pipe that serves i to c, or ErrTooMany. It is counted and charged
+// until it is closed.
 func (p *Pipes) Open(i Interface, c Client) (*Endpoint, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.open == maxPipes {
 		return nil, ErrTooMany
 	}
+	place, err := c.Pool.ReserveFor(c.Addr, pipeCost)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrTooMany, err)
+	}
 	p.open++
-	e := &Endpoint{iface: i, account: account{pipes: p, client: c}, turn: make(chan struct{}, 1)}
+	if p.running == nil {
+		p.running = make(chan struct{}, 1)
+		p.running <- struct{}{}
+	}
+	e := &Endpoint{iface: i, account: account{pipes: p, client: c, place: place}, turn: make(chan struct{}, 1)}
 	e.turn <- struct{}{}
 	if i.State != nil {
 		e.state = i.State(c)
@@ -72,6 +98,7 @@ func (p *Pipes) Open(i Interface, c Client) (*Endpoint, error) {
 type account struct {
 	pipes  *Pipes
 	client Client
+	place  resources.Reservation // pipeCost, which no bound on the bytes counts
 
 	held    int
 	cost    resources.Reservation // held's
@@ -167,6 +194,7 @@ func (a *account) releaseLocked() {
 	a.pipes.open--
 	a.countLocked(-a.held)
 	a.cost.Release()
+	a.place.Release()
 }
 
 // Close ends the pipe and reports whether this call did. Its bytes and its place

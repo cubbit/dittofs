@@ -727,15 +727,14 @@ service error has a row (those plans, D5); the one-call rule (§1.2).
   `Reservation` cannot become, so `WaitBudget`'s own try and ceiling stay unexported (RFC 24 §2.5).
   `decision:` at the wait, its 30 s a constant against RFC 20 §6.4's timeouts as settings until a
   status is seen waiting past it, and naming the ceiling: a pool held full for 30 s
-  by parks across connections closes the connection whose status waited, not those whose
-  parks fill the pool, so an SMB client there loses its non-durable opens, and a status can
-  arrive up to its 30 s past its own deadline; until RFC 24 §4.1's turns bound each client's
-  share, or the ledger's row for a per-key cap on parks' reply reservations, whichever comes
-  first. `ponytail:` at the call: at 64 requests in flight a connection
-  over-reserves 768 KiB; give `BufPool` an unreserved small buffer, or set one aside per
-  connection at accept for its statuses, when the reply budget is shown to bind before the
-  receive budget does. RFC 24 §4.2's small reply, which rode the receive charge, is amended
-  in the same pull request. No prior art sought: the question is which budget one buffer is
+  by the parks of several addresses, each within RFC 24 §3.3's quarter, closes the connection
+  whose status waited, not those whose parks fill the pool, so an SMB client there loses its
+  non-durable opens, and a status can arrive up to its 30 s past its own deadline; until the
+  parks of all addresses together leave part of the pool to statuses. `ponytail:` at the
+  call: at 64 requests in flight a connection over-reserves 768 KiB; give `BufPool` an
+  unreserved small buffer, or set one aside per connection at accept for its statuses, when
+  the reply budget is shown to bind before the receive budget does. RFC 24 §4.2's small
+  reply, which rode the receive charge, is amended in the same pull request. No prior art sought: the question is which budget one buffer is
   charged to.
 - **D10, the compound cap is a column of the compound row.** RFC 20 §4.7 has the runner
   refuse a count past the cap, and no field of the frozen surface carries the cap.
@@ -2571,11 +2570,10 @@ A suggestion only: one pull request per subtask works as well.
   micro-benchmark nightly, while its §7 puts the allocation gate in `unit/adapter-allocs`,
   which runs on every change: a finding for an RFC 20 pull request; T5.10 follows §7. Parks'
   small reply reservations are bounded per connection by `MaxPending`, but for the calls that
-  went pending past it in the service (RFC 24 §3.3, as #4744 amends it), and across
-  connections only by the reply pool, which many connections' parks can fill: input to the
-  ledger's row for a per-key cap on parks' reply reservations, and to its row for RFC 24's
-  turns, whose share per client (RFC 24 §4.1, its R7) bounds them; until then D9's 30 s close
-  is the ceiling a status meets.
+  went pending past it in the service (RFC 24 §3.3, as #4744 amends it), and per client
+  address by a quarter of the reply pool (RFC 24 §3.3, its R16), the ledger's row for a
+  per-key cap on them; the parks of several addresses can still fill the pool, and there D9's
+  30 s close is the ceiling a status meets.
 - **Changes from the epic's first description in who owns what.** `Conn.Close`'s body, which
   that description listed under T5.11, is E4's (§1.2): this epic keeps the pipeline's
   `close`, which T5.1a builds. `Conn.Send`'s body, which it left to E4's writer, is T5.1c's:

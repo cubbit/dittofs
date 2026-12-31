@@ -245,6 +245,16 @@ type MaterialRef struct {
 	Fingerprint [32]byte
 }
 
+// EncodingCount is one census entry: the block records of a namespace whose
+// encodings name this transform, version and material, retired and deleted
+// ones included until pruned (RFC 5 §5.3).
+type EncodingCount struct {
+	Transform uint16
+	Version   uint8
+	Material  MaterialRef // zero for a transform that takes none
+	Blocks    int64
+}
+
 // Class is what metadata says of an offset below a file's size.
 type Class uint8
 
@@ -320,7 +330,8 @@ type Budget struct {
 	// key for each further piece it leaves.
 	Replaced int
 	// Block is a block commit's own: the intent's delete, the block record,
-	// and its GC index key when it is born retired.
+	// its GC index key when it is born retired, and the census delta of its
+	// encodings when it has any.
 	Block int
 	File  int // each file in the commit: its offload fence
 }

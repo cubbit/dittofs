@@ -1,4 +1,12 @@
 const (
+	CallbackSlotExpired Event = iota
+
+	CallbackSlotRefused
+
+	CallbackStatusUnhandled
+)
+
+const (
 	NeedsNothing Needs = iota
 	NeedsNegotiated
 	NeedsSession
@@ -117,6 +125,8 @@ type ErrorRow struct {
 
 type ErrorTable struct{}
 
+type Event uint8
+
 type FlowControl interface {
 	Admit(ctx context.Context, h Header) (release func(), err error)
 
@@ -197,6 +207,8 @@ type Listener struct {
 	Network  string
 	Port     uint16
 	Protocol Protocol
+
+	Report func(count func(Event))
 }
 
 type Middleware func(next Call) Call
@@ -222,6 +234,8 @@ type Op struct {
 	MaxMembers int
 
 	Unannounced bool
+
+	FailsRelated bool
 }
 
 type OpTable struct {

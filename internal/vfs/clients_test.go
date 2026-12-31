@@ -411,6 +411,39 @@ func TestADestroyedClientsPathIsDropped(t *testing.T) {
 	none(t, s.Filesystem, "the destroyed client", cb)
 }
 
+// A client's end reports the client told only once its Callbacks' Revoked has
+// returned, by when they are dropped, and at once for a client that has none.
+func TestAClientsEndIsToldOnceItsCallbacksReturn(t *testing.T) {
+	s := newShares(t, nil, nil)
+	alice := s.user(t, "alice", "", s.share, entity.AccessReadWrite)
+	called, finish := make(chan struct{}), make(chan struct{})
+	cb, _ := failing(func(context.Context, vfstest.Callback) error {
+		close(called)
+		<-finish
+		return nil
+	})
+	id, _, err := s.Connect(t.Context(), signedIn(alice.Principal, 1), smb("alice-pc", 1), cb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	told := make(chan struct{})
+	s.ClientEnded(id, nil, openstate.RevokedLeaseExpired, func() { close(told) })
+	<-called
+	select {
+	case <-told:
+		t.Error("the client's end was reported told while its Revoked still ran")
+	case <-time.After(50 * time.Millisecond): // bounded wait is the assertion
+	}
+	if s.reg.latest(id) != nil {
+		t.Error("the ended client still has Callbacks")
+	}
+	close(finish)
+	<-told
+	none := make(chan struct{})
+	s.ClientEnded(id, nil, openstate.RevokedLeaseExpired, func() { close(none) })
+	<-none
+}
+
 // With every open of the lease disconnected, its break names no session but
 // the openers' principals, and the adapter sends it on one of its sessions
 // of the client signed in as an opener, not on another principal's.
@@ -1383,7 +1416,7 @@ func TestALockGrantStopsAtThePathsEnd(t *testing.T) {
 	if !resent(t, clock, done) {
 		t.Fatal("an unanswered grant was not sent a second time")
 	}
-	s.ClientEnded(id, nil, openstate.RevokedLeaseExpired)
+	s.ClientEnded(id, nil, openstate.RevokedLeaseExpired, nil)
 	if resent(t, clock, done) {
 		t.Fatal("once the client ended its grant is still sent")
 	}
@@ -1538,7 +1571,7 @@ func TestAnNLMLockGrantIsResentPastTheBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { s.ClientEnded(id, nil, openstate.RevokedLeaseExpired) })
+	t.Cleanup(func() { s.ClientEnded(id, nil, openstate.RevokedLeaseExpired, nil) })
 	done := grantOnce(t, s, clock, id)
 	for clock.Elapsed() <= grantResendFor+grantRetry {
 		if !resent(t, clock, done) {

@@ -936,7 +936,7 @@ func TestCreateStoresExtendedAttributes(t *testing.T) {
 		eas  []createEA
 		want core.Status
 	}{
-		{"a name the store refuses", []createEA{ea("a\x00b", 1)}, statusObjectNameInvalid},
+		{"a name no attribute may have", []createEA{ea("a", 1), ea("a*b", 1)}, statusInvalidEaName},
 		{"values too large together", many, statusEaTooLarge},
 	} {
 		a := createRequest{createMessage: createMessage{Name: "f", DesiredAccess: readAttributes, CreateDisposition: makeNew}, Asked: createContexts{EAs: c.eas}}
@@ -962,6 +962,12 @@ func TestCreateStoresExtendedAttributes(t *testing.T) {
 	}
 	if want := map[string]string{"EAONE": "VALUE1", "SECONDEA": "ValueTwo"}; err != nil || !maps.Equal(got, want) {
 		t.Errorf("the new file's attributes are %q, %v; want %q", got, err, want)
+	}
+	for _, how := range []uint32{openOnly, openIf} { // of the file that is there, which set none
+		a := createRequest{createMessage: createMessage{Name: "f", DesiredAccess: readAttributes, CreateDisposition: how}, Asked: createContexts{EAs: []createEA{ea("a*b", 1)}}}
+		if _, err := h.create(t.Context(), &core.Request{Call: f.call, State: f.state}, a); statusOf(err) != statusInvalidEaName {
+			t.Errorf("disposition %d with a name no attribute may have: %v is answered %#x, want %#x", how, err, uint32(statusOf(err)), uint32(statusInvalidEaName))
+		}
 	}
 	if status, _ := f.create(t, createMessage{Name: "g", CreateDisposition: makeNew, CreateOptions: noEAKnowledge}, true); status != 0 {
 		t.Errorf("FILE_NO_EA_KNOWLEDGE with no attributes is answered %#x, want success", uint32(status))

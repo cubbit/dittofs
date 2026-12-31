@@ -99,18 +99,27 @@ const grantRetry = 10 * time.Second
 // alone may have been lost. Raise it if hosts are seen answering grants later.
 const nlmGrantFor = 15 * time.Minute
 
-// ClientEnded tells the client its state ended, then drops its path and
-// its watches.
+// ClientEnded drops the client's path and its watches, and tells it, on the
+// path it had, that its state ended.
 //
 // ponytail: on one node the table has already released the client's state
 // everywhere, so the client is only told; with peers, end it at each primary
 // of shards through Peers.ClientState first.
-func (fs *Filesystem) ClientEnded(c entity.ClientID, shards []openstate.ShardID, why openstate.RevokeReason) {
-	fs.deliver(fs.latest("Revoked", c), func(ctx context.Context, cb vfs.Callbacks) {
+func (fs *Filesystem) ClientEnded(c entity.ClientID, shards []openstate.ShardID, why openstate.RevokeReason, told func()) {
+	if told == nil {
+		told = func() {}
+	}
+	send := boundedSend(fs.latest("Revoked", c), func(ctx context.Context, cb vfs.Callbacks) {
 		cb.Revoked(ctx, vfs.Revocation{Client: c, Reason: why})
 	})
 	fs.reg.unregister(c)
 	fs.watchers.drop(c, entity.ShareID{})
+	if !fs.background(func(stop context.Context) {
+		defer told()
+		send(stop)
+	}) {
+		told()
+	}
 }
 
 // LockWaitOver tells the waiting owner's client, and hands its answer to a

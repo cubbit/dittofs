@@ -1429,7 +1429,7 @@ host's file, so a value valid in one place is valid in all:
 | fragments per RPC record | [RFC 21 §2.3](rfc-21-nfs.md#2.3%20Transfer%20sizes) | — | fixed | 64; settled, since common clients send one fragment, and its `ponytail:` says when to raise it |
 | per-request overhead charged beside a request's buffer | RFC 24 §3.1 | — | fixed | proposed: 8 KiB; settled by: RFC 24 §8's M1 |
 | connection cost charged at accept | RFC 24 §4.4 | — | fixed | proposed: 64 KiB; settled by: RFC 24 §8's M2 |
-| session cost, NFSv4.1's and SMB's; slot cost, per slot of each NFSv4.1 channel; tree cost, per tree of an SMB session | RFC 24 §4.5 | — | fixed | proposed: 4 KiB; 256 bytes; 512 bytes; settled by: RFC 24 §8's M2 |
+| session cost, NFSv4.1's and SMB's; slot cost, per slot of each NFSv4.1 channel; tree cost, per tree of an SMB session; pipe cost, per open named pipe | RFC 24 §4.5 | — | fixed | proposed: 4 KiB; 256 bytes; 512 bytes; 1 KiB; settled by: RFC 24 §8's M2 |
 | open-state costs: per open; per lock range, waiter, grant or reservation | RFC 24 §4.6 | — | fixed | proposed: 1 KiB; 256 bytes; settled by: RFC 24 §8's M6 |
 | open-state reclaim allowance: how far a reclaim during grace may take the open-state pool | RFC 24 §4.6 | — | fixed | the pool at twice its share, the excess taken from the unpooled quarter; a reclaim of durable state is never refused ([RFC 14 §4.2](rfc-14-open-state.md#4.2%20Grace%20makes%20volatile%20state%20safe)) |
 | work-scheduler pending entries per instance | RFC 24 §5.1, [RFC 8 §6.1.1](rfc-8-engine.md#6.1.1%20The%20shared%20work%20scheduler) | — | fixed | proposed: 262,144; settled by: RFC 24 §8's M8 |
@@ -1437,6 +1437,7 @@ host's file, so a value valid in one place is valid in all:
 | `connection_limit`: client connections one node accepts | RFC 24 §4.4 | node | live, for connections accepted afterwards | derived: the least of the connection-state pool's ceiling over twice the connection cost and half the open-file limit; `Validate` checks the shape only, an integer of 1 or more, and the node refuses a value above the bound of the host that runs it, at start and on each change ([§6](#6.%20Validation)) |
 | connections per address | RFC 24 §4.4 | — | fixed | a quarter of `connection_limit`, rounded down and at least one |
 | connection-state pool one address's sessions may hold | RFC 24 §4.5 | — | fixed | a quarter of the pool's ceiling |
+| reply pool one address's parked requests may hold | RFC 24 §3.3 | — | fixed | a quarter of the pool's ceiling |
 | requests in flight per connection, for protocols without flow control | RFC 24 §3.4 | — | fixed | proposed: 64, one NFSv4.1 session's fore channel; settled by: RFC 24 §8's M7 |
 | background CPU: work holding a CPU token at once | RFC 24 §6.2 | — | fixed | proposed: three quarters of the language runtime's parallelism, at least one; settled by: RFC 24 §8's M5 |
 | open-file limit split: journal segments, client connections, the rest | RFC 24 §6.3 | — | fixed | a quarter; a half; a quarter, of the soft limit raised to the hard limit |

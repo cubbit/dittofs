@@ -12,7 +12,7 @@ import (
 // which are one name on a server that is not.
 func TestTheDomainFollowsTheName(t *testing.T) {
 	for _, level := range arms {
-		var out resources.Buf
+		out := resources.Buf{B: make([]byte, 0, 1<<10)}
 		m := wkstaGetInfoReply{level: level, names: &vfs.ServerNames{Computer: "NAS", Domain: "LAB", Joined: true}}
 		if err := m.EncodeWire(0, &out); err != nil {
 			t.Fatal(err)

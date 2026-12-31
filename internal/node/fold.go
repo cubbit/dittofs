@@ -56,8 +56,8 @@ func newFolder() folder {
 // (RFC 16 §4.4). A create, link, unlink or rename writes a time delta under
 // its directory, and every change to usage writes a usage delta under its
 // shard, rather than rewriting one record every writer would conflict on;
-// a directory's Get and a share's Usage then read every delta not yet
-// folded. The fold adds them into the directory's record and the shard's
+// a read of a directory's attributes and a share's Usage then read every delta
+// not yet folded. The fold adds them into the directory's record and the shard's
 // totals, so those reads stay short. On one node the node is every shard's
 // primary.
 //

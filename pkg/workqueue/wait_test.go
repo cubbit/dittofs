@@ -170,6 +170,35 @@ func TestEarlierTimeSetsAWait(t *testing.T) {
 	})
 }
 
+// A wait ends at its time, however long the pass that set it took.
+func TestWaitEndsAtItsTime(t *testing.T) {
+	// post posts an entry due at 10 s whose pass, the one that sets its wait,
+	// takes took.
+	post := func(r *watched, took time.Duration) {
+		r.start(tenantA)
+		synctest.Wait()
+		r.passes.During(func() { r.clk.Advance(took) })
+		r.post(key(tenantA, 1), 10*time.Second)
+	}
+
+	t.Run("before that time", func(t *testing.T) {
+		inBubble(t, runs(1, longRun), func(_ *testing.T, r *watched) {
+			post(r, time.Second)
+			r.advance(9*time.Second - 1)
+			r.none("one nanosecond before 10 s")
+			r.advance(1)
+			r.wantItems("at 10 s", r.next("at 10 s"), 1)
+		})
+	})
+
+	t.Run("past that time", func(t *testing.T) {
+		inBubble(t, runs(1, longRun), func(_ *testing.T, r *watched) {
+			post(r, 11*time.Second)
+			r.wantItems("at 11 s", r.next("at 11 s"), 1)
+		})
+	})
+}
+
 // A wait whose time is reached is not kept, even if its end was never seen: the
 // pass that finds it so sets the next one.
 func TestWaitReachedIsNotKept(t *testing.T) {

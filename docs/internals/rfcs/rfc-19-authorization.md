@@ -923,7 +923,8 @@ to grant what an allow appended at the end would.
     merge that would exceed §2.8's limit fails `ErrInvalid` and changes nothing.
 - **A `chmod` of a file with no stored ACL** changes `Mode` and stores no ACL.
 - **Setting an ACL** stores it and stores `Mode` as its `Mode(o)` for the owner
-  the file has after the set, with the special bits kept, in one transaction.
+  the file has after the set, with the special bits kept but for those
+  [RFC 7 §2.4](rfc-7-namespace-metadata.md#2.4%20Attributes%2C%20and%20who%20writes%20them) clears, in one transaction.
 - **A request that sets the ACL and the mode together** stores the ACL, and takes
   from the mode only setuid, setgid and sticky.
 - **A `chown` or `chgrp`** changes no entry. `OWNER@` and `GROUP@` follow it. A

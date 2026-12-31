@@ -6,7 +6,7 @@ const (
 	FixedEntries = 5
 	// FloorKeys is the key budget's floor, the keys one chunk's offload
 	// commit may be charged: a store refuses a smaller K.
-	FloorKeys = 17
+	FloorKeys = 18
 	// FloorEntries is the smallest transaction entry limit a store opens
 	// over, which leaves K at FloorKeys.
 	FloorEntries = FixedEntries + FloorKeys

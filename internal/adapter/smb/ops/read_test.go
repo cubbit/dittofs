@@ -475,6 +475,66 @@ func TestAChainEndsWithItsClose(t *testing.T) {
 	}
 }
 
+// A READ, a WRITE and an IOCTL refused for what they ask have named their chain's
+// file, an IOCTL that should name none included, and the CLOSE related to each closes
+// it (RFC 22 §16.5). Catches a handler that refuses a request before it looks up its
+// FileId, and so leaves the file open.
+func TestACloseAfterARefusedRequestClosesItsFile(t *testing.T) {
+	const credit, validateNegotiateInfo = 64 << 10, 0x00140204
+	for name, c := range map[string]struct {
+		msg  func(id wire.FileID) []byte
+		want core.Status
+	}{
+		"a READ its credit does not pay for":  {func(id wire.FileID) []byte { return charged(readOf(id, 0, credit+1, 0), credit) }, statusInvalidParameter},
+		"a WRITE its credit does not pay for": {func(id wire.FileID) []byte { return charged(writeOf(id, 0, 0, make([]byte, credit+1)), credit) }, statusInvalidParameter},
+		"an IOCTL that is no FSCTL": {func(id wire.FileID) []byte {
+			msg := ioctlMessage(requestResumeKey, id, nil)
+			binary.LittleEndian.PutUint32(msg[flags:], 0)
+			return msg
+		}, statusNotSupported},
+		"an IOCTL about no open": {func(id wire.FileID) []byte { return ioctlMessage(validateNegotiateInfo, id, nil) }, statusInvalidParameter},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newOpened(t, 0)
+			id := f.open(t, "file.txt", readData|writeData, 0)
+			f.state.Current = nil // the CREATE was sent alone
+			q := smbharness.Request{Msg: c.msg(id), Version: 0x0311, Call: f.call, State: f.state}
+			if rep := smbharness.Row(t, f.Runner, f.table, q); rep.Status != c.want {
+				t.Fatalf("it is answered %#x, want %#x", uint32(rep.Status), uint32(c.want))
+			}
+			if status, _ := f.closeOf(t, 0, relatedID, true); status != statusOK {
+				t.Errorf("the CLOSE related to it is answered %#x, want success", uint32(status))
+			}
+		})
+	}
+}
+
+// The CLOSE related to a request whose FileId names no open is STATUS_FILE_CLOSED, as
+// smbtorture's smb2.compound.related5 and invalid3 expect. Catches a chain taken for
+// one that named no file, whose status is another.
+func TestACloseAfterAFileIDThatNamesNothing(t *testing.T) {
+	const createOrGetObjectID, validateNegotiateInfo = 0x000900C0, 0x00140204
+	closes := byFileIDMessage(cmdClose, 0, relatedID)
+	binary.LittleEndian.PutUint32(closes[headerFlags:], 0) // it starts the chain
+	for name, c := range map[string]struct {
+		msg  []byte
+		want core.Status
+	}{
+		"an IOCTL":               {ioctlMessage(createOrGetObjectID, relatedID, nil), statusFileClosed},
+		"an IOCTL about no open": {ioctlMessage(validateNegotiateInfo, wire.FileID{Persistent: 1, Volatile: 1}, nil), statusInvalidParameter},
+		"a CLOSE":                {closes, statusFileClosed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newOpened(t, 0)
+			rep := smbharness.Row(t, f.Runner, f.table, smbharness.Request{Msg: c.msg, Version: 0x0311, Call: f.call, State: f.state})
+			after, _ := f.closeOf(t, 0, relatedID, false)
+			if rep.Status != c.want || after != statusFileClosed {
+				t.Errorf("it and the CLOSE related to it are answered %#x and %#x, want %#x and STATUS_FILE_CLOSED", uint32(rep.Status), uint32(after), uint32(c.want))
+			}
+		})
+	}
+}
+
 // An open the service holds no more leaves the session's table, and one it holds for
 // another client stays.
 func TestAnOpenTheServiceDropped(t *testing.T) {

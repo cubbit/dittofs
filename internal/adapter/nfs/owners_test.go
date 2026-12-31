@@ -16,6 +16,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/nfs/wire"
 	"github.com/cubbit/dittofs/pkg/adapter"
 	"github.com/cubbit/dittofs/pkg/vfs"
+	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
 )
 
 // What the lease expiry test sends and reads: OP_OPEN, OPEN4_SHARE_ACCESS_READ,
@@ -56,8 +57,16 @@ func appendOpaque(b, body []byte) []byte {
 // handlers register then drops the replies kept under its open owners, so
 // the OPEN retransmitted is answered by the service, NFS4ERR_STALE_CLIENTID,
 // not the reply kept for it, and the kept reply's charge leaves the
-// connection-state budget (RFC 21 section 4.2).
+// connection-state budget (RFC 21 section 4.2). So it does for a client that
+// proposed itself again before its lease ran out, whose confirm then keeps its
+// ID: the same OPEN is sent to the service again after it.
 func TestALeaseExpiryDropsTheClientsKeptReplies(t *testing.T) {
+	for name, proposed := range map[string]bool{"silent": false, "proposed again": true} {
+		t.Run(name, func(t *testing.T) { dropsKeptReplies(t, proposed) })
+	}
+}
+
+func dropsKeptReplies(t *testing.T, proposed bool) {
 	rn := adaptertest.NewRunner(t)
 	d := adapter.Deps{VFS: rn.Rec, Budgets: adaptertest.Budgets()}
 	h := handlers(d)
@@ -103,7 +112,21 @@ func TestALeaseExpiryDropsTheClientsKeptReplies(t *testing.T) {
 		t.Fatal("the kept OPEN charged nothing to the connection-state budget")
 	}
 
-	leaseRunOut(t, rn.Mem)
+	info.Proposal = nil
+	if proposed {
+		const left = time.Second          // of the lease, as the client proposes itself again
+		swept := rn.Mem.Clock.Armed(left) // the sweep's next wait, for the lease's end
+		rn.Mem.Clock.Advance(leaseFor - left)
+		<-swept
+		if p, err = rn.Mem.Propose(t.Context(), admin, info); err != nil || p.Client != cl {
+			t.Fatalf("the client proposed again: %d, %v; want %d", p.Client, err, cl)
+		}
+		swept = rn.Mem.Clock.Armed(memory.SweepEvery)
+		rn.Mem.Clock.Advance(left)
+		<-swept
+	} else {
+		leaseRunOut(t, rn.Mem)
+	}
 	// The revocation reaches the callbacks value on its own goroutine: wait
 	// for the kept reply's charge to leave the budget.
 	bound := time.Now().Add(time.Minute)
@@ -116,6 +139,16 @@ func TestALeaseExpiryDropsTheClientsKeptReplies(t *testing.T) {
 	got := send(adaptertest.Expect{})
 	if want := binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(nil, opOpen4), nfs4StaleClient); !bytes.Equal(got, want) {
 		t.Errorf("the OPEN retransmitted after the lease answered %x, want %x, the service's NFS4ERR_STALE_CLIENTID", got, want)
+	}
+	if !proposed {
+		return
+	}
+	info.Proposal = &p
+	if got, _, err := rn.Mem.Connect(t.Context(), admin, info, h.Callbacks(cl, vfs.ProtocolNFSv4, 0)); err != nil || got != cl {
+		t.Fatalf("the confirm after the lease ran out: %d, %v; want %d", got, err, cl)
+	}
+	if again := send(adaptertest.Expect{Call: vfs.OpOpen}); bytes.Equal(again, first) || binary.BigEndian.Uint32(again[wire.XDRUnit:]) != 0 {
+		t.Errorf("the same OPEN after the confirm answered %x, want NFS4_OK for a new open, not the old one's %x", again, first)
 	}
 }
 

@@ -104,6 +104,8 @@ func (h *Handlers) create(ctx context.Context, r *core.Request, a createRequest)
 	}
 	open.Tree, open.Ref, open.Access = t.ID, res.Ref, res.Granted
 	open.WriteThrough = a.CreateOptions&wire.FileWriteThrough != 0
+	open.SequentialOnly = a.CreateOptions&wire.FileSequentialOnly != 0
+	open.Directory, open.Symlink = res.File.IsDir(), res.File.Type == vfs.TypeSymlink
 	if open.ID, err = s.Files.Add(open); err != nil {
 		open.Release()
 		if errors.Is(err, core.ErrNoTree) {
@@ -193,8 +195,13 @@ func openRequest(t *protocol.Tree, a *createRequest) (vfs.OpenRequest, smbPath, 
 	}
 	// name::$DATA names a file's data, which a directory has none of.
 	req.NonDirectory = req.NonDirectory || form == pathData
-	for _, ea := range a.Asked.EAs {
-		req.Create.Xattrs = append(req.Create.Xattrs, vfs.Xattr{Name: bytes.Clone(ea.Name), Value: bytes.Clone(ea.Value)})
+	// decision: a list with a name no file may have is refused by an open that sets
+	// none too, as Samba refuses it, where MS-SMB2 3.3.5.9.1 has such an open ignore
+	// the list. A FILE_OPEN never sets it; for a FILE_OPEN_IF, whether the file is
+	// there is known only once it is open. Overturned by a client that sends such a
+	// list and only opens.
+	if req.Create.Xattrs, err = xattrs(a.Asked.EAs); err != nil {
+		return refuse(err)
 	}
 	if w := a.Asked.TimeWarp; w != nil {
 		req.Snapshot = translate.SnapshotToken(w.Timestamp)
@@ -260,6 +267,28 @@ func descriptorError(err error) error {
 		refused = errDescriptorGroup
 	}
 	return fmt.Errorf("%w: %v", refused, err)
+}
+
+// xattrs is the attributes that eas, a CREATE's or a SET_INFO's list, names, each a
+// copy, since the request's bytes go back to their pool, or errEAName for one that
+// MS-FSCC 2.4.16 allows no file. An entry's Flags are dropped: the store keeps none.
+func xattrs(eas []createEA) ([]vfs.Xattr, error) {
+	var xs []vfs.Xattr
+	for _, ea := range eas {
+		if !eaNamed(ea.Name) || ea.Flags&^needEA != 0 {
+			return nil, fmt.Errorf("%w: %q, flags %#x", errEAName, ea.Name, ea.Flags)
+		}
+		xs = append(xs, vfs.Xattr{Name: bytes.Clone(ea.Name), Value: bytes.Clone(ea.Value)})
+	}
+	return xs, nil
+}
+
+// eaNamed reports whether an extended attribute may be given name over SMB. NFS
+// may give it others, which a query shows.
+func eaNamed(name []byte) bool {
+	return len(name) > 0 && len(name) <= maxEAName && !bytes.ContainsFunc(name, func(r rune) bool {
+		return r < ' ' || strings.ContainsRune(`\/:*?"<>|,+=[];`, r)
+	})
 }
 
 // unservedContexts refuses the contexts of a CREATE that may not stand

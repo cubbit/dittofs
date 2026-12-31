@@ -114,12 +114,27 @@ func (m *shareEnumReply) EncodeWire(_ core.Version, out *resources.Buf) error {
 		w.Uint32(m.resume)
 	}
 	w.Uint32(m.status)
-	return nil
+	return w.Err()
 }
 
 func (*shareEnumReply) MaxWire(core.Version) int { return 0 } // unused: boundShareEnum bounds the reply
 func (m *shareEnumReply) IsZero() bool {
 	return m.shares == nil && m.level|m.total|m.resume|m.status == 0
+}
+
+// list is the answer of the service to a Write's first enumeration, which answers
+// the others of that Write too, a refusal as much as shares. The next Write asks
+// again, so that a change of a share or of its policy shows then. A Write's calls
+// are one caller's, so the list is no other's.
+//
+// decision: its bytes are charged to nobody, where RFC 24 §3.3 charges an
+// answer built beside the reply's buffer. It is as long as the installation's
+// shares, and a pipe has one at most, while its Write runs. Overturned if a
+// service answers a list that a client can make longer.
+type list struct {
+	asked  bool
+	shares []vfs.ShareInfo
+	err    error
 }
 
 // shareEnumAll lists the shares the caller is listed, from the resume handle
@@ -140,12 +155,16 @@ func (s service) shareEnumAll(ctx context.Context, r *core.Request, q shareEnumR
 		reply.status = dcerpc.StatusAccessDenied
 		return reply, nil
 	}
-	shares, err := s.svc.ListShares(ctx, r.Call, "")
-	if err != nil {
+	all := r.State.(*list)
+	if !all.asked {
+		all.shares, all.err = s.svc.ListShares(ctx, r.Call, "")
+		all.asked = true
+	}
+	if all.err != nil {
 		reply.status = dcerpc.StatusInternalError
 		return reply, nil
 	}
-	left := shares[min(int64(q.resume), int64(len(shares))):]
+	left := all.shares[min(int64(q.resume), int64(len(all.shares))):]
 	reply.shares = left[:fitting(left, q)]
 	reply.total = uint32(len(left)) //nolint:gosec // an installation's shares, far below 1<<32
 	switch {
@@ -166,14 +185,12 @@ func (s service) shareEnumAll(ctx context.Context, r *core.Request, q shareEnumR
 // client that resumes with the same length always moves on. Overturned by a
 // client that needs the length held to.
 func fitting(shares []vfs.ShareInfo, q shareEnumRequest) int {
-	var entry resources.Buf
 	used := 0
 	for i, sh := range shares {
-		entry.B = entry.B[:0]
-		w := dcerpc.NewWriter(&entry)
+		w := dcerpc.NewWriter(new(resources.Buf)) // which counts
 		writeFields(w, q.level, sh)
 		writeStrings(w, q.level, sh)
-		used += (len(entry.B) + ndrLong - 1) &^ (ndrLong - 1)
+		used += (w.Len() + ndrLong - 1) &^ (ndrLong - 1)
 		if used > q.room-enumEnvelope || i > 0 && int64(used) > int64(q.preferred) {
 			return i
 		}

@@ -118,21 +118,48 @@ func TestARelatedMemberAfterAFailureIsAnsweredItsStatus(t *testing.T) {
 	})
 }
 
-// A related member after one answered a NotFailure row's status runs: a
-// PutFH, a related Echo answered it and a related Create make the file.
-func TestARelatedMemberRunsPastANotFailureStatus(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		s := newChained(t, 1<<20, adapter.Deps{})
-		s.serve(
-			testproto.Msg{Op: testproto.OpPutFH, Version: 2, ID: 30, Session: 7, Tree: 1, Handle: s.root},
-			testproto.Msg{Op: testproto.OpEcho, Version: 2, ID: 31, Session: inherited, Tree: 1, Payload: []byte(testproto.NotFailure), Related: true},
-			testproto.Msg{Op: testproto.OpCreate, Version: 2, ID: 32, Session: inherited, Tree: 1, Name: "c", Related: true},
-		)
-		rs, err := s.client.Recv()
-		if err != nil || len(rs) != 3 || rs[0].Status != testproto.StatusOK || rs[1].Status != testproto.StatusNotFailure || rs[2].Status != testproto.StatusOK || s.creates() != 1 {
-			t.Errorf("the chain is answered %+v, %v, with %d files made; want the NotFailure status, then the Create run and its file", rs, err, s.creates())
-		}
-	})
+// In a chain of a PutFH, a related request and a related Create, the Create runs on the
+// PutFH's handle after a request that failed, one no row serves included. What passes its
+// failure on is a row marked FailsRelated, and not of a status its protocol counts as
+// none, and a request Route refused, which leaves no handle (RFC 20 §4.3). Catches a
+// failed request that cancels the ones after it, and a mark that nothing reads.
+func TestARelatedMemberRunsPastAnothersFailure(t *testing.T) {
+	const unserved = 0x7F // a code no table has
+	echo := func(v core.Version, payload string) testproto.Msg {
+		return testproto.Msg{Op: testproto.OpEcho, Version: v, Payload: []byte(payload)}
+	}
+	for name, tc := range map[string]struct {
+		msg            testproto.Msg
+		marked         bool // Echo's row
+		status, create core.Status
+	}{
+		"a failure":                             {echo(2, testproto.JoinedIO), false, testproto.StatusIO, testproto.StatusOK},
+		"a failure of a marked row":             {echo(2, testproto.JoinedIO), true, testproto.StatusIO, testproto.StatusIO},
+		"a status that is none of a marked row": {echo(2, testproto.NotFailure), true, testproto.StatusNotFailure, testproto.StatusOK},
+		"a request no row serves":               {testproto.Msg{Op: unserved, Version: 2}, false, testproto.StatusNotSupported, testproto.StatusOK},
+		"a request Route refuses":               {echo(3, ""), false, testproto.StatusVersion, testproto.StatusVersion},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := newChained(t, 1<<20, adapter.Deps{})
+				s.tp.Tables()[1].Ops[testproto.OpEcho].FailsRelated = tc.marked
+				between := tc.msg
+				between.ID, between.Session, between.Tree, between.Related = 31, inherited, 1, true
+				s.serve(
+					testproto.Msg{Op: testproto.OpPutFH, Version: 2, ID: 30, Session: 7, Tree: 1, Handle: s.root},
+					between,
+					testproto.Msg{Op: testproto.OpCreate, Version: 2, ID: 32, Session: inherited, Tree: 1, Name: "c", Related: true},
+				)
+				rs, err := s.client.Recv()
+				if err != nil || len(rs) != 3 || rs[0].Status != testproto.StatusOK || rs[1].Status != tc.status || rs[2].Status != tc.create {
+					t.Fatalf("the chain is answered %+v, %v, want a success, then statuses %d and %d", rs, err, tc.status, tc.create)
+				}
+				if made := s.creates() == 1; made != (tc.create == testproto.StatusOK) {
+					t.Errorf("a Create answered %d made its file: %t", tc.create, made)
+				}
+			})
+		})
+	}
 }
 
 // chainOf is the body of a record chaining msgs, as the seam serves it, and
@@ -1331,13 +1358,13 @@ func TestARelatedMemberAfterACancelIsNotFailedByTheMemberBeforeIt(t *testing.T) 
 	synctest.Test(t, func(t *testing.T) {
 		s := newChained(t, 1<<20, adapter.Deps{})
 		s.serve(
-			testproto.Msg{Op: testproto.OpCreate, Version: 2, ID: 180, Session: 7, Tree: 1, Name: "nohandle"},
+			testproto.Msg{Op: testproto.OpPutFH, Version: 2, ID: 180, Session: 7, Handle: s.root},
 			testproto.Msg{Op: testproto.OpCancel, Version: 2, Session: 7, Tree: 1, Target: 9},
 			testproto.Msg{Op: testproto.OpPutFH, Version: 2, ID: 182, Session: inherited, Tree: 1, Handle: s.root, Related: true},
 		)
 		rs, err := s.client.Recv()
-		if err != nil || len(rs) != 2 || rs[0].Status != testproto.StatusNoFH || rs[1].ID != 182 || rs[1].Status != 0 {
-			t.Errorf("the chain is answered %+v, %v: want the Create refused for no handle and the related PutFH after the cancel answered success", rs, err)
+		if err != nil || len(rs) != 2 || rs[0].Status != testproto.StatusNoTree || rs[1].ID != 182 || rs[1].Status != 0 {
+			t.Errorf("the chain is answered %+v, %v: want the first PutFH refused for no tree and the related one after the cancel answered success", rs, err)
 		}
 	})
 }
@@ -1410,13 +1437,13 @@ func TestUnwrapRefusalsInAChainAreLoggedOnce(t *testing.T) {
 	})
 }
 
-// A chain of a failed member and 65 related ones after it, on Bare, is
+// A chain of a member refused at route and 65 related ones after it, on Bare, is
 // answered whole: each related member's admission is released when it is
 // answered the failure's status, so the chain holds one place at a time.
 func TestAChainOfFailuresLongerThanTheCapIsAnswered(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newSeam(t, testproto.New(adapter.Deps{}).Bare(), 64<<20)
-		msgs := []testproto.Msg{{Op: 99, Version: 1, ID: 1}}
+		msgs := []testproto.Msg{{Op: testproto.OpEcho, Version: 3, ID: 1}}
 		for i := range 65 {
 			msgs = append(msgs, testproto.Msg{Op: testproto.OpEcho, Version: 1, ID: uint64(i + 2), Related: true})
 		}
@@ -1428,7 +1455,7 @@ func TestAChainOfFailuresLongerThanTheCapIsAnswered(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, r := range rs {
-				if r.Status != testproto.StatusNotSupported {
+				if r.Status != testproto.StatusVersion {
 					t.Fatalf("a member is answered %+v, want the failure's status", r)
 				}
 			}
@@ -1937,19 +1964,19 @@ func TestARefusedMembersSplitCountsUnderIt(t *testing.T) {
 	})
 }
 
-// A success clears a chain's failure: after a member refused and an
+// A success clears a chain's failure: after a member refused at route and an
 // unrelated one answered, a related member runs and is answered its own
 // reply, not the refusal's status.
 func TestASuccessClearsAChainsFailure(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newSeam(t, testproto.New(adapter.Deps{}).Bare(), 1<<20)
 		s.serve(
-			testproto.Msg{Op: 99, Version: 1, ID: 1},
+			testproto.Msg{Op: testproto.OpEcho, Version: 3, ID: 1},
 			testproto.Msg{Op: testproto.OpEcho, Version: 1, ID: 2},
 			testproto.Msg{Op: testproto.OpEcho, Version: 1, ID: 3, Related: true, Payload: []byte("z")},
 		)
 		rs, err := s.client.Recv()
-		if err != nil || len(rs) != 3 || rs[0].Status != testproto.StatusNotSupported || rs[1].Status != testproto.StatusOK || rs[2].ID != 3 || rs[2].Status != testproto.StatusOK || string(rs[2].Body) != "z" {
+		if err != nil || len(rs) != 3 || rs[0].Status != testproto.StatusVersion || rs[1].Status != testproto.StatusOK || rs[2].ID != 3 || rs[2].Status != testproto.StatusOK || string(rs[2].Body) != "z" {
 			t.Errorf("the chain is answered %+v, %v: want the refusal, then both Echo answered", rs, err)
 		}
 	})
@@ -2746,7 +2773,7 @@ func TestChainsWaitingForAStatusStayWithinTheFlowCap(t *testing.T) {
 			return b
 		}},
 		{"a related member after a failure", func(f core.Framer, i uint64) []byte {
-			b, _ := chainOf(f, testproto.Msg{Op: 99, Version: 2, ID: 10*i + 1, Session: 7, Tree: 1}, echoIn(10*i+2, inherited))
+			b, _ := chainOf(f, testproto.Msg{Op: testproto.OpEcho, Version: 3, ID: 10*i + 1, Session: 7, Tree: 1}, echoIn(10*i+2, inherited))
 			return b
 		}},
 	} {
@@ -2856,7 +2883,7 @@ func TestARefusedLaterMemberWaitsHoldingOnePlace(t *testing.T) {
 			return b
 		}},
 		{"a related member after a failure", func(f core.Framer) []byte {
-			b, _ := chainOf(f, testproto.Msg{Op: 99, Version: 2, ID: 1, Session: 7, Tree: 1}, echoIn(2, inherited))
+			b, _ := chainOf(f, testproto.Msg{Op: testproto.OpEcho, Version: 3, ID: 1, Session: 7, Tree: 1}, echoIn(2, inherited))
 			return b
 		}},
 		{"an Admit refusal after an Echo", func(f core.Framer) []byte {

@@ -1506,7 +1506,9 @@ settled keeps its number, with what settled it.
    `smb_async_pending{reason}`, `smb_reconnects_total`, `smb_bind_refused_total` and
    `smb_names_hidden_total` count what only SMB's packages see, as `smb_witness_registrations` will
    once Witness is built. Options: a recorder `core` hands a protocol, or the series recast as rows
-   `core` derives. Epics 5, 8, 9 and 10.
+   `core` derives. The counters are settled: SMB's code reports an `Event` and `core` counts it
+   (RFC 20 §4.7's `Listener.Report`). The gauges, `smb_sessions`, `smb_channels` and
+   `smb_async_pending{reason}`, are still open. Epics 5, 8, 9 and 10.
 3. **Witness's transport** (RFC 22 §5.2, §14, §18; RFC 20 §3.1's decision, §2.3, §2.5). Amendment
    A1 marks Witness (cluster) in RFC 22, so the first release serves none (§6.2, point 13). What
    waits for the cluster stage: RFC 20 serves DCE/RPC over `IPC$` only, and its §3.1 decision names

@@ -101,6 +101,14 @@ type Op struct {
 	// whose client waits for that reply, and whose handler never parks: Park
 	// refuses it. A drain's refusal is still an interim (§4.6).
 	Unannounced bool
+	// FailsRelated is an operation that makes what the related members of a chain
+	// after it inherit, as an SMB CREATE makes their file: they are answered its
+	// failure and don't run. After any other row's failure they run (§4.3).
+	//
+	// decision: MS-SMB2 3.3.5.2.7.2 says a server SHOULD fail them after any
+	// failure. That would drop the CLOSE that ends most chains, and leave the file
+	// open. Overturned if a Windows server is seen to, or a client to count on it.
+	FailsRelated bool
 }
 
 // Invocation is one decoded operation: closures over the decoded request and
@@ -272,8 +280,8 @@ type Hooks[Req any] struct {
 // row is built. It infers Req and Rep from h, takes their decoder and encoder
 // from the protocol's generated codec (§5.1), and returns the Op whose Decode
 // is Bind's over them, with Code, Name and Needs set. The columns Row does
-// not take (Versions, Cacheable, Role, Expired, Unannounced) are set on the Op
-// it returns where a row needs other than their zero value (§4.7).
+// not take (Versions, Cacheable, Role, Expired, Unannounced, FailsRelated) are
+// set on the Op it returns where a row needs other than their zero value (§4.7).
 //
 // decision: the handler takes the ops file's form, its request and its reply
 // by value, and Row lifts it to Handler (§4.3): a reply returned beside its
@@ -530,7 +538,8 @@ func (r *Request) releaseHeld() {
 // Park holds the request until done: core sends the interim, and answers
 // done's result under Final's header, as a cancel, a drain or a close
 // replaces it. It refuses with ErrNotLast, ErrTooManyPending, the drain's
-// error or ErrDelay of DelayResources, and the handler then withdraws the
+// error or, for want of room in the reply pool or in its client address's
+// share of it, ErrDelay of DelayResources, and the handler then withdraws the
 // waiter its call registered (§4.7).
 //
 // decision: a request of a table that does not hold cannot park, since no

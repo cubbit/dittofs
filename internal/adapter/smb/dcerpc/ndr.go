@@ -3,6 +3,7 @@ package dcerpc
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"math"
 	"unicode/utf16"
 
@@ -181,32 +182,77 @@ func (r *Reader) utf16(b []byte) string {
 // Writer appends NDR to a buffer, aligning each value from the byte the
 // buffer ended at when the Writer was made. As a Reader's caller reads them, a
 // structure's pointers are written with Pointer and their referents after it.
+//
+// It never grows the buffer. Past its capacity it writes nothing and counts on,
+// so whoever encodes with it returns Err, which says how long the whole is.
 type Writer struct {
 	out      *resources.Buf
 	base     int
+	n        int // the bytes written or counted
 	referent uint32
+}
+
+// tooShort refuses a buffer with no capacity for what was encoded, whose length
+// it is.
+type tooShort int
+
+func (n tooShort) Error() string {
+	return fmt.Sprintf("dcerpc: a buffer with no room for the %d bytes encoded", int(n))
+}
+
+// measure is how many bytes encode writes, which it does not hold.
+func measure(encode func(*resources.Buf) error) (int, error) {
+	var n tooShort
+	if err := encode(new(resources.Buf)); err != nil && !errors.As(err, &n) {
+		return 0, err
+	}
+	return int(n), nil
 }
 
 func NewWriter(out *resources.Buf) *Writer {
 	return &Writer{out: out, base: len(out.B), referent: firstReferent}
 }
 
-func (w *Writer) align(n int) {
-	at := len(w.out.B) - w.base
-	w.out.B = append(w.out.B, make([]byte, aligned(at, n)-at)...)
+// Err is nil while the buffer held every byte.
+func (w *Writer) Err() error {
+	if w.n > cap(w.out.B)-w.base {
+		return tooShort(w.n)
+	}
+	return nil
 }
 
+// Len is how many bytes were written or counted, their padding included.
+func (w *Writer) Len() int { return w.n }
+
+// put returns the next n bytes past the padding that aligns them to align, for
+// its caller to fill, or nil where the buffer ends before them.
+func (w *Writer) put(n, align int) []byte {
+	from, at := w.n, aligned(w.n, align)
+	w.n = at + n
+	if w.Err() != nil {
+		return nil
+	}
+	w.out.B = w.out.B[:w.base+w.n]
+	b := w.out.B[w.base:]
+	clear(b[from:at])
+	return b[at:]
+}
+
+func (w *Writer) align(n int) { w.put(0, n) }
+
 // Bytes appends b, unaligned.
-func (w *Writer) Bytes(b ...byte) { w.out.B = append(w.out.B, b...) }
+func (w *Writer) Bytes(b ...byte) { copy(w.put(len(b), 1), b) }
 
 func (w *Writer) Uint16(v uint16) {
-	w.align(uint16Len)
-	w.out.B = binary.LittleEndian.AppendUint16(w.out.B, v)
+	if b := w.put(uint16Len, uint16Len); b != nil {
+		binary.LittleEndian.PutUint16(b, v)
+	}
 }
 
 func (w *Writer) Uint32(v uint32) {
-	w.align(uint32Len)
-	w.out.B = binary.LittleEndian.AppendUint32(w.out.B, v)
+	if b := w.put(uint32Len, uint32Len); b != nil {
+		binary.LittleEndian.PutUint32(b, v)
+	}
 }
 
 // Pointer writes a unique pointer, null unless present.

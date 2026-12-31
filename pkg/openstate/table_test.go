@@ -253,11 +253,14 @@ func (s *recordingSink) Closed(f entity.FileID, r CloseResult) {
 	s.closed = append(s.closed, closed{f, r})
 }
 
-func (s *recordingSink) ClientEnded(c entity.ClientID, shards []ShardID, _ RevokeReason) {
+func (s *recordingSink) ClientEnded(c entity.ClientID, shards []ShardID, _ RevokeReason, told func()) {
 	s.mu.Lock()
 	s.ended = append(s.ended, ended{c, shards})
 	fn := s.onEnded
 	s.mu.Unlock()
+	if told != nil {
+		defer told()
+	}
 	if fn != nil {
 		fn(c)
 	}

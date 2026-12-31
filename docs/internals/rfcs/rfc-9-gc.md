@@ -575,8 +575,9 @@ Every transition is one transaction, and each writes the index key of the state
 it enters and deletes the one of the state it leaves. Several transitions and
 prunes **MAY** share one transaction, under the key budget K of
 [RFC 6 §5.2](rfc-6-block-metadata.md#5.2%20Cost%20per%20commit%20is%20bounded%20by%20what%20changed), which counts keys, conflict ranges included, not blocks: a batch
-stops before the next block whose keys — its own records and index keys, plus a
-read, guard or delete for each hash it carries — would pass K. Each block's condition is evaluated on its own, and one
+stops before the next block whose keys — its own records and index keys, its
+census delta when it is pruned, plus a read, guard or delete for each hash it
+carries — would pass K. Each block's condition is evaluated on its own, and one
 block's refusal does not fail the others.
 
 1. **Retire** (live → retired). In the transaction that leaves `live` at zero
@@ -624,7 +625,9 @@ block's refusal does not fail the others.
 5. **Prune.** A `deleted` record whose delete succeeded before the start of a
    later `Recheck` that passed is pruned, in batches: one transaction deletes
    the block record, conditional on state `deleted`, every chunk record in its
-   carried list that still names it, and its `BD` key. `Prune` reads the
+   carried list that still names it, and its `BD` key, and writes the census
+   delta that takes the block's `encodings` out of the census
+   ([RFC 16 §4.2](rfc-16-metadata-store.md#4.2%20Keys%3A%20per-file%2C%20per-share%2C%20content-addressed)), nothing for a block without them. `Prune` reads the
    `Recheck` record inside that transaction, with tracking, rather than taking
    a time from its caller. Waiting for the later
    `Recheck` is what lets a versioning drift be repaired by version ID
@@ -1665,6 +1668,8 @@ key column is that table's, repeated so a reader of this one need not switch.
 | forward pass ([§6.2](#6.2%20Corrections)) | `NS‖ns‖gc‖forward` | authoritative | one per namespace: the numbers of the last full forward walk started and the last completed over every share, and when; and the start change sequence of the last completed pass of either kind, which the next incremental pass compares against | overwritten as each pass starts and completes |
 | walk cursor | `NS‖ns‖gc‖cursor‖walk‖partition` | derived | one per kind of walk (audit, block walk, index rebuild, `retirement`) per partition: the last key done | overwritten as the walk advances; deleted when it completes; `SetRetiring(item, true)` deletes the `retirement` cursors |
 | retiring set | `NS‖ns‖gc‖retiring‖kind‖id` | authoritative | one per material or transform being retired ([RFC 5 §5.3](rfc-5-transforms.md#5.3%20Retiring%20material%20or%20a%20transform%20needs%20a%20census)) | the first partition's holder, through `ClearRetiring(item)` only after `Keys.Remove` succeeds — RFC 5 §5.3's checks passed: current in no open chain, every open pin released (waited for under its fence), block census empty, no folder record's census in any namespace naming its material, no retained export naming its keys; a retry for an already destroyed item finishes any erasure a crash left undone; `ErrMaterialInUse` leaves the row. A transform's row takes the open-chain, open-pin and block-census checks without erasure; folder censuses list material, not transforms, so copying-backup folder blocks are not counted |
+| census delta ([RFC 5 §5.3](rfc-5-transforms.md#5.3%20Retiring%20material%20or%20a%20transform%20needs%20a%20census)) | `NS‖ns‖cd‖unique` | authoritative | two per block with `encodings` since the last census read: one from its creation, one from its prune | the census read that folds it into the totals, in the transaction that adds it. Only a census read folds, and a delta left by a crash waits for the next one, which counts it: the periodic read behind `transform_census_blocks` ([RFC 5 §6](rfc-5-transforms.md#6.%20Observability)), or `Keys.Remove`'s check of a retiring material or transform ([§4.4](#4.4%20When%20to%20compact%20is%20policy)) |
+| census total ([RFC 5 §5.3](rfc-5-transforms.md#5.3%20Retiring%20material%20or%20a%20transform%20needs%20a%20census)) | `NS‖ns‖ct‖transform‖version‖kind‖keyID‖fingerprint` | authoritative | one per transform, version and material the folded deltas name | the fold that brings it to zero |
 
 A record not in this table **MUST NOT** be added without a row. Where a pass
 leaves state on disk, what removes it after a crash is part of the row, and "the

@@ -127,14 +127,15 @@ type Clock interface {
 // so the package imports no implementation; the health monitor's *Loop satisfies it
 // as it is. Both are called by the dispatcher alone, under the scheduler's lock,
 // so neither may block or call the scheduler. Whoever took the loop from the
-// watchdog closes it once Stop has returned nil, and leaves it open after a Stop
-// that returned its ctx's error.
+// watchdog closes it once Stop has returned nil, or later, once other work it
+// waits for has ended, and leaves it open after a Stop that returned its ctx's
+// error.
 type Loop interface {
 	Turn() // a dispatch or a run's return completed, and no source is wedged
 
 	// Idle: waiting, with no due entry the bounds let run and no source wedged,
-	// or, whatever is due, before Start, and from Stop's call until a Stop
-	// returns its ctx's error.
+	// or, whatever is due, before Start, and from Stop's call until the last run
+	// has returned or a Stop returns its ctx's error.
 	Idle()
 }
 

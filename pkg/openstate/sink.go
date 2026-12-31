@@ -12,8 +12,11 @@ import (
 // hold the file's admission lock, which a call serving waiters takes again.
 type Sink interface {
 	// ClientEnded: this node ended a client; the service ends it at each
-	// shard's primary.
-	ClientEnded(c entity.ClientID, shards []ShardID, why RevokeReason)
+	// shard's primary. told is nil but for a client that keeps its ID, its
+	// own confirm awaited: the service calls it once, when the client's
+	// callbacks have returned or there are none to tell, and every other
+	// primary of shards has ended the client, and that confirm waits for it.
+	ClientEnded(c entity.ClientID, shards []ShardID, why RevokeReason, told func())
 	// Closed: open state closed opens of f itself, as an expiry does, and
 	// left f an orphan or a pending unlink; the service runs r as it runs a
 	// Close's. One call per file carries everything the release left there.
@@ -70,6 +73,14 @@ type outbox struct {
 	recalls []recallOut
 	full    []entity.ClientID // clients that reached their grant budget
 	notes   []noteOut
+	lapsed  *lapsedOut
+}
+
+// lapsedOut is the ClientEnded of a client releaseLapsed released: its ID and
+// marks, and the told the call carries.
+type lapsedOut struct {
+	rec  entity.ClientRecord
+	told func()
 }
 
 // recallOut is one RecallGrant, and the recall it hands over: gen names it
@@ -101,6 +112,9 @@ func (o *outbox) close(f entity.FileID, r CloseResult) {
 // raise hands o to sink. Each recall's deadline is armed once its
 // RecallGrant returns, in a step of its own.
 func (o *outbox) raise(t *Table, sink Sink) {
+	if o.lapsed != nil {
+		sink.ClientEnded(o.lapsed.rec.ID, shardsOf(o.lapsed.rec), RevokedLeaseExpired, o.lapsed.told)
+	}
 	for f, r := range o.closed {
 		sink.Closed(f, r)
 	}

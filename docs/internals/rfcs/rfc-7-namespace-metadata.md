@@ -598,6 +598,18 @@ caller is neither a member of the file's `Group` nor privileged, as POSIX
 `chmod` permits. A directory keeps the bit in both cases: on a directory it
 names the group new entries take, and grants nothing to run.
 
+**Execute given beside setuid or setgid asks what setting the bit asks.** On a
+non-directory a caller who is neither the owner nor privileged sets neither bit.
+A file that has one is a program that runs with it once it can be executed: with
+setuid by anybody, with setgid by its group. So a change that gives anybody
+execute, by a mode, by a mode under a mask that does not name the bit, or by an
+access list, **MUST** clear each bit that is then in effect and that its caller
+could not set, even where others could execute the file before. This rule clears
+no bit on a change that gives no execute, and none that is still in no effect;
+[§9.6](#9.6%20setuid%20and%20setgid%20are%20cleared%20when%20an%20unprivileged%20caller%20changes%20the%20file) says what else clears them. An access list gives execute where its entries
+for execute are not the ones before it in their order, since the mode does not
+show which principals they name.
+
 The offload commit appears nowhere in that table, and **MUST NOT** ([RFC 6 §5.1](rfc-6-block-metadata.md#5.1%20No%20record%20is%20written%20by%20both%20paths)).
 Offloading changes where content is, not what it is, and a File it could write
 would be a record the client path and a background pass share, which
@@ -756,8 +768,9 @@ its auto-inherited flag. NFSv4 does not name it: it folds its own literal pairs
   carries the mode too stores the list as sent and takes only setuid, setgid
   and sticky from the mode ([RFC 19 §4.3](rfc-19-authorization.md#4.3%20Setting%20mode%20and%20ACL)),
   and a mode applied under a mask changes only the bits the mask names, as a
-  `chmod` of those bits, but for the setuid and setgid a truncate beside it
-  clears ([§9.6](#9.6%20setuid%20and%20setgid%20are%20cleared%20when%20an%20unprivileged%20caller%20changes%20the%20file)).
+  `chmod` of those bits, but for the setuid and setgid that
+  [§2.4](#2.4%20Attributes%2C%20and%20who%20writes%20them) clears with them, and those a
+  truncate beside it clears ([§9.6](#9.6%20setuid%20and%20setgid%20are%20cleared%20when%20an%20unprivileged%20caller%20changes%20the%20file)).
 - `chmod` on a file with an ACL **merges** into it — it limits entries and never
   replaces the ACL ([RFC 19 §4.3](rfc-19-authorization.md#4.3%20Setting%20mode%20and%20ACL))
   — and stores the ACL and `Mode` in one transaction.
@@ -1077,7 +1090,8 @@ A lookup **MUST** be O(log *n*) or better in the number of entries in the
 directory, and **MUST NOT** be answered by enumerating it. A backend that
 answers lookup with a scan turns every path resolution into a directory read,
 so a deep path in a large tree costs the sum of every directory along it. A
-lookup reads the entry, then the file it names: two reads, which is the price
+lookup reads the entry, then the file it names: two reads, and for a directory
+the scan of its deltas that [§2.5](#2.5%20Where%20%60size%60%20lives) gives `Files.Get`, which is the price
 of the split [§2.2](#2.2%20Entry) keeps for handles and hard links.
 
 Resolution of a multi-component path is the caller's loop over this operation,
@@ -1149,7 +1163,9 @@ A listing **MUST** be answered by a scan bounded by the entries returned —
 O(log *n* + results) — never by reading the directory whole to return a page of
 it. `EntriesPlus` serves listings that return attributes with each name: it
 **MUST** read the children's File records in batches, not
-one read per name.
+one read per name. A child directory's time deltas not yet folded
+([§9.2](#9.2%20Timestamps)) are read beside its record, one scan for each child directory
+not known to hold none.
 
 `.` and `..` are synthesised at the boundary that needs them, from the directory
 itself and its `Parent` ([§2.1](#2.1%20File)). They **MUST NOT** be stored, because a stored
@@ -2606,7 +2622,12 @@ does the same:
   their own change, and group execute counts if the file had it or the change
   leaves it, by an access list the change carries or the file stores;
 - a change of the owner or group of any file but a directory **MUST** clear the same
-  bits, in the transaction that makes it, whoever makes it, as Linux does.
+  bits, in the transaction that makes it, whoever makes it, as Linux does. Group
+  execute counts if the file had it or the change leaves it, by an access list the
+  change carries or the file stores; a mode the change carries counts, as it is
+  sent, in place of the one the file had. A create that names another owner or
+  group than the file would have is judged the same, as a change that carries the
+  create's mode.
 
 The clearing is a mode change with its own `Version` ([§9.4](#9.4%20The%20change%20attribute%20and%20ctime%20never%20move%20backward)), and **MUST**
 commit before the write that causes it is staged: staged first, the rewritten
@@ -2653,7 +2674,7 @@ order; the IDs are kept as issued, because other RFCs and tests cite them.
 | N19 | An exclusive create stores its verifier in `CreateVerifier`, never in a time; a retry with the same verifier succeeds until the first `SetAttrs` clears it. |
 | N20 | A file has only the names its entries hold: no short name is generated. |
 | N21 | A directory's change info is reported with `atomic` false. |
-| N22 | A create sets `Owner` to the caller's principal and `Group` to the credential's group, the principal's primary group or, with neither, the caller's own principal, for root and anonymous the group of their own number, or to the parent's group when the parent is setgid; a directory created under a setgid parent is setgid; a non-directory keeps setgid at create or `chmod` only when the caller is in its group or privileged; no fixed default group is ever assigned. |
+| N22 | A create sets `Owner` to the caller's principal and `Group` to the credential's group, the principal's primary group or, with neither, the caller's own principal, for root and anonymous the group of their own number, or to the parent's group when the parent is setgid; a directory created under a setgid parent is setgid; a non-directory keeps setgid at create or `chmod` only when the caller is in its group or privileged, and a setuid or setgid in effect past a change that gives execute only when the caller may set it; no fixed default group is ever assigned. |
 | N23 | `Version` is drawn from the counter of the journal at the file's primary, stored in its own transaction with a floor entry at that `Version` for every change, attribute-only ones included and only a read's move of `Access` apart ([§9.2](#9.2%20Timestamps)) — a transaction that finds the stored `Version` at or above its drawn one re-draws instead — each File's from its own journal, a new file's included, and never moves backward or repeats across restarts, moves and failovers; `Change` and server-chosen times never move backward; a client-given time is stored as given; no open suspends `Change`. |
 | N24 | An explicit `Modify` or `Access` is applied in an existence commit after every write staged before it. |
 | N25 | An unprivileged caller's write, truncate, deallocate, clone or copy into a regular file — the owner's included — and any change of the owner or group of a file that is not a directory, clears setuid, and setgid with group execute, before the change is staged. |
@@ -2958,7 +2979,7 @@ interfaces of [§11.1](#11.1%20Interface) and never read a key.
 | [§9.4](#9.4%20The%20change%20attribute%20and%20ctime%20never%20move%20backward) change never moves back | Stage three writes, reading `Version` after each; commit; `chmod`; restart; write; fail the shard over to a node whose clock is an hour behind; write and `chmod` again. Assert `Version` rises strictly at each change and `Change` and `Modify` never fall. Remove the clamp: `Change` falls after the failover. Count `Version` per file instead of drawing it: a commit of three writes moves it below what the overlay reported. |
 | [§9.5](#9.5%20An%20explicit%20time%20outlives%20the%20writes%20staged%20before%20it) explicit time | Stage a write, set `Modify` to a past time on no open, then commit; repeat through a second open. Assert `GetAttr` returns the set time after the commit and after a crash and recovery; write again, assert `Modify` advanced. A build that writes the set time to the File directly returns the staged write's time after the commit. |
 | [§9.6](#9.6%20setuid%20and%20setgid%20are%20cleared%20when%20an%20unprivileged%20caller%20changes%20the%20file) setuid cleared | Make a file mode 6755 owned by alice; write to it as bob. Assert both bits are clear before the write's reply. Repeat with mode 2745: assert setgid kept. `chown` a 4755 file: assert setuid cleared. Write as alice, the owner: assert both bits cleared. Truncate, deallocate, clone into and server-side copy into a 6755 file as alice: assert each clears them. Write as a privileged caller: assert the bits kept. A build that exempts the owner fails the alice write; one that clears in the existence commit shows the bits set between the reply and the commit. |
-| [§2.4](#2.4%20Attributes%2C%20and%20who%20writes%20them) setgid for a non-member | In `/srv/drop`, mode 3777, group `finance`, create a file with mode 2755 as a user outside `finance`: assert the file's group is `finance` and setgid clear. Repeat as a member: assert setgid kept. Create a directory there as the non-member: assert it is setgid. `chmod 2755` a file of group `finance` as its non-member owner: assert setgid clear. A build that inherits the bit unchecked fails the first assertion. |
+| [§2.4](#2.4%20Attributes%2C%20and%20who%20writes%20them) setgid for a non-member | In `/srv/drop`, mode 3777, group `finance`, create a file with mode 2755 as a user outside `finance`: assert the file's group is `finance` and setgid clear. Repeat as a member: assert setgid kept. Create a directory there as the non-member: assert it is setgid. `chmod 2755` a file of group `finance` as its non-member owner: assert setgid clear. Give that owner's file of mode 2640 group execute, once under a mask of that bit and once by an access list: assert setgid clear both times. A build that inherits the bit unchecked fails the first assertion. |
 | [§2.4](#2.4%20Attributes%2C%20and%20who%20writes%20them) no group at all | Create a file as a principal with no primary group whose credential names no group, and as one whose credential's group maps to no principal and who has no primary group. Assert both creates succeed and the file's `Group` is the creator's own principal. Give the second principal a primary group and repeat: assert the file's `Group` is that primary group. |
 | [§7.8](#7.8%20Immutable%20and%20append-only%20flags%20are%20enforced%20at%20the%20chokepoint) flags | Set immutable on a file as a privileged caller; as its owner, write, truncate, `chmod`, rename, link and unlink it, and write through an open taken before the flag was set: assert each refused with a permission error. Set append-only: assert an append succeeds and an overwrite, a truncate and an unlink are refused. Clear either flag as the unprivileged owner: assert refused. A build that stores the flags without checking them fails every assertion. |
 | [§7.9](#7.9%20The%20read-only%20marker%20refuses%20writes%20and%20deletes) read-only marker | Set the marker on a file and on an empty directory. As the file's owner and as a privileged caller: open the file for write, for append, and overwriting it: assert each `ErrAccess`; write and truncate it on no open: assert `ErrAccess`; read it, rename it, set an xattr and clear the marker: assert each succeeds. Set it again; unlink it, mark it delete on close at open and through an open, and rename another file over it: assert each `ErrAccess`, the deletes with cause `ReadOnly`. Mark it delete on close with the ignore-read-only option through an open holding write attributes: assert the file goes at the close. On the directory, create in it: assert success; remove it: assert `ErrAccess` with cause `ReadOnly`. Open the file for write, then set the marker: assert writes and truncates through that open succeed. |
@@ -2982,7 +3003,7 @@ interfaces of [§11.1](#11.1%20Interface) and never read a key.
 | --- | --- |
 | [§2.2](#2.2%20Entry) entry records | Create *N* entries in one directory. Assert records **written** per create is constant in *N*. A correctness assertion on the resulting listing passes a quadratic implementation. |
 | [§3.1](#3.1%20Lookup%20resolves%20a%20name%20to%20a%20file%2C%20and%20that%20is%20all%20it%20does) lookup | Assert records **read** per lookup grow at most logarithmically in *N*. |
-| [§3.4](#3.4%20Enumeration) listing | Assert records read per page are bounded by the page size, and that `EntriesPlus` issues batched reads, not one per entry. |
+| [§3.4](#3.4%20Enumeration) listing | Assert records read per page are bounded by the page size, and that `EntriesPlus` issues batched reads, not one per entry, but for a scan of each child directory not known to hold no unfolded delta. |
 | [§2.5](#2.5%20Where%20%60size%60%20lives) `GetAttr` | Assert one record read for a regular file with no uncommitted writes, and for a directory with no unfolded delta. |
 | [§9.2](#9.2%20Timestamps) directory times | 64 clients create in one directory. Assert no transaction reads the directory's record to update its times. |
 | [§6.4](#6.4%20Resolution%20does%20not%20touch%20the%20namespace) resolution | Assert handle resolution reads no entry record, at any path depth. |

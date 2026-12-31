@@ -75,16 +75,14 @@ func nameFields(w *dcerpc.Writer, e entry) {
 func nameReferent(w *dcerpc.Writer, e entry) { w.Chars(e.name) }
 
 func (m *lookupSidsReply) EncodeWire(_ core.Version, out *resources.Buf) error {
-	m.encode(out, nameFields, nameReferent)
-	return nil
+	return m.encode(out, nameFields, nameReferent)
 }
 
 func (m *lookupSids2Reply) EncodeWire(_ core.Version, out *resources.Buf) error {
-	m.encode(out, func(w *dcerpc.Writer, e entry) {
+	return m.encode(out, func(w *dcerpc.Writer, e entry) {
 		nameFields(w, e)
 		w.Uint32(0) // the flags: found by its own SID, in no forest trusted (MS-LSAT 2.2.21)
 	}, nameReferent)
-	return nil
 }
 
 func (s service) lookupSids(ctx context.Context, r *core.Request, q lookupSidsRequest) (lookupSidsReply, error) {

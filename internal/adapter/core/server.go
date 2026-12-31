@@ -90,6 +90,12 @@ type Listener struct {
 	Network  string   // "tcp" or "udp"
 	Port     uint16   // 0: one the system picks, which Addrs reports
 	Protocol Protocol
+	// Report hands the protocol what counts an Event of its own; nil: it has
+	// none. NewServer calls it once, before any listener accepts, and resolves
+	// every event's series then, so each is exported at 0 before its first
+	// event. count is one atomic add, safe from any goroutine and under any
+	// lock.
+	Report func(count func(Event))
 	// label is the protocol label of its nil-Conn stages, which NewServer
 	// reads once and a connection closed at accept counts under (§10.1).
 	// Unexported, since the caller builds a Listener from its fields alone:
@@ -171,6 +177,11 @@ func NewServer(d adapter.Deps, s settings.Settings, ls ...Listener) (*Server, er
 		srv.sh.replyRoom = largestReply(srv.reply)
 	}
 	srv.sh.resolveTables(tables)
+	for _, l := range ls {
+		if l.Report != nil {
+			l.Report(newCount(srv.sh.fam))
+		}
+	}
 	// The server owns the Addrs alone: srv.addrs is its own copy, and Start
 	// binds that. The rest of the settings is the snapshot as New handed it,
 	// shared with the caller where the settings sit behind a pointer - the

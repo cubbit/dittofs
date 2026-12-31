@@ -1098,7 +1098,8 @@ An offload pass ([RFC 0 §5.2](rfc-0-data-lifecycle.md#5.2%20Offload)) ends in o
 
 - the deletion of the block name's put intent ([§7.6](#7.6%20Put%20intents)) — the commit **MUST**
   fail if the intent is absent;
-- the block record, with its encodings ([§2.3](#2.3%20Block));
+- the block record, with its encodings ([§2.3](#2.3%20Block)), and the census delta
+  that counts them, if it has any ([RFC 16 §4.2](rfc-16-metadata-store.md#4.2%20Keys%3A%20per-file%2C%20per-share%2C%20content-addressed));
 - a chunk record for each chunk the block carries **that has none yet**, naming
   this block;
 - the refs for the extents the pass carved, replacing what they overlap, and the
@@ -1376,8 +1377,9 @@ own, is charged ([§4.1](#4.1%20What%20one%20commit%20records)): its fixed keys 
 chunk record, and the delete of the ref it replaces, at worst one it lands
 inside and splits, with the reverse keys, history moves ([§6.5](#6.5%20Who%20owns%20a%20ref)) and count
 changes that replacement requires ([§6](#6.%20Reference%20counting)); the per-block keys — the put
-intent's delete, the block record and its GC index key
-([RFC 9 §7.2](rfc-9-gc.md#7.2%20Every%20record%20GC%20stores%20names%20its%20reclamation)), and the record and GC index key of the live block a counted chunk is
+intent's delete, the block record, its GC index key
+([RFC 9 §7.2](rfc-9-gc.md#7.2%20Every%20record%20GC%20stores%20names%20its%20reclamation)) and the census delta of its `encodings`
+([RFC 16 §4.2](rfc-16-metadata-store.md#4.2%20Keys%3A%20per-file%2C%20per-share%2C%20content-addressed)), and the record and GC index key of the live block a counted chunk is
 repointed from when that block's material is destroyed or its key record missing ([§4.1](#4.1%20What%20one%20commit%20records)), which the commit
 charges beside its own block's though one commit never writes both GC index keys; and the
 per-file key, the offload fence `F_o(file)`. It also counts what
@@ -1407,11 +1409,15 @@ it, an implementation **MUST** write no more than:
 
 The bound is per event, not a lifetime cap: compaction may move a chunk any
 number of times, each move one key, because relocation is what reclaims dead
-bytes and a lifetime cap would forbid it. A block adds at most 9 keys over its life, shared by the chunks it carries
-(about 16 at the 4 MiB default): its record created, retired, moved to
-`deleted` and pruned, its put intent deleted, and its GC index keys
-([RFC 9 §7.2](rfc-9-gc.md#7.2%20Every%20record%20GC%20stores%20names%20its%20reclamation)). Per-commit and per-file records — `F_o`, FileData, overwrite and
-version-index records — are written per commit, not per chunk, and are bounded
+bytes and a lifetime cap would forbid it. A block adds at most 13 keys over its life, 9 when it has no `encodings`,
+shared by the chunks it carries (about 16 at the 4 MiB default): its record
+created, retired, moved to `deleted` and pruned, its put intent deleted, its GC
+index keys ([RFC 9 §7.2](rfc-9-gc.md#7.2%20Every%20record%20GC%20stores%20names%20its%20reclamation)), and for its `encodings` two census
+deltas, one written at its creation and one at its prune, each deleted once when
+a census read folds it ([RFC 16 §4.2](rfc-16-metadata-store.md#4.2%20Keys%3A%20per-file%2C%20per-share%2C%20content-addressed)). The totals a fold writes are the
+census read's cost, not a block's: one key per transform and material that the
+transaction's deltas name, however many deltas it folds. Per-commit and per-file records (`F_o`, FileData, overwrite and
+version-index records) are written per commit, not per chunk, and are bounded
 above. At 2 PB without snapshots that is about 9×10¹⁰ keys written per full
 turnover of the store's chunks. A path that writes a key per chunk not listed
 here — a second index, a per-ref version entry — breaks the bound and fails
@@ -2277,7 +2283,8 @@ object's delete succeeds, which makes the delete resumable
 two leaves an unreferenced object recorded for deletion; the reverse order leaves
 records naming an object that no longer exists, which is **Lost** for content
 that was offloaded. Pruning removes the block record together with every chunk
-record in its carried list that still names it.
+record in its carried list that still names it, and writes the census delta that
+uncounts its encodings, if it has any.
 
 ### 7.2 Adoption is conditional on existence
 
@@ -2774,7 +2781,7 @@ type Budget struct {
     K        int // the most keys one transaction may write
     NewRef   int // a ref written: the ref, its reverse key, its chunk record written twice or adopted with its block's; 2 more per part a later commit split it into
     Replaced int // each cut of an existing ref, a piece the commit wrote included: at worst split, or its count reaching zero
-    Block    int // a block commit's own: the intent's delete, the block record, its GC index key
+    Block    int // a block commit's own: the intent's delete, the block record, its GC index key, its census delta
     File     int // each file in the commit: the offload fence
 }
 
@@ -2829,6 +2836,17 @@ type MarksWrite struct {
     Journal JournalID
     Gen     OpenGen    // the open generation Lifecycle.SyncMarks wrote for the open whose marks these are
     Marks   []SyncMark // RFC 1 §3, one per append stream, each keyed by its Stream
+}
+
+// EncodingCount is one row of Census: how many block records of the namespace
+// name this transform, version and material. A block counts from its creation
+// until its prune, once per row its encodings name, so retired and deleted
+// blocks count too. A row absent is a count of zero, and rows have no order.
+type EncodingCount struct {
+    Transform uint16
+    Version   uint8
+    Material  MaterialRef // zero for a transform that takes none
+    Blocks    int64
 }
 
 // VersionRun is one run of Versions: the highest version metadata records over it.

@@ -135,10 +135,12 @@ func dirIn(r kv.Reader, h entity.Handle) (entity.ShareID, entity.File, error) {
 }
 
 // Lookup resolves one name in a directory: one entry read and one file read,
-// after the caller's traverse right on the directory is checked.
+// as Get reads it, after the caller's traverse right on the directory is
+// checked.
 func (n Namespace) Lookup(ctx context.Context, id entity.Identity, dir entity.Handle, name []byte) (_ entity.Handle, _ entity.File, err error) {
 	defer opError(&err, "lookup", dir, name)
 	var child entity.File
+	m := n.s.dirStates.mark()
 	err = n.s.kv.View(ctx, func(r kv.Reader) error {
 		share, d, err := dirIn(r, dir)
 		if err != nil {
@@ -152,9 +154,13 @@ func (n Namespace) Lookup(ctx context.Context, id entity.Identity, dir entity.Ha
 			return err
 		}
 		var ok bool
-		if _, child, ok, err = b.entryIn(r, share, d.ID, name); err == nil && !ok {
+		if _, child, ok, err = b.entryIn(r, share, d.ID, name); err != nil {
+			return err
+		}
+		if !ok {
 			return merrs.NewNotFoundError(string(name), "entry")
 		}
+		child, err = n.s.current(r, m, child)
 		return err
 	})
 	if err != nil {
@@ -180,13 +186,17 @@ func (n Namespace) Named(ctx context.Context, dir entity.Handle, name []byte) (_
 		return entity.File{}, false, err
 	}
 	var child entity.File
+	m := n.s.dirStates.mark()
 	err = n.s.kv.View(ctx, func(r kv.Reader) error {
 		found = false
 		b, err := n.s.bound(r, share)
 		if err != nil {
 			return err
 		}
-		_, child, found, err = b.entryIn(r, share, dirID, name)
+		if _, child, found, err = b.entryIn(r, share, dirID, name); err != nil || !found {
+			return err
+		}
+		child, err = n.s.current(r, m, child)
 		return err
 	})
 	return child, found, err
@@ -308,7 +318,7 @@ func (n Namespace) Create(ctx context.Context, id entity.Identity, dir entity.Ha
 				return merrs.NewAlreadyExistsError(fileID.String())
 			}
 		}
-		f, err := newFile(tx, id, d, fileID, number, nf)
+		f, own, err := newFile(tx, id, d, fileID, number, nf)
 		if err != nil {
 			return err
 		}
@@ -381,6 +391,7 @@ func (n Namespace) Create(ctx context.Context, id entity.Identity, dir entity.Ha
 				return &merrs.StoreError{Code: merrs.ErrNoSpace, Message: "the new file's ACL passes the entry limit"}
 			}
 			f.Mode = f.Mode&^entity.ModeRWX | acl.Mode(f.Owner)
+			f.Mode &^= setIDRefused(id, own, f, false)
 			if err := tx.Set(aclKey(share, f.ID), encodeACL(acl)); err != nil {
 				return err
 			}
@@ -434,10 +445,11 @@ func existing(r kv.Reader, share entity.ShareID, dir entity.FileID, v, name, ver
 // owner's primary group when the credential names none, and the owner's
 // OwnGroup when it has neither. A setgid bit the caller could not have set on
 // a file of that group is cleared; a directory under a setgid directory is
-// setgid itself.
-func newFile(tx kv.Txn, id entity.Identity, d entity.File, fileID entity.FileID, number uint64, nf NewFile) (entity.File, error) {
+// setgid itself. own is that file before the owner and the group the request
+// names.
+func newFile(tx kv.Txn, id entity.Identity, d entity.File, fileID entity.FileID, number uint64, nf NewFile) (f, own entity.File, err error) {
 	now := tx.Now()
-	f := entity.File{
+	f = entity.File{
 		ID: fileID, Share: d.Share, Type: nf.Type,
 		Owner: id.Principal, Mode: nf.Mode & entity.ModePerm,
 		Birth: now, Access: now, Modify: now, Change: now,
@@ -449,22 +461,20 @@ func newFile(tx kv.Txn, id entity.Identity, d entity.File, fileID entity.FileID,
 	if f.IsDir() {
 		f.Parent = d.ID
 	}
-	group, err := createGroup(tx, id, d)
-	if err != nil {
-		return f, err
+	if f.Group, err = createGroup(tx, id, d); err != nil {
+		return f, own, err
 	}
-	f.Group = group
 	if d.Mode&entity.ModeSetgid != 0 && f.IsDir() {
 		f.Mode |= entity.ModeSetgid
 	}
 	if !f.IsDir() && f.Mode&entity.ModeSetgid != 0 && !id.Privileged && !id.InGroup(f.Group) {
 		f.Mode &^= entity.ModeSetgid
 	}
-	f, err = applyRequested(id, f, nf.Attrs)
-	if err != nil {
-		return f, err
+	own = f
+	if f, err = applyRequested(id, f, nf.Attrs); err != nil {
+		return f, own, err
 	}
-	return f, f.Validate()
+	return f, own, f.Validate()
 }
 
 // inheritedACL is the ACL a new file f gets from its directory d's stored
@@ -563,7 +573,7 @@ func dirCount(f entity.File) int64 {
 // read the caller already made. The delta has its own version-index entry,
 // which the fold that absorbs it will replace. The caller calls
 // beginDirWrite on d before its transaction starts and endDirWrite once it
-// returns, so no Get trusts d clean meanwhile and the store's fold finds d.
+// returns, so no read trusts d clean meanwhile and the store's fold finds d.
 func touchDir(tx kv.Txn, share entity.ShareID, d entity.File, subdirs int64) error {
 	unique := nextUnique()
 	now := tx.Now()

@@ -19,6 +19,7 @@ type PassWatch struct {
 	passes  int
 	most    int           // set by Cap: a pass past it does not end
 	parked  chan struct{} // closed by Uncap
+	during  func()        // set by During, run once
 }
 
 // WatchPasses sets s's dispatch-pass hook.
@@ -38,6 +39,11 @@ func (w *PassWatch) begin() func() {
 	w.mu.Lock()
 	taken, until := w.waiting, w.until
 	w.waiting, w.until = nil, nil
+
+	if w.during != nil {
+		w.during()
+		w.during = nil
+	}
 
 	w.passes++
 
@@ -72,6 +78,15 @@ func (w *PassWatch) Hold() (held <-chan struct{}, release func()) {
 	until := make(chan struct{})
 
 	return w.next(until), func() { close(until) }
+}
+
+// During runs f inside the next pass, once that pass has read the clock, so f
+// can stand for the time the pass takes. f runs under the scheduler's lock.
+func (w *PassWatch) During(f func()) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	w.during = f
 }
 
 // Passes returns how many passes have begun.

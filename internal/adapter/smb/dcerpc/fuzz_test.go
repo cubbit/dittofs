@@ -159,7 +159,7 @@ func answered(t *testing.T, writes ...[]byte) []byte {
 
 // FuzzNDR reads data as the values shape names, one a byte, writes them with a
 // Writer and reads them again: the same values, over no more bytes than the
-// writer wrote.
+// writer wrote, which are those it counted with no buffer.
 func FuzzNDR(f *testing.F) {
 	const kinds = 7
 	f.Add([]byte{0, 2, 2, 2, 3, 4, 5, 6}, ndrVector)
@@ -203,28 +203,38 @@ func FuzzNDR(f *testing.F) {
 		if r.Err() != nil {
 			return
 		}
-		var out resources.Buf
-		w := NewWriter(&out)
-		for _, v := range vs {
-			switch v := v.(type) {
-			case uint16:
-				w.Uint16(v)
-			case uint32:
-				w.Uint32(v)
-			case bool:
-				w.Pointer(v)
-			case []byte:
-				w.Bytes(v...)
-			case string:
-				w.String(v)
-			case chars:
-				w.Chars(string(v))
-			case []uint16:
-				w.Count(len(v))
-				for _, u := range v {
-					w.Uint16(u)
+		write := func(out *resources.Buf) error {
+			w := NewWriter(out)
+			for _, v := range vs {
+				switch v := v.(type) {
+				case uint16:
+					w.Uint16(v)
+				case uint32:
+					w.Uint32(v)
+				case bool:
+					w.Pointer(v)
+				case []byte:
+					w.Bytes(v...)
+				case string:
+					w.String(v)
+				case chars:
+					w.Chars(string(v))
+				case []uint16:
+					w.Count(len(v))
+					for _, u := range v {
+						w.Uint16(u)
+					}
 				}
 			}
+			return w.Err()
+		}
+		n, err := measure(write)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := resources.Buf{B: make([]byte, 0, n)}
+		if err := write(&out); err != nil || len(out.B) != n {
+			t.Fatalf("%d bytes counted, and then %d written, %v", n, len(out.B), err)
 		}
 		again := NewReader(out.B)
 		if got := read(again, shape); again.Err() != nil || !reflect.DeepEqual(got, vs) || again.Len() != len(out.B) {

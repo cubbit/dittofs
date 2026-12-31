@@ -9,6 +9,10 @@ body:
         Rules: `.github/instructions/issue-opening.instructions.md`. Set the board Priority from
         `docs/internals/priorities.md` (Bugs P1.6 unless a P0 rule matches) once the issue is open.
 
+        If a release (`vX.Y.Z` or `vX.Y.Z-rcN`) holds the bug and its users can reach it, also add the
+        label `shipped-bug` once the issue is open, and a line `Verified in version: <tag>` per
+        release to the body.
+
         A P0 bug must also have a line `Introduced by commit: <sha>` in its body, before its fix
         merges at the latest.
   - type: textarea
