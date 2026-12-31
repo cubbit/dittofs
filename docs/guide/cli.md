@@ -2496,7 +2496,7 @@ Flags:
       --owner string                                The name of the user that owns the share's root
       --path string                                 The share's path in the NFS namespace
       --read-only[=true|false]                      Hold every caller to read-only
-      --smb-access-based-enumeration[=true|false]   Leave out of SMB directory listings what the caller cannot read (stored, not applied yet)
+      --smb-access-based-enumeration[=true|false]   Leave out of SMB directory listings what the caller cannot read
       --smb-continuously-available[=true|false]     Make the share's SMB handles continuously available
       --smb-encrypt[=true|false]                    Seal every SMB message
       --smb-guest[=true|false]                      Let SMB guest sessions connect to the share, unless it encrypts
@@ -2611,7 +2611,7 @@ Flags:
       --min-proof string                            The proof every caller gives: none, claimed, secret or ticket
       --min-protection string                       The protection messages need: none, integrity or privacy
       --read-only[=true|false]                      Hold every caller to read-only
-      --smb-access-based-enumeration[=true|false]   Leave out of SMB directory listings what the caller cannot read (stored, not applied yet)
+      --smb-access-based-enumeration[=true|false]   Leave out of SMB directory listings what the caller cannot read
       --smb-continuously-available[=true|false]     Make the share's SMB handles continuously available
       --smb-encrypt[=true|false]                    Seal every SMB message
       --smb-guest[=true|false]                      Let SMB guest sessions connect to the share, unless it encrypts
@@ -2645,7 +2645,7 @@ Flags:
       --min-proof string                            The proof every caller gives: none, claimed, secret or ticket
       --min-protection string                       The protection messages need: none, integrity or privacy
       --read-only[=true|false]                      Hold every caller to read-only
-      --smb-access-based-enumeration[=true|false]   Leave out of SMB directory listings what the caller cannot read (stored, not applied yet)
+      --smb-access-based-enumeration[=true|false]   Leave out of SMB directory listings what the caller cannot read
       --smb-continuously-available[=true|false]     Make the share's SMB handles continuously available
       --smb-encrypt[=true|false]                    Seal every SMB message
       --smb-guest[=true|false]                      Let SMB guest sessions connect to the share, unless it encrypts
