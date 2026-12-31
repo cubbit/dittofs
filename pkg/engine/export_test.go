@@ -437,6 +437,12 @@ func (e *Engine) EnteredCommitThrough(s entity.ShareID) (func(context.Context, e
 	}, err
 }
 
+// JoinRemovals waits for the removal runs in flight for share s, unbound or not.
+func (e *Engine) JoinRemovals(ctx context.Context, s entity.ShareID) error {
+	b := e.table()[s]
+	return b.gc.queue.joinRemovals(ctx, b)
+}
+
 // CommitThrough is commitThrough on share s's file f, through version v.
 func (e *Engine) CommitThrough(ctx context.Context, s entity.ShareID, f entity.FileID, v journal.Version) error {
 	b, err := e.bindingOf(s)

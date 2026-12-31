@@ -251,14 +251,17 @@ func (l *removalLists) keep(b *binding, f entity.FileID, removals []listedRemova
 // obligation is kept when the queue refuses it, to be posted again; so is one
 // whose share is no tenant yet, which the add posts. Any other refused for its
 // share's full room is dropped: the store holds every removal on it, and the
-// next start lists them again. A list whose run would do nothing is not posted.
-// The caller holds mu.
+// next start lists them again. A list whose run would do nothing is not posted,
+// and as no run tries it at the store again before Drop, its failures leave the
+// self-fence's count. The caller holds mu.
 //
 // decision: a post of a file in backoff waits for its retry, at most
 // removalRetryMax by default, and does not bring it forward: only the queue
 // spaces the attempts of a failing file. Run it at once if that wait shows.
 func (l *removalLists) post(k workqueue.Key, list *removalList) bool {
 	if !list.postable() {
+		l.e.fence.forget(l.owner, list.f)
+
 		return false
 	}
 
@@ -746,9 +749,10 @@ func (q *journalQueue) joinRemovals(ctx context.Context, b *binding) error {
 	return q.sched.WaitTenant(ctx, src, t)
 }
 
-// forgetParked ends the self-fence's failures of the removals b's Unbind left
-// in the lists, whose runs have returned: nothing tries them again before Drop
-// ends them.
+// forgetParked ends the self-fence's failures of the removals b's Unbind leaves
+// in the lists: no run tries them at the store before Drop ends them. A file with a
+// clone's work left is still tried, so its failures count on. The gate is shut,
+// so work still in flight that fails after this ends its own (post).
 func (q *journalQueue) forgetParked(b *binding) {
 	if q == nil {
 		return
@@ -760,7 +764,7 @@ func (q *journalQueue) forgetParked(b *binding) {
 	defer l.mu.Unlock()
 
 	for k, list := range l.lists {
-		if shardOf(k.Tenant) == b.share.Shard {
+		if shardOf(k.Tenant) == b.share.Shard && !list.postable() {
 			l.e.fence.forget(l.owner, list.f)
 		}
 	}

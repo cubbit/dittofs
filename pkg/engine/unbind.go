@@ -17,9 +17,9 @@ import (
 // clone with the share on either side among it, live or rebuilt at start and
 // waiting for its source's shard, and the removal run in flight for it. A clone
 // onto the share still waiting for its file's guard ends instead, with
-// ErrStale. The other removal work left waits for Drop, and counts no more as
-// failing for the self-fence. Content calls then answer ErrStale.
-// It waits within ctx, never holding the lifecycle mutex, and a context that
+// ErrStale. The other removal work left waits for Drop, and from the start of
+// the call counts no more as failing for the self-fence. Content calls then
+// answer ErrStale. It waits within ctx, never holding the lifecycle mutex, and a context that
 // ends returns its own error with the share still refusing: a second Unbind
 // joins what is left. A Close that begins ends its wait for work in the gate,
 // which then answers ErrUnavailable, as a rebuilt clone waiting for its
@@ -45,6 +45,9 @@ func (e *Engine) Unbind(ctx context.Context, id entity.ShareID, keepHolds bool) 
 
 	b.gate.shut()
 
+	// Before the waits too: they may be long, and a canceled one never gets past.
+	b.gc.queue.forgetParked(b)
+
 	if err := e.joinWork(ctx, &b.gate); err != nil {
 		return err
 	}
@@ -53,6 +56,7 @@ func (e *Engine) Unbind(ctx context.Context, id entity.ShareID, keepHolds bool) 
 		return err
 	}
 
+	// Again, for a clone that ended since, failing on a file with parked work.
 	b.gc.queue.forgetParked(b)
 	e.forgetShare(id) // its clones are done; their files may change where this node does not see it
 	return nil
