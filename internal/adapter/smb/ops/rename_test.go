@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
@@ -406,7 +407,8 @@ func TestANewNameInADirectoryRemovedMeanwhile(t *testing.T) {
 }
 
 // removesShareAt removes the share once the next op has reached the service, and only
-// then lets the op go on. What it returns is closed when that is done.
+// then lets the op go on. What it returns is closed when that is done, or a minute has
+// passed with no op.
 func (f *opened) removesShareAt(t *testing.T, op vfs.Op) <-chan struct{} {
 	t.Helper()
 	share, _, err := f.Mem.Store.Root.Parse()
@@ -416,9 +418,13 @@ func (f *opened) removesShareAt(t *testing.T, op vfs.Op) <-chan struct{} {
 	hold, removed := f.Faults.Hold(op), make(chan struct{})
 	go func() {
 		defer close(removed)
-		<-hold.Reached()
 		defer hold.Release()
-		f.Mem.RemoveShare(t, share)
+		select {
+		case <-hold.Reached():
+			f.Mem.RemoveShare(t, share)
+		case <-time.After(time.Minute):
+			t.Error("the op never reached the service")
+		}
 	}()
 	return removed
 }
