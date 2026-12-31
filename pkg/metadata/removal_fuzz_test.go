@@ -31,6 +31,7 @@ func fuzzRemovals() []entity.Removal {
 	truncate, deallocate, release, clone := base, base, base, base
 	truncate.Kind = entity.RemoveTruncate
 	deallocate.Kind, deallocate.Extent, deallocate.Done = entity.RemoveDeallocate, entity.ExtentOf(0, 512), true
+	deallocate.Cursor = 512
 	release.Kind, release.FileVersion = entity.RemoveRelease, entity.JournalVersion{15: 4}
 	clone.Kind, clone.Extent = entity.RemoveClone, entity.ExtentOf(0, 1<<20)
 	clone.Clone = &entity.CloneSpec{
