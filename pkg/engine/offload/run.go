@@ -29,6 +29,11 @@ import (
 // callback, since the offered bytes are readable only there; the registry's
 // release runs when Run returns.
 //
+// ctx must carry a deadline: the package bounds its metadata states but sets
+// no deadline on the pass or its puts, so ctx's is what ends a running put
+// and the wait for a worker, the longest put deadline a writer may use
+// (RFC 8 §6.3 O1, RFC 9 §3.4).
+//
 // decision: only tests call Run until the binding's offload source runs
 // passes through it; nothing else holds its signature until then.
 func Run(ctx context.Context, d Deps, p Pass) []workqueue.Result {

@@ -359,9 +359,8 @@ func TestAPutHasNoPassDeadline(t *testing.T) {
 }
 
 // RFC 8 §6.3 O6: once the pass's end cuts a put waiting in the syncer's
-// queue, the pass's later states fail on the ended context, and that failure
-// is the same queue wait's: no file of the pass counts it, the one whose
-// plan was not yet cut included. A pass error left counted adds a failed pass
+// queue, the pass ends at that put, and its end is the same queue wait's: no
+// file of the pass counts it, the one whose plan was not yet cut included. A pass error left counted adds a failed pass
 // to every later file of one store's backlog.
 func TestAQueuedPutCountsNoLaterFile(t *testing.T) {
 	f := enginetest.New(t)

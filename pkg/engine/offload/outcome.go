@@ -75,8 +75,8 @@ func (f *Failures) failing() int64 {
 // error is a put the pass's end cut in the syncer's queue.
 //
 // decision: a pass-wide error, a failed capture or a carve's, counts one
-// failed pass against every file of the pass, as D11 of the offload plan
-// asks: the pass cannot tell which file caused it. Answer it uncounted if a
+// failed pass against every file of the pass, since the pass cannot tell
+// which file caused it. Answer it uncounted if a
 // healthy file is seen to reach five through another's fault.
 //
 // decision: a put the pass's end cut while it waited for a worker is not

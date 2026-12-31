@@ -354,8 +354,8 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
   earlier binding, then changes the `Target` a namespace's record holds and asserts `Bind` refuses it
   as a migration; §2.4 says a share's settings are validated at `Bind` and that the record is the
   namespace's (RFC 13 §5.3). RFC 8 is a draft, and no other RFC cites the row. Prior art: none found.
-- **D12, `engine_offload_passes_total` gains `result="skipped"` and `"aborted"`.** RFC 8 §14 names
-  the label, not its values; a skipped pass (D2) and an aborted one (D3) are neither a success nor a
+- **D12, `engine_offload_passes_total` gains `result="skipped"` and `"aborted"`.** RFC 8 §14 lists
+  its values (`done`, `throttled`, `retry`, `skipped`, `aborted`); a skipped pass (D2) and an aborted one (D3) are neither a success nor a
   failure, and counting them apart lets epic 20 tell an outage's skips from a wedge. No marker. Prior
   art: none found.
 - **D13, one writer per binding sets its shards' offload tenants.** Epic 13's `SetTenant` adds a
@@ -568,7 +568,9 @@ test/engine/offload-known.yaml  T16.1, T16.3, T16.6, T16.9, T16.10  messages rew
     in-memory store's next put for that shard (kind 3); every `offload-known.yaml` entry whose message is
     `fixture: the offload pass is not built` rewritten to the failure it meets now, over the real journal the
     journal's `stub: Offload`; epic 15's O1 crash test (`TestRFC8A_OffloadSurvivesACrashInEachState`)
-    rewritten to the same.
+    rewritten to the same. The legs epic 15 left to these seams are added here: the crash row's
+    carve, assemble, intent and put legs, and the fault table's failures past a bound, hangs and
+    crashes in Carve's reads, Assemble and Mark, the hangs once those journal ports take a context.
   Consumed by T16.4 to T16.10, epic 18 (the passes its refusal path's step 3 starts by posting
   `Pressure(on)`, runs of this source like any other), epic 19 (the re-offer) and epic 20
   (the outcomes).

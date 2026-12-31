@@ -2589,9 +2589,14 @@ limit cut still returns `Retry` (amended 2026-12-28, from #9070's review).
   failure. Put takes no bound of the pipeline's own: the syncer bounds each
   try once a worker runs it
   ([RFC 3 §2.4](rfc-3-syncer.md#2.4%20Every%20transfer%20terminates%2C%20and%20reports)'s
-  floor, stall, trickle and first-byte rules, and its retry bound), the wait
-  for a worker is bounded by the run's deadline, and a second bound would cut
-  healthy puts on a throttling or shared store. A put the pass's end cuts
+  floor, stall, trickle and first-byte rules, and its retry bound), the run's
+  deadline bounds the wait for a worker and ends a running put too, and a
+  second bound would cut healthy puts on a throttling or shared store. So the
+  run's deadline is the longest put deadline a writer may use: the *D* of
+  [RFC 9 §3.4](rfc-9-gc.md#3.4%20A%20retired%20key%20is%20not%20re-created%20underneath%20its%20delete),
+  and the longest put deadline an abandoned intent's `not_before` waits past
+  in [RFC 6 §7.6](rfc-6-block-metadata.md#7.6%20Put%20intents). The run's
+  context must carry it: the pipeline sets none on the pass or its puts. A put the pass's end cuts
   before any worker ran it counts no failed pass toward O6; every other
   failure counts, a pass the run's deadline cut included; the queued put ends
   its pass, so no later state fails on the ended context. Two waits end at no deadline,
