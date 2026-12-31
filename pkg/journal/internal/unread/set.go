@@ -284,9 +284,9 @@ func (s *Set) FileRefs(id core.FileID, tag core.ShareTag) []Ref {
 	return out
 }
 
-// Files returns the files of share tag that hold a header-only record no read
-// returned, each once, in no order: a file whose every record is one of them
-// has nothing in the index.
+// Files returns the files of share tag whose gate a header-only record holds,
+// read since or not (FilesUnread), each once, in no order: a file whose every
+// record is one of them has nothing in the index.
 func (s *Set) Files(tag core.ShareTag) []core.FileID {
 	if s.fileGates.Load() == 0 {
 		return nil

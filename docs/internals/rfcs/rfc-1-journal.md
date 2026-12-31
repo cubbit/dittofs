@@ -1450,8 +1450,8 @@ after a crash ([RFC 0 §5.1](rfc-0-data-lifecycle.md#5.1%20Write)). `Files` list
 record, or whose only trace is a synced loss an open deferred ([§6](#6.%20Capacity)): a synced append lost before its existence committed leaves nothing else,
 and a file left unlisted would never commit that loss, so its tail would read
 as past the end of file or as zeros rather than **Lost**. It also lists a file
-whose only record is one with no content, such as a removal, a clone or a loss, that no read has returned
-([RFC 28 §4.2](rfc-28-journal-format.md#4.2%20The%20checks)): `Since` answers
+whose only record is one with no content, such as a removal, a clone or a loss, that is unread, or has read
+but waits for the next open to apply it ([RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records)): `Since` answers
 `ErrUnreadable` for it, and unlisted, its `applied` could pass that record (amended 2026-12-31).
 
 `DirtyFiles` is what the engine's age tick reads ([RFC 8 §6.1](rfc-8-engine.md#6.1%20The%20work%20queue)), so it

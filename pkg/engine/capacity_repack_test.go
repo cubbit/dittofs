@@ -317,6 +317,54 @@ func (h unreadSync) Sync(ctx context.Context, ids ...journal.FileID) ([]entity.S
 	return h.Handle.Sync(ctx, ids...)
 }
 
+// failedSync is a handle whose Sync of file alone fails with err.
+type failedSync struct {
+	engine.Handle
+	file journal.FileID
+	err  error
+}
+
+func (h failedSync) Sync(ctx context.Context, ids ...journal.FileID) ([]entity.SyncMark, error) {
+	if len(ids) == 1 && ids[0] == h.file {
+		return nil, h.err
+	}
+
+	return h.Handle.Sync(ctx, ids...)
+}
+
+// A failure of another file's sync beside an unread file is logged as the
+// step's: only the unread file's is passed over.
+func TestAFailedSyncBesideAnUnreadFileIsLogged(t *testing.T) {
+	var logged lockedBuffer
+
+	fa, unread := entity.NewFileID(), entity.NewFileID()
+	u := newUnitWith(t, unitConfig{
+		wrap: func(h engine.Handle) engine.Handle {
+			return unreadSync{failedSync{h, journal.NewFileID(fa), errors.New("sync: input/output error")}, journal.NewFileID(unread)}
+		},
+		deps: []func(*engine.Deps){func(d *engine.Deps) { d.Logger = slog.New(slog.NewTextHandler(&logged, nil)) }},
+	})
+	u.j.SegmentCap(segBytes, 0)
+
+	a := enginetest.AddShare(t, u.fs.Store, "a", 100)
+	if err := u.e.Bind(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+
+	s := &segUnit{unit: u, a: a}
+	s.j.HoldSyncTimer(true)
+	s.must(t, s.a, unread, 0, 10, 'u')
+	s.overwritten(t, s.a, fa)
+
+	if err := s.put(t.Context(), s.a, fa, 100, 40, 'c'); err == nil {
+		t.Error("a write over a share whose sync failed was served, want it refused")
+	}
+
+	if !strings.Contains(logged.String(), "sync: input/output error") {
+		t.Errorf("the log holds no failure of the other file's sync:\n%s", logged.String())
+	}
+}
+
 // An unread file is left out of the scope sync, so the overwrite of another
 // file is still freed and the refused write served.
 func TestAnUnreadFileDoesNotStopTheScopeSync(t *testing.T) {
