@@ -1001,10 +1001,10 @@ func (s *Server) Restart(ctx context.Context) error {
 
 // Stop unmounts the share, stops the process group dt started dfs in, and
 // nothing outside it, removes the namespaced clients, and removes the
-// server's data; its output stays. dfs gets SIGTERM and stopGrace to exit
-// before SIGKILL, or haltGrace for a covered server, and its pid's counters
-// are checked when GOCOVERDIR and DT_COVERAGE=1 are set. Its error is
-// stopResult's or the counter check's.
+// server's data; its output stays. dfs gets SIGTERM, on Windows a Ctrl+Break,
+// and stopGrace to exit before SIGKILL, or haltGrace for a covered server, and
+// its pid's counters are checked when GOCOVERDIR and DT_COVERAGE=1 are set.
+// Its error is stopResult's or the counter check's.
 func (s *Server) Stop() error {
 	s.stop.Do(func() {
 		s.stopDone = true
