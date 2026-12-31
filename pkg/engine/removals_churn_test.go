@@ -123,7 +123,9 @@ func (c *churn) finish(t *testing.T, what string, call func() error) (err error)
 	return err
 }
 
-// write writes random bytes to f, which a phase 1 retry may hold.
+// write writes random bytes to f, which a phase 1 retry may hold. A write the
+// self-fence refuses is sent again, the same bytes at the same offset, while the
+// clock moves to the commit that lifts the fence.
 func (c *churn) write(t *testing.T, f *churnFile) {
 	t.Helper()
 
@@ -138,7 +140,15 @@ func (c *churn) write(t *testing.T, f *churnFile) {
 		Done: func() {},
 	}
 
-	if _, err := c.e.Write(t.Context(), f.share.ID, f.id, int64(off), p, opts); err != nil {
+	var err error
+
+	c.until(t, "a write the self-fence lets in", func() bool {
+		_, err = c.e.Write(t.Context(), f.share.ID, f.id, int64(off), p, opts)
+
+		return !isDelay(err, vfserr.DelayCommit)
+	})
+
+	if err != nil {
 		t.Fatalf("step %d: Write = %v", c.step, err)
 	}
 
