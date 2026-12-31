@@ -149,11 +149,12 @@ func (e *Engine) table() bindings {
 // open attached, during its add to the work queue, and one whose journal's
 // metadata reconcile is still owed at start answers ErrUnavailable, every
 // time, and so does one the journal match refused, at start or at a Bind,
-// until the next start. A share its journal's work queue refused is served all
-// the same: Bind answers ErrUnavailable, and each later Bind of it adds it
-// where it is missing. The lifecycle mutex
-// is held to read and swap the table, and across the journal's Share that
-// replaces a served share's limit, which does no I/O; never across I/O.
+// until the next start, and one Start was not handed whose journal or store
+// holds what only a start applies (startOwed). A share its journal's work
+// queue refused is served all the same: Bind answers ErrUnavailable, and each
+// later Bind of it adds it where it is missing. The lifecycle mutex is held to
+// read and swap the table, and across the journal's Share that replaces a
+// served share's limit, which does no I/O; never across I/O.
 func (e *Engine) Bind(ctx context.Context, s Share) error {
 	if err := validShare(s); err != nil {
 		return err
@@ -291,7 +292,8 @@ func (e *Engine) Bind(ctx context.Context, s Share) error {
 // heldBack refuses a Bind of share id, which Start refused over an open
 // journal, for its settings or for an unfinished clone tying it to a share
 // so refused, or which a failed retried open left unattached, or which the
-// journal match refused at Start or at an earlier Bind;
+// journal match refused at Start or at an earlier Bind, or which a Bind
+// found owing a start step (startOwed);
 // cause is that refusal, named in the text so the caller's record keeps the
 // setting at fault, and not wrapped, so ErrUnavailable is the one sentinel.
 //
@@ -466,9 +468,20 @@ func (e *Engine) attach(ctx context.Context, s Share, vl *versionLimit, raised b
 		return e.journalErr(vl.open.dir, err)
 	}
 
-	var b *binding
+	var (
+		b   *binding
+		inc uint64
+	)
 
-	inc, err := e.raise(ctx, s, raised)
+	owed, err := e.startOwed(ctx, s, vl.open.dir, h)
+	if err == nil && owed != nil {
+		err = e.refuseOwed(s.ID, vl.open.dir, owed)
+	}
+
+	if err == nil {
+		inc, err = e.raise(ctx, s, raised)
+	}
+
 	if err == nil {
 		b, err = e.limitAndPublish(ctx, s, vl, h, inc)
 	}
@@ -495,6 +508,90 @@ func (e *Engine) attach(ctx context.Context, s Share, vl *versionLimit, raised b
 	// its files offered. Publish after the add if the filesystem ever admits
 	// calls into a share whose Bind failed.
 	return e.addShare(b)
+}
+
+// startOwed is why share s, whose handle on device dir is h, cannot be attached
+// by a Bind, nil when it can: its journal holds a change above a file's applied
+// version, or its store a clone not done. Start applies the first and rebuilds the
+// second (RFC 8 §2.5 steps 3 and 4), and Bind neither: served without them, the
+// share's next commit would raise the file's applied version past the change,
+// which no later start would then apply. err is a read that failed, which says
+// nothing about the share.
+//
+// decision: a file whose journal record is unread refuses its share, as what
+// it holds above the applied version cannot be read. Start holds such a file
+// alone and serves the rest. Overturned by a Bind that runs step 3.
+//
+// decision: a file the store no longer holds, and a removal already applied
+// that is no clone, do not refuse the share: nothing of the first is left to
+// apply, though what the journal keeps of it stays until the next start settles
+// it, and the second hides its range already and only has its keys left to
+// delete, which the next start resumes. Overturned by such a file seen to pin
+// journal space, or by a removal whose range a read can still see.
+//
+// decision: only the share that owes the step is refused, not the source of its
+// clone, which a Bind still attaches and which then takes writes the rebuild at
+// the next start may copy. Overturned by a start that learns of the shares not
+// served, so it holds both sides back.
+//
+// ponytail: it reads the applied version of each file the share's journal
+// holds, one after another, so the Bind of a share that comes back with many
+// takes as long as its replay at a start would. Read them in batches if such a
+// Bind is seen to hold up a node's reconcile.
+func (e *Engine) startOwed(ctx context.Context, s Share, dir string, h Handle) (owed, err error) {
+	for u, err := range e.d.Content.UnfinishedRemovals(ctx, s.ID, uint64(s.Shard)) {
+		switch {
+		case err != nil && u.File.IsZero():
+			return nil, fmt.Errorf("engine: list the unfinished removals of share %v: %w", s.ID, err)
+		case err != nil:
+			// One record that does not read stalls its own file: see rebuild.
+		case u.Removal.Kind == entity.RemoveClone && !u.Removal.Done:
+			return fmt.Errorf("a clone into file %v is not done", u.File), nil
+		}
+	}
+
+	for id := range h.Files() {
+		f := entity.FileID(id.Bytes())
+
+		applied, err := e.d.Existence.Applied(ctx, s.ID, f)
+		if errors.Is(err, entity.ErrStale) {
+			continue
+		}
+
+		if err != nil {
+			return nil, storeErr(err)
+		}
+
+		from := journal.VersionFromBytes(applied)
+
+		for _, err := range h.Since(ctx, id, from) {
+			switch {
+			case errors.Is(err, journal.ErrUnreadable):
+				return fmt.Errorf("a journal record of file %v is unread", f), nil
+			case err != nil:
+				return nil, e.journalErr(dir, fmt.Errorf("share %v: read the changes of file %v: %w", s.ID, f, err))
+			}
+
+			return fmt.Errorf("the journal holds a change of file %v not applied to the store", f), nil
+		}
+
+		// Recovery rebuilt the markers the store has applied, as at a start.
+		h.Settle(id, from)
+	}
+
+	return nil, nil
+}
+
+// refuseOwed records in Stats that share id, on device dir, is refused for
+// owed, startOwed's answer, so every later Bind of it is too, and returns the
+// refusal.
+func (e *Engine) refuseOwed(id entity.ShareID, dir string, owed error) error {
+	e.mu.Lock()
+	e.health.Shares[id] = ShareStats{Device: dir, Refused: owed}
+	e.mu.Unlock()
+	e.d.Logger.Warn("share refused at bind", "share", id, "err", owed)
+
+	return heldBack(id, owed)
 }
 
 // limitAndPublish writes share s's limit at the journal's and publishes its

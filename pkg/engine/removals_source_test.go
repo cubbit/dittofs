@@ -467,7 +467,7 @@ func removalEntry(sh engine.Share, f entity.FileID, v entity.JournalVersion) []b
 }
 
 // A share bound at run time has the removals a crash left it finished with no
-// restart, its index read once. A record that does not decode leaves the
+// restart, its index read twice. A record that does not decode leaves the
 // share bound and its file stalled, never finished.
 func TestABindFinishesTheRemovalsLeftInTheStore(t *testing.T) {
 	r := newRig(t)
@@ -526,8 +526,8 @@ func TestABindFinishesTheRemovalsLeftInTheStore(t *testing.T) {
 		}
 	}
 
-	if listed != 1 {
-		t.Errorf("the share's index was listed %d times, want 1", listed)
+	if listed != 2 {
+		t.Errorf("the share's index was listed %d times, want 2: for a clone not done, then for its lists", listed)
 	}
 
 	for range 4 {
@@ -739,8 +739,8 @@ func TestABadRecordOfAFileAtBindAndItsOtherRemovals(t *testing.T) {
 	}
 }
 
-// A clone found not done as its destination's share is bound at run time runs
-// none of its batches, since nothing holds its source: neither alone nor
+// A clone not done whose record did not read as its destination's share was bound
+// runs none of its batches, since nothing holds its source: neither alone nor
 // beside a removal whose record is missing, whichever the index lists first.
 // An older truncate of the file finishes, and the stall still names the clone.
 func TestACloneFoundAtBindRunsNoBatch(t *testing.T) {
@@ -788,9 +788,7 @@ func TestACloneFoundAtBindRunsNoBatch(t *testing.T) {
 			r.begin(t)
 			r.run()
 
-			if err := r.e.Bind(t.Context(), late); err != nil {
-				t.Fatal(err)
-			}
+			r.bindPastClones(t, late, map[entity.FileID]entity.JournalVersion{f: entity.VersionOf(tc.clone)})
 
 			r.fiveRuns(t, late)
 
@@ -856,6 +854,23 @@ func (r *rig) leftClone(t *testing.T, sh engine.Share, f entity.FileID, v entity
 	}
 }
 
+// bindPastClones binds share sh while the records of clones, by file, do not
+// read, and then has them read again: a Bind refuses a share whose clone it can
+// read.
+func (r *rig) bindPastClones(t *testing.T, sh engine.Share, clones map[entity.FileID]entity.JournalVersion) {
+	t.Helper()
+
+	for f, v := range clones {
+		defer r.damage(t, removalRecord(sh.ID, f, v), []byte{0xff})()
+	}
+
+	if err := r.e.Bind(t.Context(), sh); err != nil {
+		t.Fatal(err)
+	}
+
+	r.idleSoon(t, sh.ID)
+}
+
 // wantCloneLeft checks that no batch finished the clone left in f, and that a
 // removal_stalled of f, of a removal of one of kinds, waits for the restart it
 // needs.
@@ -900,8 +915,8 @@ func (r *rig) wantCloneLeft(
 	}
 }
 
-// A share bound at run time with a clone not done in each of two files, one
-// more than the queue takes, forgets one of the two with its reason. A
+// A share bound at run time with a clone not done, unread by the Bind, in each of
+// two files, one more than the queue takes, forgets one of the two with its reason. A
 // truncate of that file, posted anew, runs no batch of the clone, and the file
 // says again what it waits for.
 func TestATruncateOfAForgottenCloneFileRunsNoBatch(t *testing.T) {
@@ -925,9 +940,12 @@ func TestATruncateOfAForgottenCloneFileRunsNoBatch(t *testing.T) {
 			late := r.sibling(t, "late")
 			files := []entity.FileID{r.fileIn(t, late, "a"), r.fileIn(t, late, "b")}
 
+			clones := map[entity.FileID]entity.JournalVersion{}
+
 			for i, f := range files {
+				clones[f] = entity.VersionOf(uint64(8 + i))
 				r.commitSize(t, late.ID, f, 8192)
-				r.leftClone(t, late, f, entity.VersionOf(uint64(8+i)))
+				r.leftClone(t, late, f, clones[f])
 			}
 
 			listed := 1
@@ -943,9 +961,7 @@ func TestATruncateOfAForgottenCloneFileRunsNoBatch(t *testing.T) {
 			r.content.freeze(true)
 			r.run()
 
-			if err := r.e.Bind(t.Context(), late); err != nil {
-				t.Fatal(err)
-			}
+			r.bindPastClones(t, late, clones)
 
 			if got := r.e.RemovalsPending(); got != listed {
 				t.Fatalf("%d files listed after the Bind, want %d: one clone's was refused",
@@ -1015,9 +1031,7 @@ func TestAChangeBehindALeftCloneDoesNotFenceTheNode(t *testing.T) {
 			r.begin(t)
 			r.run()
 
-			if err := r.e.Bind(t.Context(), late); err != nil {
-				t.Fatal(err)
-			}
+			r.bindPastClones(t, late, map[entity.FileID]entity.JournalVersion{f: entity.VersionOf(8)})
 
 			if err := tc.change(r, late.ID, f); !isDelay(err, vfserr.DelayCommit) {
 				t.Fatalf("the change = %v, want DelayCommit", err)
