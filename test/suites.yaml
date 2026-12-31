@@ -1085,7 +1085,8 @@ suites:
           smbtorture //{server}/{share} -p {smb-port} -U{user}@{realm}%{password} --use-kerberos=required
           --option=netbiosname=localhost --option=clientminprotocol=SMB2_02
           --option=clientmaxprotocol=SMB3 --option=torture:smbd=false
-          --option=torture:maxopenfiles=2000 --option=torture:acl_xattr_name=security.NTACL {test}
+          --option=torture:maxopenfiles=2000 --option=torture:acl_xattr_name=security.NTACL
+          --option=torture:user2name={user2} --option=torture:user2password={password} {test}
         volumes: { "{krb5-conf}": /etc/krb5.conf, "{hosts}": /etc/hosts }
         tests: [smb2.session, smb2.read, smb2.lock]
         timeout: { test: 20m }
