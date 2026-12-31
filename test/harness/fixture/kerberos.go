@@ -47,11 +47,23 @@ const (
 	ccacheFile = "user.ccache"
 )
 
+// hostsFile, beside them, is an /etc/hosts for a tool's container.
+const hostsFile = "hosts"
+
+// hosts is that file for a server named name at address. The machine's own may
+// give its name a loopback address, where no adapter listens. The server comes
+// first, since a machine may be named localhost.
+func hosts(address, name string) []byte {
+	return []byte(address + " " + name + "\n127.0.0.1 localhost\n")
+}
+
 // kerberosPlaceholders are what a Kerberos fixture whose KDC writes into dir
 // gives a cell's commands: {realm}, {krb5-conf}, and {krb5-ccache}, the
-// ticket cache holding {user}'s ticket, as KRB5CCNAME takes it.
+// ticket cache holding {user}'s ticket, as KRB5CCNAME takes it; and {hosts}, an
+// /etc/hosts where {server} is the server's address.
 func kerberosPlaceholders(dir string) map[string]string {
-	return map[string]string{"realm": Realm, "krb5-conf": filepath.Join(dir, krb5Conf), "krb5-ccache": "FILE:" + filepath.Join(dir, ccacheFile)}
+	return map[string]string{"realm": Realm, "krb5-conf": filepath.Join(dir, krb5Conf), "krb5-ccache": "FILE:" + filepath.Join(dir, ccacheFile),
+		"hosts": filepath.Join(dir, hostsFile)}
 }
 
 // kdcReady is what krb5kdc logs once it has bound its port, on every address

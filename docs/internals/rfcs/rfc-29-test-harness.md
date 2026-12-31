@@ -625,7 +625,7 @@ suites:
     options:
       kerberos:                         # dt run smbtorture --kerberos
         cmd: "smbtorture //{server}/{share} -p {smb-port} -U{user}@{realm}%{password} --use-kerberos=required {test}"
-        volumes: { "{krb5-conf}": /etc/krb5.conf }   # where smbtorture finds the KDC
+        volumes: { "{krb5-conf}": /etc/krb5.conf, "{hosts}": /etc/hosts }   # where smbtorture finds the KDC, and {server}
         tests: [smb2.session, smb2.read, smb2.lock]
         timeout: { test: 20m }          # as run.sh --kerberos gives each
         matrix: {}                      # one cell: it pins its profile
@@ -796,7 +796,7 @@ or with a fixture whose server isn't DittoFS's.
 | `{tools}` | the pinned test tools (pjdfstest, pynfs, cthon04, nfstest, xfstests) at the revisions `flake.lock` pins: built with `nix build .#NAME` on Linux runners and laptops with Nix, as CI does today, or the copies in the `dtc` image (§4.5). Only Linux cells use them. A suite gets the tools it names under `{tools}`, and only those are built and laid out; it names each by its path there, as pynfs does with `{tools}/pynfs/bin/pynfs-4.{minor}`. Each tool is one link, but for cthon04: `{tools}/pjdfstest` is pjdfstest's `share/pjdfstest` tree, its binary beside its `tests`, where pjdfstest's `misc.sh` looks for it, `{tools}/pynfs` is pynfs's tree, with its `bin`, `{tools}/cthon04` is a copy of cthon04's built tree that the user `dt` runs as can write, as the scripts' copy is, since its general tests `cp` their sources to the mount, keeping their modes, and Nix's store holds them read-only, and `{tools}/nfstest` holds a `bin` with a program per module, on Python 3.12, since nfstest's remote execution, which its lock and delegation modules set up first, breaks from 3.13 on, and `{tools}/xfstests` holds its `lib/xfstests` tree with the `bin/xfstests-check` wrapper |
 | `{out}` | the cell's results directory, as an absolute path: a tool may change directory, as pynfs's wrappers do. Before a command runs, `dt` makes the directories of each path below `{out}` that one of its arguments names, so a test named by its path, as `fio-verify`'s `bench/workloads/seq-write.fio`, can write `{out}/{test}.json`. A `{ sh: "..." }` command makes its own, since its values are quoted |
 | `{packages}` | the package list `packages` gives; with `dt run --changed`, of its patterns only the packages a change touched (§4.4) |
-| `{server}`, `{nfs-port}`, `{smb-port}`, `{mount}`, `{bucket}`, `{share}`, `{user}`, `{user2}`, `{password}`, `{realm}`, `{krb5-conf}`, `{krb5-ccache}`, `{client2}`, `{restart}`, `{squash}` | from the fixture (§4.2) |
+| `{server}`, `{nfs-port}`, `{smb-port}`, `{mount}`, `{bucket}`, `{share}`, `{user}`, `{user2}`, `{password}`, `{realm}`, `{krb5-conf}`, `{krb5-ccache}`, `{hosts}`, `{client2}`, `{restart}`, `{squash}` | from the fixture (§4.2) |
 
 For the pynfs cell `badger-s3/1`, for example:
 
@@ -902,7 +902,7 @@ carry a script that builds it.
 | `users` | UIDs to create, each with a read-write grant on every share; `self` is the user `dt` runs as, in its own group, so a suite's tests run under an ordinary user's permissions rather than root's. `dt` running as root, as in `dtc`, has no such user to give, and a fixture with `self` doesn't start: run `dt` there as an ordinary user with passwordless sudo |
 | `groups` | GIDs, from 1 to 65533, to create a group record each, with no members: an AUTH_SYS caller's claimed gid is its group only where a record holds it, so a suite whose callers claim gids names them here, as pjdfstest does |
 | `squash`, `delegations`, `lease` | Export and adapter settings, as the server has them today (below) |
-| `kerberos` | `true` starts a KDC before the server: a container of `test/smb-conformance/kdc`'s image, on the server's network and a free port, with the server's principals `cifs/{server}` and `nfs/{server}` and `{user}`'s, with `{password}`. The server gets its keytab and turns Kerberos on, and maps `{user}@{realm}` to `{user}`, as the scripts' bootstrap does, since a client given the principal sends it as its NTLM user name too. That is what SMB needs. For a tool that is its own client, as pynfs is, `dt` also gets `{user}`'s ticket, with `kinit` in the KDC's container, into the cache `{krb5-ccache}` names, which the tool reads through `KRB5CCNAME`. A kernel mount with Kerberos also needs `rpc.gssd` restarted once `/etc/krb5.keytab` is in place, and a test user's ticket where the kernel's upcall reads it (§3): that comes with the first suite whose fixture mounts with Kerberos, since e2e's Kerberos mounts set up their own KDC |
+| `kerberos` | `true` starts a KDC: a container of `test/smb-conformance/kdc`'s image, on the server's network and a free port, with the server's principals `cifs/{server}` and `nfs/{server}` and `{user}`'s, with `{password}`. The server gets its keytab and turns Kerberos on, and maps `{user}@{realm}` to `{user}`, as the scripts' bootstrap does, since a client given the principal sends it as its NTLM user name too. That is what SMB needs. For a tool that is its own client, as pynfs is, `dt` also gets `{user}`'s ticket, with `kinit` in the KDC's container, into the cache `{krb5-ccache}` names, which the tool reads through `KRB5CCNAME`. A kernel mount with Kerberos also needs `rpc.gssd` restarted once `/etc/krb5.keytab` is in place, and a test user's ticket where the kernel's upcall reads it (§3): that comes with the first suite whose fixture mounts with Kerberos, since e2e's Kerberos mounts set up their own KDC |
 | `reset` | `each`: remove a test's share and create it again, with its settings and grants, before the test runs, as smbtorture's runner does today. A test whose share fails to reset doesn't run; like every fixture step, the reset isn't retried |
 | `client` | `namespace`: the cell's mounts and commands run on a client in a network namespace of its own, with its own rpcbind, `rpc.statd`, hostname and NFS client identifier, joined to the host by a bridge. A client on the server's own stack loses NLM, since its lockd takes the server's registration, and its traffic can't be told from the server's. Its mount and UTS namespaces, with a private `/run`, are kept in files, and each command enters them through `sudo -n nsenter ... setpriv ... env` as the user `dt` runs as, or through `sudo -n env -C DIR ... nsenter` as root for a suite whose `needs` name `root`, in the cell's `dir`, with the suite's `env` given explicitly; when `dt` itself runs as root the `sudo` wrapper is omitted. The bridge's alias names the `dt` process that owns it, and a fixture first removes the clients of a `dt` that is gone, as one that was killed leaves them |
 | `clients` | `2` adds a second namespaced client at `{client2}`, which the user `dt` runs as can reach over ssh, with a key of the fixture's own that only the first client's ssh configuration names, which there takes the place of the user's own too, since ssh reads the user's first, for suites that drive two clients, such as nfstest's cache and delegation tests. Its traffic is copied into the first client's interface, as on a shared segment |
@@ -966,7 +966,7 @@ The fixture gives the command these placeholders:
   scripts stay as they are, except that they save each cell's exit status and grades for the
   comparison (§8), and that pynfs's, until they went in step 3, gave its reference run the host's
   address as its `--server`, so a difference in the delegation tests wasn't hidden behind the
-  address. With `kerberos`, `{server}` is the machine's name instead, which a Kerberos client
+  address. With `kerberos` and `smb`, `{server}` is the machine's name instead, which an SMB client
   names the server's principal after: Samba's client never uses Kerberos with an address.
 - `{nfs-port}` and `{smb-port}`: the ports its adapters listen on, free ones chosen per fixture,
   unless a field sets one, so cells can run side by side (§4.4). Cells whose fixtures set the same
@@ -992,6 +992,8 @@ The fixture gives the command these placeholders:
   `KRB5_CONFIG`.
 - `{krb5-ccache}`: with `kerberos`, the ticket cache holding `{user}`'s ticket, as `KRB5CCNAME`
   takes it (`FILE:` and its path), for a tool that is its own Kerberos client.
+- `{hosts}`: with `kerberos`, an `/etc/hosts` that gives `{server}` the address the server listens
+  on, for a tool's container to mount. The machine's own often gives its name a loopback address.
 - `{share}`: the share a test runs on: its `share=` in a `.txt` list, else the fixture's first
   share, without its leading `/`.
 - `{user}` and `{password}`: a test user whose password is generated per run, in place of the
@@ -1001,8 +1003,7 @@ The fixture gives the command these placeholders:
 Before the first test, the fixture checks itself, and a failed check ends the cell with exit 2,
 never a pass (R10):
 - the server answers, and each adapter the fixture enables serves;
-- with `kerberos`, its KDC answers before the server starts, and `{server}`, a name then, reaches
-  the server's SMB port;
+- with `kerberos`, its KDC answers before the server is given its keytab;
 - an S3 profile's bucket accepts a write and a read;
 - the mount is there at the version asked for;
 - every `needs` holds.

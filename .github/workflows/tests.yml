@@ -167,8 +167,8 @@ jobs:
           # not on badger-s3, for the same reason. pynfs runs on badger, at
           # minors 0 and 1 and in its minor-2 and Kerberos options, and not on
           # badger-s3, for the same reason. xfstests runs on badger over
-          # NFSv4.2, in the merge tier. smbtorture runs on badger, and not
-          # on badger-s3 nor over Kerberos, whose one cell names badger-s3.
+          # NFSv4.2, in the merge tier. smbtorture runs on badger, over
+          # Kerberos too, and not on badger-s3.
           # fio-verify
           # stays, since it mounts NFSv4.1 on the S3 profile; bench-smoke
           # runs, since it benchmarks a temporary directory and mounts
@@ -186,7 +186,7 @@ jobs:
                   "clients", "fio-verify")
                   or (.name | test("^(cthon04|nfstest|smbtorture)/badger-s3/"))
                   or .place == "dedicated"
-                  or IN(.name; "unit/windows", "e2e/cross-protocol", "smbtorture/kerberos",
+                  or IN(.name; "unit/windows", "e2e/cross-protocol",
                     "fs-fuzz",
                     "pjdfstest/badger-s3/3", "pjdfstest/badger-s3/4", "pjdfstest/badger-s3/4.1",
                     "pynfs/badger-s3/0", "pynfs/badger-s3/1")) | not)
