@@ -1284,7 +1284,7 @@ func testDirectoryReadsAgree(t *testing.T, kvo Opener) {
 			return l.File, err
 		}},
 		{"Named", dir, func() (entity.File, error) {
-			d, _, err := ns.Named(ctx, f.root, name)
+			_, d, _, err := ns.Named(ctx, f.root, name)
 			return d, err
 		}},
 		{"EntriesPlus", dir, func() (entity.File, error) {

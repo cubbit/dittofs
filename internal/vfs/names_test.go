@@ -906,6 +906,32 @@ func TestACaseOnlyRenameIsNotRefusedAsAReplace(t *testing.T) {
 	}
 }
 
+// On a share whose names fold, a rename that names an entry by the new
+// spelling already, in the call or through an open made by it, respells the
+// entry, whose stored name is another (a comparison with the name the caller
+// gave answers success and leaves README).
+func TestARenameToTheSpellingTheCallerGaveRespellsTheEntry(t *testing.T) {
+	for name, rename := range map[string]func(d *deleter) error{
+		"by name": func(d *deleter) error {
+			return errOf(d.Rename(t.Context(), d.pc, vfs.Target{H: d.dir}, []byte("readme"), d.dir, []byte("readme"), true))
+		},
+		"through an open": func(d *deleter) error {
+			return d.renamed(t.Context(), d.opened(t, "readme", entity.Delete), "readme")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := deleterOver(t, newFoldNames(t))
+			d.create(t, d.admin, d.dir, "README", vfs.CreateRegular)
+			if err := rename(d); err != nil {
+				t.Fatalf("rename readme to readme: %v", err)
+			}
+			if got := d.list(t, d.admin, d.dir, 0, 0); !slices.Equal(got, []string{"readme"}) {
+				t.Errorf("the listing after the rename: %q, want [readme]", got)
+			}
+		})
+	}
+}
+
 // A rename of a name to its own spelling changes nothing, so it recalls no
 // lease on the file.
 func TestARenameToTheSameSpellingRecallsNoLease(t *testing.T) {

@@ -169,9 +169,9 @@ func (n Namespace) Lookup(ctx context.Context, id entity.Identity, dir entity.Ha
 	return entity.NewHandle(child.Share, child.ID), child, nil
 }
 
-// Named is the file name names in dir, read as Lookup reads it, and false
-// where it names nothing: one entry read and one file read, with no access
-// decided and dir's own record not read.
+// Named is the entry name names in dir, under its stored spelling, and its
+// file, read as Lookup reads it, and false where it names nothing: one entry
+// read and one file read, with no access decided and dir's own record not read.
 //
 // decision: Named decides no access, so a caller that already looked the
 // name up through Lookup, holding the locks that keep the name, can confirm
@@ -179,11 +179,11 @@ func (n Namespace) Lookup(ctx context.Context, id entity.Identity, dir entity.Ha
 // such earlier answer looks up through Lookup. An open's recorded name is such
 // an answer, whatever rights its caller has left on dir. Overturned if a
 // caller ever reaches it with a name no Lookup answered.
-func (n Namespace) Named(ctx context.Context, dir entity.Handle, name []byte) (_ entity.File, found bool, err error) {
+func (n Namespace) Named(ctx context.Context, dir entity.Handle, name []byte) (e entity.Entry, _ entity.File, found bool, err error) {
 	defer opError(&err, "named", dir, name)
 	share, dirID, err := dir.Parse()
 	if err != nil {
-		return entity.File{}, false, err
+		return entity.Entry{}, entity.File{}, false, err
 	}
 	var child entity.File
 	m := n.s.dirStates.mark()
@@ -193,13 +193,13 @@ func (n Namespace) Named(ctx context.Context, dir entity.Handle, name []byte) (_
 		if err != nil {
 			return err
 		}
-		if _, child, found, err = b.entryIn(r, share, dirID, name); err != nil || !found {
+		if e, child, found, err = b.entryIn(r, share, dirID, name); err != nil || !found {
 			return err
 		}
 		child, err = n.s.current(r, m, child)
 		return err
 	})
-	return child, found, err
+	return e, child, found, err
 }
 
 // NewFile is what a create makes: the type and its type-specific fields,
