@@ -140,12 +140,13 @@ func TestABindWhoseReadFailsIsRetried(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		set  func(r *rig, f entity.FileID, err error)
+		want error
 	}{
-		{"the removals", func(r *rig, _ entity.FileID, err error) { r.content.listErr = err }},
-		{"a file's applied version", func(r *rig, _ entity.FileID, err error) { r.ex.appliedErr = err }},
+		{"the removals", func(r *rig, _ entity.FileID, err error) { r.content.listErr = err }, broken},
+		{"a file's applied version", func(r *rig, _ entity.FileID, err error) { r.ex.appliedErr = err }, vfserr.ErrUnavailable},
 		{"a file's changes", func(r *rig, f entity.FileID, err error) {
 			r.j.fail = map[string]error{"since " + fname(f): err}
-		}},
+		}, vfserr.ErrUnavailable},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newRig(t)
@@ -154,8 +155,8 @@ func TestABindWhoseReadFailsIsRetried(t *testing.T) {
 			r.begin(t)
 
 			c.set(r, f, broken)
-			if err := r.e.Bind(t.Context(), late); !errors.Is(err, vfserr.ErrUnavailable) {
-				t.Errorf("Bind while the read of %s fails = %v, want ErrUnavailable", c.name, err)
+			if err := r.e.Bind(t.Context(), late); !errors.Is(err, c.want) {
+				t.Errorf("Bind while the read of %s fails = %v, want %v", c.name, err, c.want)
 			}
 			if got := r.e.Stats().Shares[late.ID].Refused; got != nil {
 				t.Errorf("Stats names the share refused with %v after a read that failed, want no refusal", got)
@@ -183,7 +184,7 @@ func TestBindAttachesAShareWhoseRemovalsAreApplied(t *testing.T) {
 	}
 	for done := false; !done; {
 		var err error
-		if done, err = r.fs.Store.Content().Resume(t.Context(), late.ID, dst); err != nil {
+		if done, err = r.fs.Store.Content().Resume(t.Context(), late.ID, dst, op.Version); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -331,12 +331,12 @@ func (q *journalQueue) index(b *binding) {
 //
 // decision: an entry that cannot be read leaves its file failing at its
 // backoff until it stalls, and the Bind goes on, where a start refuses to
-// serve. The share is one the start was not given, so its journal and its
-// index may hold a clone of this node not done, which only a start rebuilds.
-// Its batches never run meanwhile: the store refuses them to a caller that
-// does not hold the source, so its file waits for a restart, and refusing the
-// share would keep every other file of it away too. Withdraw it once a Bind
-// rebuilds such a clone, or refuses a share that holds work only a start does.
+// serve. The record may be of a clone not done, which only a start rebuilds: a
+// Bind refuses a share whose clone it can read (startOwed), and cannot tell
+// this one. Its batches never run meanwhile, even once the record reads: the
+// store refuses them to a caller that does not hold the source, so its file
+// waits for a restart, and refusing the share would keep every other file of it
+// away too. Withdraw it once a Bind rebuilds such a clone.
 func (l *removalLists) rebuild(ctx context.Context, b *binding, post func(workqueue.Item)) error {
 	shard := b.share.Shard
 

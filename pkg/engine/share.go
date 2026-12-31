@@ -540,11 +540,12 @@ func (e *Engine) attach(ctx context.Context, s Share, vl *versionLimit, raised b
 // Bind is seen to hold up a node's reconcile.
 func (e *Engine) startOwed(ctx context.Context, s Share, dir string, h Handle) (owed, err error) {
 	for u, err := range e.d.Content.UnfinishedRemovals(ctx, s.ID, uint64(s.Shard)) {
-		if err != nil {
-			return nil, storeErr(err)
-		}
-
-		if u.Removal.Kind == entity.RemoveClone && !u.Removal.Done {
+		switch {
+		case err != nil && u.File.IsZero():
+			return nil, fmt.Errorf("engine: list the unfinished removals of share %v: %w", s.ID, err)
+		case err != nil:
+			// One record that does not read stalls its own file: see rebuild.
+		case u.Removal.Kind == entity.RemoveClone && !u.Removal.Done:
 			return fmt.Errorf("a clone into file %v is not done", u.File), nil
 		}
 	}
