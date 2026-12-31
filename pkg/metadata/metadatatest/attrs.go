@@ -391,9 +391,9 @@ func testTimes(t *testing.T, kvo Opener) {
 
 // RFC 7 §7.7: a group writer of a 0664 file sets its times to the server's
 // on write data alone, while a time it gives, alone or beside a server's,
-// is ErrPermissionDenied, and a caller the mode grants no write sets neither.
-// A mode beside the server's time asks write the ACL, and nothing more of the
-// time.
+// is ErrPermissionDenied, where the file's owner sets it, and a caller the mode
+// grants no write sets neither. A mode beside the server's time asks write the
+// ACL, and nothing more of the time.
 func testServerTimesOnWriteData(t *testing.T, kvo Opener) {
 	f := newFS(t, kvo, entity.FoldIdentity)
 	files := f.s.Files()
@@ -417,6 +417,9 @@ func testServerTimesOnWriteData(t *testing.T, kvo Opener) {
 		if _, err := files.SetAttrs(ctx, bob, h, a, nil, nil, nil); !isCode(err, merrs.ErrPermissionDenied) {
 			t.Errorf("a group writer's set of %s: %v, want ErrPermissionDenied", name, err)
 		}
+	}
+	if got, err := files.SetAttrs(ctx, alice, h, entity.Attrs{}.WithModify(past), nil, nil, nil); err != nil || !got.Modify.Equal(past) {
+		t.Errorf("the owner's set of a time it gives: Modify %v, %v; want %v", got.Modify, err, past)
 	}
 	if _, err := files.SetAttrs(ctx, carol, h, entity.Attrs{}.WithModifyNow(), nil, nil, nil); err == nil {
 		t.Error("a caller the mode grants only read set the times to the server's")

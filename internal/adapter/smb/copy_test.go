@@ -34,7 +34,28 @@ const (
 	cloneExLen    = 48 // DUPLICATE_EXTENTS_DATA_EX's StructureSize (2.3.9.2)
 
 	asyncIDAt = 32 // of a header in the async form (MS-SMB2 2.2.1.1)
+
+	readAttributes = 0x80
+	infoAt         = 8 // a QUERY_INFO response's buffer (MS-SMB2 2.2.38)
 )
+
+// informing is a QUERY_INFO of a file class of id into room bytes (MS-SMB2 2.2.37).
+func informing(class byte, id fileID, room uint32) message {
+	const (
+		structureSize = 41 // the one byte of its buffer in it
+		typeAt        = 2
+		classAt       = 3
+		roomAt        = 4
+		fileIDAt      = 24
+		ofFile        = 1
+	)
+	b := make([]byte, structureSize)
+	binary.LittleEndian.PutUint16(b, structureSize)
+	b[typeAt], b[classAt] = ofFile, class
+	binary.LittleEndian.PutUint32(b[roomAt:], room)
+	copy(b[fileIDAt:], id[:])
+	return message{cmdQueryInfo, b}
+}
 
 // mover is a copy or a clone by one control code.
 type mover struct {
@@ -128,6 +149,37 @@ func TestARelatedCloseAfterRangesThatDoNotFit(t *testing.T) {
 	id, _ := c.created(rs[0])
 	if r := c.ask(closing(id)); r.status != statusFileClosed {
 		t.Errorf("a second CLOSE of the chain's file is answered %#x, want STATUS_FILE_CLOSED", r.status)
+	}
+}
+
+// Information cut to the client's buffer is no failure: it comes with what fits,
+// the whole name's length in it, and a related CLOSE after it closes the chain's
+// file (RFC 22 §16.5). Catches a cut that leaves its chain's file open.
+func TestARelatedCloseAfterInformationThatIsCut(t *testing.T) {
+	const (
+		allInfo      = 18
+		nameLengthAt = 96 // of FILE_ALL_INFORMATION (MS-FSCC 2.4.2), which its name follows
+		nameAt       = 100
+		least        = 104 // the shortest buffer the class takes (MS-FSA 2.1.5.12)
+	)
+	mem, budgets := watched(t)
+	put(t, mem, mem.Store.Root, "file", []byte("d"))
+	c := signIn(t, mem, budgets)
+	c.connect(mem.Store.Share.Name)
+
+	c.chain(create("file", readWrite|readAttributes), informing(allInfo, chained, least), closing(chained))
+	rs := recv(t, c.conn)
+	if len(rs) != 3 || rs[1].status != statusOverflow || rs[2].status != statusOK {
+		t.Fatalf("CREATE, QUERY_INFO and CLOSE are answered %+v, want STATUS_BUFFER_OVERFLOW between two successes", rs)
+	}
+	name := utf16le(`\file`)
+	info := rs[1].body[min(infoAt, len(rs[1].body)):]
+	if len(info) != least || binary.LittleEndian.Uint32(info[nameLengthAt:]) != uint32(len(name)) || !bytes.Equal(info[nameAt:least], name[:least-nameAt]) {
+		t.Errorf("the information is % x, want %d bytes that end in the length of % x and what fits of it", info, least, name)
+	}
+	id, _ := c.created(rs[0])
+	if r := c.ask(reading(id, 1)); r.status != statusFileClosed {
+		t.Errorf("a READ of the chain's file is answered %#x, want STATUS_FILE_CLOSED", r.status)
 	}
 }
 
@@ -265,28 +317,14 @@ type identity struct {
 func (c *signedIn) identify(name string) identity {
 	c.t.Helper()
 	const (
-		readAttributes = 0x80
-		internalInfo   = 6
-		idInfo         = 59
-		numberLen      = 8
-		idInfoLen      = 24
-
-		structureSize = 41 // MS-SMB2 2.2.37, the one byte of its buffer in it
-		typeAt        = 2
-		classAt       = 3
-		roomAt        = 4
-		fileIDAt      = 24
-		ofFile        = 1
-		infoAt        = 8 // a QUERY_INFO response's buffer (2.2.38)
+		internalInfo = 6
+		idInfo       = 59
+		numberLen    = 8
+		idInfoLen    = 24
 	)
 	id, disk := c.created(c.ask(create(name, readAttributes)))
 	info := func(class byte, n int) string {
-		b := make([]byte, structureSize)
-		binary.LittleEndian.PutUint16(b, structureSize)
-		b[typeAt], b[classAt] = ofFile, class
-		binary.LittleEndian.PutUint32(b[roomAt:], uint32(n))
-		copy(b[fileIDAt:], id[:])
-		r := c.ask(message{cmdQueryInfo, b})
+		r := c.ask(informing(class, id, uint32(n)))
 		if r.status != statusOK || len(r.body) < infoAt+n {
 			c.t.Fatalf("information class %d is answered %#x with % x", class, r.status, r.body)
 		}

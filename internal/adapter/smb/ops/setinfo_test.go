@@ -403,6 +403,37 @@ func TestTheFlagsOfADisposition(t *testing.T) {
 	}
 }
 
+// The read-only attribute keeps a file's data and its name from going, not the
+// rest: a new open of the file renames it, sets an extended attribute and clears
+// the attribute, and a directory marked so takes a new file. Catches the attribute
+// asked of every change of its file, or enforced on a directory's contents.
+func TestAReadOnlyFileTakesTheOtherChanges(t *testing.T) {
+	f := newOpened(t, 0)
+	f.marked(t, f.filled(t, "f", 1), vfs.FlagReadOnly)
+	f.marked(t, f.make(t, "d", vfs.CreateArgs{Kind: vfs.CreateDir}), vfs.FlagReadOnly)
+	id := f.open(t, "f", deleteFile|writeEAs|writeAttributes, 0)
+	for _, c := range []struct {
+		name  string
+		class uint8
+		info  []byte
+		due   vfs.Op
+	}{
+		{"a rename", setRename, nameOf(0, 0, "n"), vfs.OpRename},
+		{"an extended attribute", setFullEa, eaSet([2]string{"a", "1"}), vfs.OpChangeXattrs},
+		{"the attribute's clear", setBasic, basicOf(0, 0, 0, 0, normalBit), vfs.OpSetAttr},
+	} {
+		if status := f.sets(t, id, c.class, c.info, c.due); status != 0 {
+			t.Errorf("%s of a read-only file: status %#x, want success", c.name, uint32(status))
+		}
+	}
+	if file, ok := f.at(t, "n"); !ok || file.Flags != 0 {
+		t.Errorf("the file is at its new name: %t, with the flags %#x; want it there with none", ok, file.Flags)
+	}
+	if status, _ := f.create(t, createMessage{Name: `d\in`, CreateDisposition: makeNew}, true); status != 0 {
+		t.Errorf("a create in a read-only directory: status %#x, want success", uint32(status))
+	}
+}
+
 // The position and the mode are the open's alone, with no call: its own queries
 // answer what it was last set to, a CREATE's options until then, and a value no
 // open takes changes neither.

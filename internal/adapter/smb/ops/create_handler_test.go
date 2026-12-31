@@ -842,15 +842,32 @@ func TestCreateDirectories(t *testing.T) {
 }
 
 // A name NFS gave a character SMB cannot carry opens by its private-use
-// spelling. Catches a CREATE that asks the service for the name as sent.
+// spelling, and a new file so named is stored with the character on a posix share
+// and as sent on a windows one. Catches a CREATE that asks the service for the
+// name as sent, and one that spells a windows share's names as a posix share's.
 func TestCreateOpensAMappedName(t *testing.T) {
-	f := newOpened(t, 0)
-	h := f.make(t, "a*b", vfs.CreateArgs{Kind: vfs.CreateRegular})
-	if status, _ := f.create(t, createMessage{Name: "a\uf021b", CreateDisposition: openOnly}, true); status != 0 {
-		t.Fatalf("a file named a*b, opened by its private-use spelling, is answered %#x, want 0", uint32(status))
-	}
-	if got := f.state.Current.Ref.Handle; !bytes.Equal(got, h) {
-		t.Errorf("the open is of file %x, want a*b, %x", got, h)
+	for _, share := range []struct {
+		name   string
+		newMem func(*testing.T) *memory.Service
+		stored string
+	}{{"posix", memory.New, "x?"}, {"windows", memory.NewCaseInsensitive, "x\uf025"}} {
+		t.Run(share.name, func(t *testing.T) {
+			f := newOpenedOver(t, 0, share.newMem)
+			h := f.make(t, "a*b", vfs.CreateArgs{Kind: vfs.CreateRegular})
+			if status, _ := f.create(t, createMessage{Name: "a\uf021b", CreateDisposition: openOnly}, true); status != 0 {
+				t.Fatalf("a file named a*b, opened by its private-use spelling, is answered %#x, want 0", uint32(status))
+			}
+			if got := f.state.Current.Ref.Handle; !bytes.Equal(got, h) {
+				t.Errorf("the open is of file %x, want a*b, %x", got, h)
+			}
+
+			if status, _ := f.create(t, createMessage{Name: "x\uf025", CreateDisposition: makeNew}, true); status != 0 {
+				t.Fatalf("a create of x and U+F025 is answered %#x, want 0", uint32(status))
+			}
+			if e, err := f.Mem.LookupEntry(t.Context(), f.Mem.Admin(), f.Mem.Store.Root, []byte(share.stored), 0); err != nil || string(e.Name) != share.stored {
+				t.Errorf("NFS sees the new file as %q, %v; want %q", e.Name, err, share.stored)
+			}
+		})
 	}
 }
 
@@ -887,6 +904,7 @@ func TestCreateOfAReadOnlyFile(t *testing.T) {
 		{writeData, openOnly, statusAccessDenied},
 		{appendData, openOnly, statusAccessDenied},
 		{readData, overwrite, statusAccessDenied},
+		{readData, overwriteIf, statusAccessDenied},
 		{readData, supersede, statusAccessDenied},
 		{maximumAllowed, openOnly, 0},
 	} {
