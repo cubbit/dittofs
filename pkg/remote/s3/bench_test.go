@@ -494,7 +494,9 @@ func (r *benchRig) heldPeak(b *testing.B, n int) uint64 {
 
 // liveHeap is the heap live after two collections. A sync.Pool keeps what it
 // holds through one, so after a single collection the buffers net/http and the
-// SDK pool still count, and how many there are moves from page to page.
+// SDK pool still count, and how many there are moves from page to page. The
+// connection's TLS read buffer counts either way and can grow by 22 KiB in one
+// step: look there first when a walk goes over its limit.
 func liveHeap() uint64 {
 	runtime.GC()
 	runtime.GC()
