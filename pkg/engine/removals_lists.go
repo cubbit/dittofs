@@ -995,8 +995,9 @@ func (e *Engine) beginResume(f entity.FileID) (finish func(), ok bool) {
 // awaitResume waits until the run of f's removals that began before the
 // caller registered its clone on f has ended: it does not hold the clone's
 // source, so the store would refuse it the clone and it would count a failure.
-// None begins while the clone is registered.
-func (e *Engine) awaitResume(ctx context.Context, f entity.FileID) error {
+// None begins while the clone is registered. The wait ends too once a share of
+// in is unbound.
+func (e *Engine) awaitResume(ctx context.Context, f entity.FileID, in ...*binding) error {
 	fe := e.files.lockOf(f)
 	if fe == nil {
 		return nil
@@ -1013,10 +1014,5 @@ func (e *Engine) awaitResume(ctx context.Context, f entity.FileID) error {
 		(*f)(whatFileRemovals)
 	}
 
-	select {
-	case <-mark:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return awaitIn(ctx, mark, in...)
 }

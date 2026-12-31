@@ -67,7 +67,17 @@ func (r *removal) giveBack() {
 // refusal and the caller retries. A clone's own guard is not a removal and
 // passes: the re-run rebuilds a clone marker through it. Overturned by a
 // removal that waits for the re-run instead of being refused.
-func (e *Engine) guard(ctx context.Context, b *binding, f entity.FileID, kind entity.RemovalKind, x entity.Extent) (*removal, error) {
+//
+// A wait for the guard ends as awaitGuard's does, at the unbind of b's share or
+// of any of also's.
+func (e *Engine) guard(
+	ctx context.Context,
+	b *binding,
+	f entity.FileID,
+	kind entity.RemovalKind,
+	x entity.Extent,
+	also ...*binding,
+) (*removal, error) {
 	if kind != entity.RemoveClone && e.unapplied.has(unappliedKey{share: b.share.ID, file: f}) {
 		return nil, &vfserr.Delay{Cause: vfserr.DelayCommit}
 	}
@@ -85,7 +95,7 @@ func (e *Engine) guard(ctx context.Context, b *binding, f entity.FileID, kind en
 			break
 		}
 		var err error
-		if fe, err = e.awaitGuard(ctx, f, fe); err != nil {
+		if fe, err = e.awaitGuard(ctx, f, fe, append(also, b)...); err != nil {
 			return nil, err
 		}
 	}
@@ -125,24 +135,41 @@ func (fe *fileEntry) refuseRemoval(kind entity.RemovalKind, x entity.Extent) err
 }
 
 // awaitGuard releases fe, f's entry, and waits for its guard's release,
-// answering the entry locked again, or, at ctx's end, its error.
-func (e *Engine) awaitGuard(ctx context.Context, f entity.FileID, fe *fileEntry) (*fileEntry, error) {
+// answering the entry locked again, or awaitIn's error: a removal the store
+// refuses keeps its guard until a retry commits it, and once its share is
+// unbound nothing retries it before the share's drop, so a wait inside that
+// share's gate would hold the unbind for good.
+func (e *Engine) awaitGuard(
+	ctx context.Context,
+	f entity.FileID,
+	fe *fileEntry,
+	in ...*binding,
+) (*fileEntry, error) {
 	ch := fe.guardDone
 	e.files.unlock(f, fe)
-	select {
-	case <-ch:
-		return e.files.lockFor(f), nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
+
+	if err := awaitIn(ctx, ch, in...); err != nil {
+		return nil, err
 	}
+
+	return e.files.lockFor(f), nil
 }
 
 // begin takes f's guard for a removal of kind over x, as guard does, then
 // waits out a batch in flight on f, so no commit that starts after it
 // overtakes that batch; the guard is released again if the wait ends first.
+// Both waits end at the unbind of b's share or of any of also's, a clone's
+// other share.
 // Before the guard, it reserves the removal's room in memory, which release
 // gives back; a clone's run reserved its own.
-func (e *Engine) begin(ctx context.Context, b *binding, f entity.FileID, kind entity.RemovalKind, x entity.Extent) (*removal, error) {
+func (e *Engine) begin(
+	ctx context.Context,
+	b *binding,
+	f entity.FileID,
+	kind entity.RemovalKind,
+	x entity.Extent,
+	also ...*binding,
+) (*removal, error) {
 	var free func()
 
 	if kind != entity.RemoveClone {
@@ -153,7 +180,7 @@ func (e *Engine) begin(ctx context.Context, b *binding, f entity.FileID, kind en
 		}
 	}
 
-	r, err := e.guard(ctx, b, f, kind, x)
+	r, err := e.guard(ctx, b, f, kind, x, also...)
 	if err != nil {
 		if free != nil {
 			free()
@@ -164,7 +191,7 @@ func (e *Engine) begin(ctx context.Context, b *binding, f entity.FileID, kind en
 
 	r.free = free
 
-	if err := e.waitBatch(ctx, f); err != nil {
+	if err := e.waitBatch(ctx, f, append(also, b)...); err != nil {
 		e.release(r, false)
 		return nil, err
 	}
@@ -215,6 +242,8 @@ func (e *Engine) release(r *removal, settle bool) {
 // commits it, with no phase 1. Below, it is a removal: the guard is held
 // across the journal's Truncate and phase 1, which commits the file's pending
 // existence below the truncate with it, and it answers once phase 1 commits.
+// A share unbound while it waits for the guard answers ErrStale, the file
+// unchanged, as for a Deallocate and a Delete.
 //
 // decision: a grow needs no phase 1, since it masks nothing: it is one more
 // pending operation, the store's OpGrow, committed like a write. Revisit if

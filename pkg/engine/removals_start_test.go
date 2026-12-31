@@ -344,26 +344,35 @@ func (r *rig) keysOf(t *testing.T, f entity.FileID) []string {
 	return out
 }
 
-// fileIn creates an empty file named name in share sh's root, granting the
-// rig's admin the share first when it is not share one.
+// fileIn is fileIn over the rig's store.
 func (r *rig) fileIn(t *testing.T, sh engine.Share, name string) entity.FileID {
+	t.Helper()
+
+	return fileIn(t, r.fs, sh.ID, name)
+}
+
+// fileIn creates an empty file named name in share sh's root, granting fs's
+// admin the share first when it is not the one fs was made with.
+func fileIn(t *testing.T, fs *metadatatest.FS, sh entity.ShareID, name string) entity.FileID {
 	t.Helper()
 
 	ctx := t.Context()
 
-	if sh.ID != r.fs.Share.ID {
-		g := entity.ShareGrant{Share: sh.ID, Principal: r.fs.Admin.Principal, Access: entity.AccessAdmin}
-		if _, err := r.fs.Store.ControlPlane().SetGrant(ctx, g, 0); err != nil && !errors.Is(err, entity.ErrGenerationMismatch) {
+	if sh != fs.Share.ID {
+		g := entity.ShareGrant{Share: sh, Principal: fs.Admin.Principal, Access: entity.AccessAdmin}
+
+		_, err := fs.Store.ControlPlane().SetGrant(ctx, g, 0)
+		if err != nil && !errors.Is(err, entity.ErrGenerationMismatch) {
 			t.Fatal(err)
 		}
 	}
 
-	root, _, err := r.fs.Store.Files().Root(ctx, r.fs.Admin, sh.ID)
+	root, _, err := fs.Store.Files().Root(ctx, fs.Admin, sh)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	_, f := r.fs.Create(t, r.fs.Admin, root, name, metadata.Regular(0o644))
+	_, f := fs.Create(t, fs.Admin, root, name, metadata.Regular(0o644))
 
 	return f.ID
 }

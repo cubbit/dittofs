@@ -280,8 +280,8 @@ func (e *Engine) finish(r *removal) {
 // group commit after it, Close's last included, commits any of them, and the
 // journal's unsettled marker leaves the removal to the next start's recovery
 // (RFC 8 §2.5 step 2). A caller waiting on the guard waits to its own
-// deadline. Withdraw it if the lists can ever end while the engine still
-// serves the file.
+// deadline or to the unbind of its share. Withdraw it if the lists can ever end
+// while the engine still serves the file.
 func (e *Engine) retryLater(r *removal, op entity.RemoveOp, outcome func(error)) {
 	tell := func(err error) {
 		if outcome != nil {

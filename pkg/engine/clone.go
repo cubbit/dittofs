@@ -116,7 +116,8 @@ func (fe *fileEntry) leave(x entity.Extent) {
 // destination extent, so
 // several clones may share a source, none of them changing it. The
 // registration keeps the entry alive. It answers ctx's error, registering
-// nothing, if ctx ends first.
+// nothing, if ctx ends first, and errRemoved if either share of the clone is
+// unbound while it waits for a removal.
 func (e *Engine) register(ctx context.Context, f entity.FileID, r *reg) error {
 	fe := e.files.lockFor(f)
 	for {
@@ -153,7 +154,8 @@ func (e *Engine) register(ctx context.Context, f entity.FileID, r *reg) error {
 			e.files.unlock(f, fe)
 			return &vfserr.Delay{Cause: vfserr.DelayConflict}
 		}
-		if fe, err = e.awaitGuard(ctx, f, fe); err != nil {
+
+		if fe, err = e.awaitGuard(ctx, f, fe, r.run.sb, r.run.db); err != nil {
 			return err
 		}
 	}
@@ -222,18 +224,26 @@ func (fe *fileEntry) drop(r *reg) {
 // joins it (RFC 8 §9.1), starting no second clone, once ctx's admitted hook
 // (WithAdmitted) has run; one naming another spec meets the running clone's
 // registrations, answering DelayClone. One naming a done clone's spec,
-// neither extent changed since, answers nil at once (doneBefore). Otherwise
-// it registers the source extent and the destination extent, runs ctx's
-// admitted hook, whose error undoes both registrations, then runs step 1
+// neither extent changed since, answers nil at once (doneBefore).
+//
+// Otherwise it registers the source extent and the destination extent, runs
+// ctx's admitted hook, whose error undoes both registrations, then runs step 1
 // on the call (prepare), whose refusal undoes both registrations and changes
-// nothing, then from the journal step on its own goroutine (runClone) and in
-// the destination's removal runs (clonePhase2), where it fails only if the
-// engine closes or the share is dropped first, answering ErrUnavailable, until
-// its phase 2 is done. The call, and every
-// one that joins the clone, waits for it within its own context, whose end, a
-// deadline or a cancel, answers DelayClone and leaves the clone running, as
-// the clone may already have changed the destination and only a call that
-// changed nothing answers refused.
+// nothing. The rest runs on the clone's own goroutine (runClone), which waits
+// for the destination's removals before the journal step.
+//
+// Until the journal step the clone changes nothing, and the unbind of either
+// share ends each of its waits but the one for a batch committing the source's
+// writes, which ends once the store takes them or with the call's context: it
+// answers ErrStale, or retry-later in the wait for a version raise. From the
+// journal step on it goes on in the destination's removal runs (clonePhase2)
+// until its phase 2 is done. There it fails only if the engine closes or the
+// share is dropped first, answering ErrUnavailable.
+//
+// The call, and every one that joins the clone, waits for it within its own
+// context, whose end, a deadline or a cancel, answers DelayClone and leaves the
+// clone running, as the clone may already have changed the destination and only
+// a call that changed nothing answers refused.
 //
 // decision: a clone between two shares on one node is admitted, as both
 // shards are this node's and no failover or handover can split them while
@@ -625,7 +635,7 @@ const copyBuf = 1 << 20
 // and the reservation (size).
 // Nothing it does changes the destination.
 func (e *Engine) prepare(ctx context.Context, c *cloneRun, x vfserr.Extent) error {
-	if err := e.commitNow(ctx, c.sb, c.src); err != nil {
+	if err := e.commitNow(ctx, c.sb, c.src, c.db); err != nil {
 		return e.waitErr(c.sb, c.src, err)
 	}
 	size, err := e.d.Existence.Size(ctx, c.sb.share.ID, c.src)
@@ -717,7 +727,7 @@ func (e *Engine) size(
 		)
 
 		if client {
-			res, err = answeringRefusals(ctx, e, c.db, true, reserve)
+			res, err = answeringRefusals(ctx, e, c.db, true, reserve, c.sb)
 		} else {
 			// A removal run's reservation answers no caller, so it is
 			// answered by the table without waiting, counting or warning;
@@ -783,46 +793,21 @@ func (e *Engine) narrow(ctx context.Context, c *cloneRun, off, n int64, held []j
 	return held, nil
 }
 
-// beginClone is begin for clone c, whose wait ends with errRemoved once an
-// Unbind of its destination's share begins: the guard it waits for may be of a
-// removal that Unbind leaves for Drop, while the Unbind waits for this clone.
-// Nothing of the clone is in the journal yet. A clone that has no wait left goes
-// on, and the Unbind waits for it.
-func (e *Engine) beginClone(ctx context.Context, c *cloneRun) (*removal, error) {
-	wait, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-
-	go func() {
-		select {
-		case <-c.db.gate.shutdown():
-			cancel(errRemoved)
-		case <-wait.Done():
-		}
-	}()
-
-	r, err := e.begin(wait, c.db, c.dst, entity.RemoveClone, c.rd.Extent)
-	if err != nil && errors.Is(context.Cause(wait), errRemoved) {
-		err = errRemoved
-	}
-
-	return r, err
-}
-
 // runClone is the clone from its journal step on, on its own goroutine under
-// the removal work's context: a run of the destination's removals
-// in flight waited out, the destination's guard, a batch in flight on it
-// waited out, CloneTarget with the clone's operation in the entry, then what
-// attempt runs. A failure before CloneTarget changes nothing and fails the
-// clone; from CloneTarget on it never fails: what attempt cannot finish, the
-// destination's removal runs retry, the guard held.
+// the removal work's context: a run of the destination's removals in flight
+// waited out, the destination's guard, a batch in flight on it waited out,
+// CloneTarget with the clone's operation in the entry, then what attempt runs.
+// An unbind of either share ends the waits. A failure before CloneTarget
+// changes nothing and fails the clone; from CloneTarget on it never fails: what
+// attempt cannot finish, the destination's removal runs retry, the guard held.
 func (e *Engine) runClone(c *cloneRun) {
 	ctx := withRetried(c.db.gc.queue.removalCtx(), c.dst)
 
 	var r *removal
 
-	err := e.awaitResume(ctx, c.dst)
+	err := e.awaitResume(ctx, c.dst, c.sb, c.db)
 	if err == nil {
-		r, err = e.beginClone(ctx, c)
+		r, err = e.begin(ctx, c.db, c.dst, entity.RemoveClone, c.rd.Extent, c.sb)
 	}
 
 	if err == nil {

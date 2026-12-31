@@ -22,7 +22,8 @@ import (
 // write's existence; and when the extent covers committed content, it waits
 // for recorded sync marks to cover the marks its sync returned. Under a store
 // that commits nothing either wait answers ErrDelay at the caller's deadline,
-// never success. While the self-fence holds it answers ErrDelay with
+// never success. A share unbound while the first waits for a removal's guard
+// on f answers ErrStale. While the self-fence holds it answers ErrDelay with
 // DelayCommit at once, or a read-only journal's refusal ahead of it.
 func (e *Engine) Commit(ctx context.Context, s entity.ShareID, f entity.FileID, off, n int64) (vfserr.Verifier, uint64, error) {
 	if off < 0 || n < 0 || n > math.MaxInt64-off {
@@ -84,7 +85,8 @@ func (e *Engine) Commit(ctx context.Context, s entity.ShareID, f entity.FileID, 
 // write's Done: what an owner or group change runs first, so an append staged
 // before the change charges the old owner. A deadline ends it with ErrDelay
 // and the file's cause, never the context's error; a share with no binding
-// answers a Delay with DelayFrozen. While the self-fence holds it answers as
+// answers a Delay with DelayFrozen, and one unbound while the call waits for a
+// removal's guard on f ErrStale. While the self-fence holds it answers as
 // Commit does, at once, rather than wait out its deadline on a store that
 // commits nothing; so does a read-only journal when f holds pending
 // operations: ErrReadOnly for EROFS, else ErrDelay with DelayJournal.
