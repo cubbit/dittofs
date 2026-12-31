@@ -1435,7 +1435,7 @@ un-offloaded delete that a crash reverts would resurrect a removed file.
 
 ```go
 Extents(id FileID) ([]Extent, error)      // held extents, offset order
-Files() iter.Seq[FileID]                   // files of this share with a held extent, an unsettled removal marker or an unsettled synced loss, recorded or deferred (§6), a `superseded` one excepted
+Files() iter.Seq[FileID]                   // files of this share with a held extent, an unsettled removal marker, an unsettled synced loss, recorded or deferred (§6), a `superseded` one excepted, or an unread record
 Stats() Stats                              // the Journal's, not the Handle's (§3): journal-wide, with a per-share breakdown
 Losses() []LossEvent                       // the genuine read: marks the events its copy carries served (§3.8)
 DirtyFiles() iter.Seq2[FileID, time.Time]  // files with a held or retained extent whose offloaded bit is unset, each with its oldest dirty byte's write time
@@ -1449,7 +1449,10 @@ metadata, or it will report evicted content as a hole. `Files` and `Since`
 after a crash ([RFC 0 §5.1](rfc-0-data-lifecycle.md#5.1%20Write)). `Files` lists a file whose only record is a synced loss
 record, or whose only trace is a synced loss an open deferred ([§6](#6.%20Capacity)): a synced append lost before its existence committed leaves nothing else,
 and a file left unlisted would never commit that loss, so its tail would read
-as past the end of file or as zeros rather than **Lost**.
+as past the end of file or as zeros rather than **Lost**. It also lists a file
+whose only record is one with no content, such as a removal, a clone or a loss, that no read has returned
+([RFC 28 §4.2](rfc-28-journal-format.md#4.2%20The%20checks)): `Since` answers
+`ErrUnreadable` for it, and unlisted, its `applied` could pass that record (amended 2026-12-31).
 
 `DirtyFiles` is what the engine's age tick reads ([RFC 8 §6.1](rfc-8-engine.md#6.1%20The%20work%20queue)), so it
 **MUST** be cheap: the journal keeps a per-journal list of dirty files keyed by

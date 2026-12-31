@@ -249,6 +249,27 @@ func TestMarkKeepsAKnownFile(t *testing.T) {
 	}
 }
 
+// TestFilesNamesEachUnreadFileOnce holds that Files names a file with two
+// header-only records once, and leaves out a file whose content alone is
+// unread, a record that names no file and another share's.
+func TestFilesNamesEachUnreadFileOnce(t *testing.T) {
+	s := New(kit.NewStopwatchClock())
+	twice, content, other := core.NewFileID([16]byte{1}), core.NewFileID([16]byte{2}), core.NewFileID([16]byte{3})
+	for i, ref := range []Ref{
+		{Kind: HeaderOnly, File: twice, Tag: 1},
+		{Kind: HeaderOnly, File: twice, Tag: 1},
+		{Kind: Content, File: content, Tag: 1},
+		{Kind: HeaderOnly, Tag: 1},
+		{Kind: HeaderOnly, File: other, Tag: 2},
+	} {
+		ref.SegmentRange = core.SegmentRange{Segment: 7, Off: int64(i) * 64, Len: 8}
+		s.mark(ref)
+	}
+	if got, want := s.Files(1), []core.FileID{twice}; !reflect.DeepEqual(got, want) {
+		t.Errorf("Files(1) = %v, want %v", got, want)
+	}
+}
+
 // TestAReFailedVerifiedRecordIsSuspectAgain holds that a read failing after
 // the record read puts it back in the suspect count: the gate stood
 // throughout, but the segment holds a record no read returned again.

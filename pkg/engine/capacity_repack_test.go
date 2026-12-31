@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -298,6 +299,37 @@ func TestAShareRefusalSyncsOnlyItsOwnFiles(t *testing.T) {
 	if st[s.share.Tag].UsedBytes != 80 || st[s.share.Tag].UnreclaimedBytes != 0 {
 		t.Errorf("B holds %d bytes, %d unreclaimed, want 80 and 0: A's refusal synced B's file",
 			st[s.share.Tag].UsedBytes, st[s.share.Tag].UnreclaimedBytes)
+	}
+}
+
+// unreadSync is a handle whose Sync fails, syncing nothing, when it names file,
+// as the journal's does for a file with an unread record.
+type unreadSync struct {
+	engine.Handle
+	file journal.FileID
+}
+
+func (h unreadSync) Sync(ctx context.Context, ids ...journal.FileID) ([]entity.SyncMark, error) {
+	if slices.Contains(ids, h.file) {
+		return nil, journal.ErrUnreadable
+	}
+
+	return h.Handle.Sync(ctx, ids...)
+}
+
+// An unread file is left out of the scope sync, so the overwrite of another
+// file is still freed and the refused write served.
+func TestAnUnreadFileDoesNotStopTheScopeSync(t *testing.T) {
+	fa, unread := entity.NewFileID(), entity.NewFileID()
+	s := newSegUnitWith(t, 100, 0, func(h engine.Handle) engine.Handle {
+		return unreadSync{Handle: h, file: journal.NewFileID(unread)}
+	})
+	s.j.HoldSyncTimer(true)
+	s.must(t, s.a, unread, 0, 10, 'u')
+	s.overwritten(t, s.a, fa)
+
+	if err := s.put(t.Context(), s.a, fa, 100, 40, 'c'); err != nil {
+		t.Errorf("a write beside an unread file, once the other's overwrite is synced: %v, want served", err)
 	}
 }
 

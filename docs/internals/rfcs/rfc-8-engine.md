@@ -3831,7 +3831,8 @@ The journal refuses a write it cannot reserve for, and does not evict for itself
 3. if what is held is dirty and the remote is put-healthy, turn the journal's
    pressure on if it is not already ([§6.1](#6.1%20The%20work%20queue)), so it is offloaded at once, then evict and repack what that made offloaded, and
    retry;
-4. otherwise sync the scope — `Sync` of every file the share's `Files` yields
+4. otherwise sync the scope — `Sync` of every file the share's `Files` yields, but
+   for a file with an unread record, which no `Sync` takes (amended 2026-12-31)
    ([RFC 1 §3.1](rfc-1-journal.md#3.1%20Write)), or of every bound share's for the journal's own capacity — so that what an unsynced overwrite supersedes
    becomes unreclaimed: alice overwrites 1 GiB of `vm.img`, and until the sync
    both records are held, so a repack frees nothing; after it, the old 1 GiB
