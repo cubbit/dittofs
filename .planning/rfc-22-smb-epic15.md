@@ -182,7 +182,7 @@ test/harness/fixture/server.go                 T15.1            the SMB adapter 
                                                T15.8            the share mounted
 test/harness/fixture/shares.go                 T15.2            the shares file read
 test/harness/fixture/domain.go                 T15.6            the controller, the join
-test/harness/fixture/kerberos.go               T15.4            {user2}'s principal
+test/harness/fixture/kerberos.go               T15.4            {user2}'s principal, {hosts}
 test/harness/fixture/proc_windows.go           T15.9            dfs asked to stop on Windows
 test/harness/run/subunit.go                    T15.3            rpc.* names kept as they are
 test/smb-conformance/shares.yaml               T15.2            v2's names, noperm (D5 to D7)
@@ -262,11 +262,11 @@ docs/internals/rfcs/rfc-29-test-harness.md     T15.1, T15.2,    §4.2: `encrypti
 
 - **Track:** the team. **Depends on:** T15.3, T5.5.
 - **Covers:** R3, R9, R10, R12, R19, R20, R22.
-- **Deliverables:** `smbtorture/kerberos` on `badger`, out of CI's filter. `{server}` becomes the machine's name, for the server's principal, for the ticket and for the tool's container, which must resolve it: today the fixture gives an address. `{user2}`'s principal in dt's KDC. `known-kerberos.yaml` written for v2. Needs S6b's Kerberos half. Consumed by T16.3.
+- **Deliverables:** `smbtorture/kerberos` on `badger`, out of CI's filter. `{server}` becomes the machine's name where the fixture serves SMB, for the server's principal and for the ticket: today the fixture gives an address. A new placeholder, `{hosts}`, is an `/etc/hosts` that gives that name the address the server listens on. The tool's container mounts it, since a machine's own file often gives its name a loopback address. RFC 29 §4.2 says both in the same pull request. `{user2}`'s principal in dt's KDC. `known-kerberos.yaml` written for v2. Needs S6b's Kerberos half. Consumed by T16.3.
 - **Acceptance criteria:**
   - Every session of the cell signs in with a ticket: `--use-kerberos=required` stays.
-  - A `{server}` that doesn't reach the SMB port ends the cell with exit 2.
-- **Tests:** the cell. In dt's `unit` tests: a fixture whose name resolves elsewhere fails its own check (catches a cell full of failing tests in place of one clear error).
+  - In the tool's container `{server}` resolves to the address whose SMB port the fixture has checked, whatever the machine's own files say.
+- **Tests:** the cell. In `integration/kdc`, under real Docker: the name, the keytab's principal for it and what it resolves to in a container that mounts `{hosts}`, with SMB and with NFS alone, which keeps the address (catches a client sent to a loopback address, or given an address it asks no ticket for).
 
 ### T15.5 WPTS in a workgroup
 
