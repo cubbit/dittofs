@@ -171,7 +171,7 @@ first part's in-memory journal already holds the journal's two consumers.
 **The suite and its registration.** The rows run in their own suite, `engine-offload`
 (`pkg/engine/conformance`, tag `engine_offload`, `known: test/engine/offload-known.yaml`,
 `tier: pr`), never in the first part's `engine-conformance`, whose tests and entries v1.0-rc keeps as
-they are (epic 12's D9); the two fold into one once v1.0-rc has shipped. Each red row is one
+they are (epic 12's D9); the two fold into one once v1.0.0-rc1 is cut. Each red row is one
 `offload-known.yaml` entry as `CLAUDE.md` "By kind" lists its fields, with `issue:` the epic issue
 of the epic that turns it green; those issues exist before epic 12's pull request lands (§1.5's
 instruction). Four entries of `test/engine/known.yaml` stay as they are: `TestRFC8A_RetryLaterAtTheShareLimit`, `TestRFC8A_Clone`,
@@ -180,7 +180,7 @@ limit and clone rows pass with the offload", under roadmap epic #5487), as the f
 does. Their tests are, by their exact names in `test/engine/known.yaml`,
 `^TestRFC8A_RetryLaterAtTheShareLimit$`, `^TestRFC8A_CloneRetryLaterAtTheDestinationLimit$`,
 `^TestRFC8A_CloneResumedAtAFullLimit$` and `^TestRFC8B_SharedJournalRetryLaterAtTheLimit$`. They
-are not re-pointed, and they stay in `test/engine/known.yaml` until the two suites fold after v1.0-rc,
+are not re-pointed, and they stay in `test/engine/known.yaml` until the two suites fold once v1.0.0-rc1 is cut,
 since `engine-conformance` never composes offload. Epic 18's T18.9 proves the four pass with offload
 composed by fixture option, and epic 21's T21.9 runs them in `engine-offload/v1rows`, whose pull
 request closes #5757 (`Closes #5757`).
@@ -345,7 +345,7 @@ In this plan E1 and E2 are epics 11 and 12, and the integration epic is epic 21 
    new test is in a file under the `engine_offload` build tag, runs in `engine-offload` (or
    `engine-offload-soak`, D9's soak twin, epic 22's T22.4), and lists its red entry in
    `test/engine/offload-known.yaml`; v1.0-rc's files, tags, cells and known files stay as they are until
-   the suites fold after v1.0-rc. The epics name only the cell and "(epic 12's D9)".
+   the suites fold once v1.0.0-rc1 is cut. The epics name only the cell and "(epic 12's D9)".
 7. **v2 ignores v1, and the engine imports only what RFC 0 §1.2 allows.** RFC 0 §1.2, as #5774
    amends it: a component imports another component's contract, never its implementation; only the
    two composers, the node with its content wiring (`internal/node/content`) and the filesystem
@@ -1282,7 +1282,7 @@ proposed targets: the first real-service run does (§6.1).
 | A read's span linking to the span of a fetch it joined (RFC 8 §14; epic 17's D9) | the syncer joins fetches internally and `Fetch` reports no join, so each read opens its own `engine.fetch` span | RFC 3 | RFC 3 reports a join from `Fetch` |
 | §11.2's metadata-store-lost row and the salvage's recovery-import side (epic 20) | RFC 26's | RFC 26 | the recovery import is built |
 | The census legs of relocation and import: RFC 6 §7.3's `Relocate` and a namespace or recovery import creating their block records through `kvstore`'s `newBlockRecord`, which writes the census delta (epic 19's D1), each with its leg of the census row (relocate, prune the sources, the material still counted) | neither writer exists in `kvstore` yet; epic 19's T19.1 covers the carrying commit's repoint, the one move `kvstore` has | RFC 9 (relocation); RFC 26 and RFC 27 (imports) | the first of those writers lands in `kvstore` |
-| The helper copies in `engine_offload` files (epic 12's D9: the row files keep their own copies of the `engine_conformance` helpers they need, in `pkg/engine/conformance` and `internal/vfs/integration`) | v1.0-rc's files cannot change while v1.0-rc is under test, and the `engine_offload`-only build needs the copies | unowned (no plan owns the suites' fold after v1.0-rc) | the suites fold after v1.0-rc |
+| The helper copies in `engine_offload` files (epic 12's D9: the row files keep their own copies of the `engine_conformance` helpers they need, in `pkg/engine/conformance` and `internal/vfs/integration`) | v1.0-rc's files cannot change while v1.0-rc is under test, and the `engine_offload`-only build needs the copies | unowned (no plan owns the suites' fold once v1.0.0-rc1 is cut) | the suites fold once v1.0.0-rc1 is cut |
 | Salvage of stranded tags, and its `stranded_export_failed` condition, on a node without offload (epic 20, T20.3) | the user's rule that a default v1.0-rc node acts as `develop` does (2026-12-24): the root passes the engine no `Salvage` until offload is on, so a default node keeps a stranded tag held, unevictable, and raises nothing | epic 21 (the offload flag) | offload is on by default |
 
 ## 7. RFC coverage
