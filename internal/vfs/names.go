@@ -683,6 +683,15 @@ func (fs *Filesystem) renameLocked(ctx context.Context, a *admitted, c vfs.Call,
 			return vfs.RenameResult{}, false, vfs.ErrAccess
 		}
 	}
+	if dst != nil && same && bytes.Equal(fromName, toName) {
+		// The caller may have named the entry by the new spelling already, so
+		// whether this respells it is for the stored one to say.
+		e, _, found, err := fs.meta.Namespace().Named(ctx, from.H, fromName)
+		if err != nil || !found {
+			return vfs.RenameResult{}, err == nil, storeErr(err)
+		}
+		fromName = e.Name
+	}
 	var r vfs.RenameResult
 	if dst != nil && !replaces && (!same || bytes.Equal(fromName, toName)) {
 		// Two names of one file, or one name to itself: the store changes
@@ -991,7 +1000,7 @@ func (fs *Filesystem) entryIf(ctx context.Context, a *admitted, dir vfs.Handle, 
 // name names in dir, nil where it names nothing, for a caller that looked
 // the name up through entryIf already, or has it from an open or its mark.
 func (fs *Filesystem) named(ctx context.Context, dir vfs.Handle, name []byte) (*vfs.File, error) {
-	f, found, err := fs.meta.Namespace().Named(ctx, dir, name)
+	_, f, found, err := fs.meta.Namespace().Named(ctx, dir, name)
 	switch err = storeErr(err); {
 	case errors.Is(err, vfs.ErrNotFound) || err == nil && !found:
 		return nil, nil
