@@ -342,7 +342,8 @@ type createContexts struct {
 }
 
 // createEAs is MS-SMB2 2.2.13.2.1's SMB2_CREATE_EA_BUFFER, MS-FSCC 2.4.16's
-// list, of at most maxCreateEAs entries.
+// list, which a SET_INFO of FileFullEaInformation carries too, of at most
+// maxCreateEAs entries.
 type createEAs struct {
 	EAs []createEA `smb2:"max=1048576,align=4,chain=NextEntryOffset,most=1024"`
 }
@@ -362,9 +363,13 @@ const (
 	// minContextName is the shortest name a create context may have (MS-SMB2
 	// 3.3.5.9).
 	minContextName = 4
-	// maxCreateEAs is how many extended attributes a CREATE may list, and a
-	// QUERY_INFO may name: the count a file may hold.
+	// maxCreateEAs is how many extended attributes a CREATE or a SET_INFO may
+	// list, and a QUERY_INFO may name: the count a file may hold.
 	maxCreateEAs = 1024
+	// maxEAName and needEA are the longest name of an extended attribute and the
+	// one flag it may have, FILE_NEED_EA (MS-FSCC 2.4.16).
+	maxEAName = 254
+	needEA    = 0x80
 )
 
 var (

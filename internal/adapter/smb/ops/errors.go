@@ -50,8 +50,9 @@ func errorTable() *core.ErrorTable {
 		{Err: vfs.ErrNotDir, Status: wire.StatusNotADirectory},
 		{Err: vfs.ErrNotDir, Ops: []uint32{wire.CommandChangeNotify}, Status: wire.StatusInvalidParameter},
 		{Err: vfs.ErrIsDir, Status: wire.StatusFileIsADirectory},
-		// Zeroing, allocated ranges, sparse, a copy, a clone and a lock (MS-FSA 2.1.5.8, 2.1.5.10).
-		{Err: vfs.ErrIsDir, Ops: []uint32{wire.CommandIoctl, wire.CommandLock}, Status: wire.StatusInvalidParameter},
+		// Zeroing, allocated ranges, sparse, a copy, a clone and a lock (MS-FSA
+		// 2.1.5.8, 2.1.5.10), and a size (MS-FSA 2.1.5.15.1, 2.1.5.15.5).
+		{Err: vfs.ErrIsDir, Ops: []uint32{wire.CommandIoctl, wire.CommandLock, wire.CommandSetInfo}, Status: wire.StatusInvalidParameter},
 		{Err: vfs.ErrNameTooLong, Status: wire.StatusObjectNameInvalid},
 		{Err: vfs.ErrInvalid, Status: wire.StatusInvalidParameter},
 		{Err: &vfs.InvalidError{Cause: vfs.BadName}, Status: wire.StatusObjectNameInvalid},
@@ -185,6 +186,9 @@ func errorTable() *core.ErrorTable {
 		{Err: errNoMoreEAs, Status: wire.StatusNoMoreEAs},
 		{Err: errNoSuchEA, Status: wire.StatusNonexistentEaEntry},
 		{Err: errEARoom, Status: wire.StatusBufferTooSmall},
+		{Err: errEAList, Status: wire.StatusEaListInconsistent},
+		{Err: errEAName, Status: wire.StatusInvalidEaName},
+		{Err: errEAsOfLink, Status: wire.StatusEAsNotSupported},
 		{Err: errDescriptorRoom, Status: wire.StatusBufferTooSmall},
 		{Err: protocol.ErrTooManyTrees, Status: wire.StatusInsufficientResources},
 		{Err: protocol.ErrTooManyLookups, Status: wire.StatusInsufficientResources},
@@ -240,7 +244,7 @@ func errorTable() *core.ErrorTable {
 func receives() []error {
 	return slices.Concat(vfs.Errors(), core.Errors(), []error{
 		errNoPreauthOverlap, errNotAdmitted, errEndOfFile, errLockRange, errInfoClass, errInfoRoom, errNoEAs, errNoMoreEAs, errNoSuchEA, errEARoom,
-		errDescriptorRoom, protocol.ErrTooManyTrees, protocol.ErrTooManyLookups, ioctl.ErrValidate,
+		errEAList, errEAName, errEAsOfLink, errDescriptorRoom, protocol.ErrTooManyTrees, protocol.ErrTooManyLookups, ioctl.ErrValidate,
 		errFileClosed, protocol.ErrPipeClosed, dcerpc.ErrTooMany, dcerpc.ErrLimit, dcerpc.ErrBroken, errUnserved, errDurablePair, errDescriptor, errDescriptorOwner, errDescriptorGroup, errNameInvalid, errPathParameter, errPathSyntax, errStreamTarget, errPathNotFound, errSymlink,
 		translate.ErrShareAccess, translate.ErrDisposition, translate.ErrCreateOption, translate.ErrFileAttributes, translate.ErrNoAccess,
 		translate.ErrOptionUnserved, translate.ErrImpersonation,
