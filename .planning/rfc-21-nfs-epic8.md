@@ -1024,7 +1024,7 @@ internal/adapter/nfs/
     `ErrNoTree` (D6).
   - `adaptertest/flow.go`: `func FlowConformance(t *testing.T, newFlow func() core.FlowControl, h
     core.Header)`, run on `testproto`'s `Flow` and NFS's.
-  - `core`: the session text `ConnInfo` reads, set by NFS when a connection binds (Q3).
+  - `core`: the session text `ConnInfo` reads, which NFS makes when it is read (Q3).
   - Nothing in `nfsharness`: it runs one member on the `protocol.State` and `r.Call` the test
     builds and checks no needs (E2's D2, D4), so it has no compound to put a `SEQUENCE` in front of,
     and the NFSv4.1 cases E5, E6, E9 and E12 write run unchanged. A member that reads the session
@@ -1476,7 +1476,7 @@ text, and batch two's RFC 21 pull request Q5's. Each recommended option is writt
     §2.10.6.4 asks for the cached status (from memory), so a client may treat the two alike or not.
 - **Q3. How `ConnInfo.Session` is filled** (D9, R32). `core` builds `ConnInfo` with an empty
   `Session`, and no stage can set it.
-  - (a) **Recommended:** `func (c *Conn) SetSession(s string)`, added to RFC 20 §4.7's `Conn` first
+  - (a) **Recommended:** `func (c *Conn) SetSession(sessions func() string)`, added to RFC 20 §4.7's `Conn` first
     (rule 11), which RFC 22's SMB sessions use too; whichever plan lands first adds it.
   - (b) A `Stages` field `Sessions func() string` that `core` asks when listing; reads protocol state
     from `core`'s list under its lock.

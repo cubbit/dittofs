@@ -1274,8 +1274,10 @@ duplicate request cache and by SMB's replay are charged nowhere yet
 > while their slots sit idle.
 
 An SMB session is charged the same session cost at setup, beside its
-connection's;
-its credits cost nothing here, because what they let a client send is charged to
+connection's, and, from the last leg of its sign-in, the bytes of who that says
+the client is: the user's name, and the SIDs of the user and its groups. Where the
+pool cannot charge them, that leg is answered `STATUS_INSUFFICIENT_RESOURCES` and
+leaves no session. Its credits cost nothing here, because what they let a client send is charged to
 the receive pool as it arrives. Each of its trees is charged a fixed **tree
 cost** to the same pool at its `TREE_CONNECT`, before it is made, and the charge
 is released however the tree ends: by its disconnect, with its share's removal
@@ -1313,7 +1315,8 @@ Nothing already set up is ended for this.
 > the pool, and the node then closes every other client's new connection at
 > accept. It is a share and not a count, because one address may be a host with
 > hundreds of users, each with an SMB session of their own: on an 8 GiB node a
-> quarter is 128 MiB, about 26,000 SMB sessions with two trees each, or about
+> quarter is 128 MiB, about 26,000 SMB sessions with two trees each and users in
+> few groups, or about
 > 480 of a Linux client's NFSv4.1 ones, the first 181 with every slot. With its
 > connections, one address then holds at most three eighths of the pool, its
 > RPCSEC_GSS contexts aside, which have a bound of their own (§5.1). Pipes count

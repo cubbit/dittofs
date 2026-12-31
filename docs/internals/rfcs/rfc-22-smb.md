@@ -701,7 +701,8 @@ one gateway node's memory; a client that loses the node signs in again.
   - on `IPC$` either reaches only §5.2's services.
 
   Either's setup, and one refused for an empty user name sent with a response,
-  makes no `SignIn` call; the adapter reports it through `Keyless`, and
+  makes no `SignIn` call; the adapter reports it through `Keyless`, as it does
+  one it refuses after `SignIn` accepted the user, and
   [RFC 18 §3.6](rfc-18-identity.md#3.6%20Anonymous%20and%20guest%20sessions)
   says what is recorded.
 
@@ -781,7 +782,8 @@ one gateway node's memory; a client that loses the node signs in again.
   `SESSION_SETUP` that would start one more is answered
   `STATUS_INSUFFICIENT_RESOURCES`. So is one that would take what its client
   address's sessions hold, set up or not, past a quarter of the connection-state
-  pool ([RFC 24 §4.5](rfc-24-resources.md#4.5%20Sessions%20and%20reply%20caches)).
+  pool ([RFC 24 §4.5](rfc-24-resources.md#4.5%20Sessions%20and%20reply%20caches)),
+  and a last leg whose user's groups would, which leaves no session.
   A session in setup whose next leg does not
   arrive within **60 s** of the last is removed, and so is every one on a
   connection that closes; a later leg naming it is
@@ -878,6 +880,9 @@ one gateway node's memory; a client that loses the node signs in again.
 > over a ticket, whatever `SignIn` says of it: which mechanism a client gets
 > depends on the server's keys alone. The ceiling: while the directory cannot be
 > asked, a client whose ticket needs it cannot sign in, though it has a password.
+> Another: Samba's client refuses a null or guest sign-in whose first answer asked
+> for a `mechListMIC`, since the last one brings none. Only a client that offers
+> another mechanism before NTLM for such a sign-in meets it, and none is known to.
 > Overturned if a server that lost its keytab must refuse NTLM to a client that
 > offered Kerberos.
 
@@ -1232,6 +1237,12 @@ is served over RPC on TCP, not on `IPC$` ([§14](#14.%20Witness)).
 > decision: `LookupSids3` and `LookupNames4` are not served. MS-LSAT requires a
 > server that is not a domain controller to refuse both, and its clients send
 > them over TCP. Serve them if this server ever answers as a domain controller.
+
+**A pipe answers a null or guest session in parts.** The reply to its transceive,
+its `READ` or its peek is at most a small-class buffer
+([RFC 24 §3.1](rfc-24-resources.md#3.1%20Buffer%20classes)), as any parked `READ`'s
+is (§3.3), however much its client takes. A transceive or a peek answers what fits
+with `STATUS_BUFFER_OVERFLOW`, and the rest stays in the pipe for the next `READ`.
 
 **What a client holds on `IPC$` is bounded.** A connection holds at most 1,024
 open pipes. A request is assembled up to 256 KiB, a pipe holds at most 1 MiB of
@@ -3946,7 +3957,10 @@ error response that carries error data, as those do, stays a failure
 A failure of a `SESSION_SETUP`, a `TREE_CONNECT` or a `CREATE`, which make what the
 related members after them inherit, is those members' answer too, and they don't
 run. So is the refusal of any request for its session, its credits or its tree, by
-`Unwrap`, `Admit` or `Router.Route`, which leaves them none to run on. After any
+`Unwrap`, `Admit` or `Router.Route`, which leaves them none to run on. A member
+that is signed, or an `ECHO` whose session is not 0, is refused first for a
+session the connection does not hold ([§4.1](#4.1%20Signing%20in)): after a
+sign-in that failed, `STATUS_USER_SESSION_DELETED`. After any
 other failure they run on the session, tree and file the chain has, so the `CLOSE`
 that ends a chain closes its file after a command that failed or that the server
 does not serve. The chain's file is the

@@ -11,6 +11,7 @@ import (
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/smbharness"
 	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
 	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/resources"
@@ -176,6 +177,24 @@ func TestWhatAReadReserves(t *testing.T) {
 	} {
 		if _, _, got := f.inRoom(t, math.MaxInt32, readOf(f.id, 0, c.length, 0)); got != c.want {
 			t.Errorf("a READ of %d bytes reserves %d for its reply, want %d", c.length, got, c.want)
+		}
+	}
+	// A pipe's for a session with no key reserves the small buffer at most.
+	for _, c := range []struct {
+		kind protocol.SessionKind
+		pipe bool
+		want int
+	}{
+		{protocol.SessionAuthenticated, true, 16 + 8<<20},
+		{protocol.SessionGuest, false, 16 + 8<<20},
+		{protocol.SessionGuest, true, protocol.KeylessReply},
+		{protocol.SessionNull, true, protocol.KeylessReply},
+	} {
+		tree, session := *f.s.Tree, *f.s.Session
+		tree.Pipe, session.Kind = c.pipe, c.kind
+		f.s.Tree, f.s.Session = &tree, &session
+		if _, _, got := f.inRoom(t, math.MaxInt32, readOf(f.id, 0, 8<<20, 0)); got != c.want {
+			t.Errorf("a READ of 8 MiB by a session of kind %d, on a pipe's tree %t, reserves %d, want %d", c.kind, c.pipe, got, c.want)
 		}
 	}
 }

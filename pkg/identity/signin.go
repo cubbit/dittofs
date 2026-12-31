@@ -3,6 +3,8 @@ package identity
 import (
 	"context"
 	"net/netip"
+
+	"github.com/cubbit/dittofs/pkg/metadata/entity"
 )
 
 // Authenticator verifies one handshake round, says what the server is called
@@ -25,20 +27,26 @@ type Authenticator interface {
 	// decision: a caller reads them for each message and keeps none. A
 	// settings change, a join, a leave and a change of its keytab change them
 	// while the server runs, and a client's response names the computer it was
-	// told, which a domain
-	// controller may refuse once it is not the machine account's. Overturned if
-	// loading the State and reading the host's name shows in a profile.
+	// told, which a domain controller may refuse once it is not the machine
+	// account's. Overturned if loading the State and reading the host's name
+	// shows in a profile.
 	ServerNames(ctx context.Context) (ServerNames, error)
-	// Keyless records an SMB session setup the adapter answered without
-	// SignIn, so every sign-in is on one record. It decides nothing.
+	// Keyless records an SMB session setup that SignIn's own record doesn't
+	// tell the end of: one the adapter answered without it, and one refused
+	// after it. So every sign-in is on one record. It decides nothing.
 	Keyless(ctx context.Context, k KeylessSetup)
 }
 
-// KeylessSetup is an SMB session setup the adapter answered without SignIn.
+// KeylessSetup is an SMB session setup that left no session with a key: one the
+// adapter answered without SignIn, or refused after it.
 type KeylessSetup struct {
 	Outcome KeylessOutcome
-	Name    string // the user name as presented, a guest's; empty otherwise
+	Name    string // a guest's user name as presented, or the name SignIn gave the user of a KeylessRefused one; empty otherwise
 	Client  netip.Addr
+
+	// Of a KeylessRefused one alone: whom SignIn accepted, and by what proof.
+	Principal entity.Principal
+	Proof     ProofKind
 }
 
 // KeylessOutcome is what such a setup was answered.
@@ -48,6 +56,7 @@ const (
 	KeylessInvalid   KeylessOutcome = iota // refused: a response with no user name, or a re-authentication that would change the session's kind
 	KeylessAnonymous                       // an anonymous (null) session
 	KeylessGuest                           // a guest session
+	KeylessRefused                         // refused after SignIn accepted its user, as for a mechanism list that wasn't proved
 )
 
 // ServerNames are the installation's own names: the settings' and the

@@ -25,7 +25,7 @@ type Handlers struct {
 type Call struct {
 	Open  protocol.Open // the open it names, zero for a code that names none
 	Input []byte        // the code's own request, a slice of the record
-	Room  uint32        // the most bytes of answer the client takes, its MaxOutputResponse: what a longer one is answered is the code's own rule
+	Room  uint32        // the most bytes of answer it may have, its MaxOutputResponse or what its session is held to: what a longer one is answered is the code's own rule
 }
 
 // Names is what the FileId of a control code's request has to name.
@@ -50,6 +50,7 @@ type Row struct {
 	Names  Names
 	Output int
 	Source bool // its input names a second open, so an open the service no longer has may be either
+	Small  bool // a session with no key is answered no more than the small reply buffer holds
 	Run    func(ctx context.Context, r *core.Request, c Call) ([]byte, error)
 }
 
@@ -74,8 +75,8 @@ func Table(h *Handlers) map[uint32]Row {
 		0x000900C0: {Names: File, Output: objectIDLen, Run: h.objectID},                             // FSCTL_CREATE_OR_GET_OBJECT_ID
 		0x00144064: {Names: File, Output: snapshotListLen, Run: h.snapshots},                        // FSCTL_SRV_ENUMERATE_SNAPSHOTS
 		0x00110018: {Names: Nothing, Run: h.pipeWait},                                               // FSCTL_PIPE_WAIT
-		0x0011C017: {Names: Pipe, Output: maxTransceive, Run: transceive},                           // FSCTL_PIPE_TRANSCEIVE
-		0x0011400C: {Names: Pipe, Output: maxTransceive, Run: peek},                                 // FSCTL_PIPE_PEEK
+		0x0011C017: {Names: Pipe, Output: maxTransceive, Small: true, Run: transceive},              // FSCTL_PIPE_TRANSCEIVE
+		0x0011400C: {Names: Pipe, Output: maxTransceive, Small: true, Run: peek},                    // FSCTL_PIPE_PEEK
 	}
 	maps.Copy(t, refused)
 	return t

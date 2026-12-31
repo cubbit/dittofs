@@ -7,8 +7,8 @@ or when the share itself must stay under a size.
 You manage quotas on a running node with `dfsctl quota` (or the management API). No
 config file key sets them.
 
-> **On this version:** quotas act on what NFS clients write. SMB serves no file
-> operation yet. The commands below need a share
+> **On this version:** quotas act on what NFS clients write. SMB is not ready
+> for use yet. The commands below need a share
 > (see [Getting Started](getting-started.md#once-shares-can-be-created)).
 
 ## What a quota limits
@@ -110,7 +110,7 @@ later write that adds bytes or files is refused.
 ## What a client sees over a quota
 
 The node refuses the write as "quota exceeded" and names which quota it hit. The NFS
-column is what a client sees today; SMB serves no file operation yet, and is designed
+column is what a client sees today; SMB is not ready for use yet, and is designed
 to report it like this:
 
 | Quota hit | NFS client | SMB client |

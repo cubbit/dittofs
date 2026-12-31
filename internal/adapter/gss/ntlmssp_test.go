@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 	"unicode/utf16"
@@ -196,4 +197,16 @@ func FuzzNTLMMessage(f *testing.F) {
 			t.Fatalf("decodeAuthenticate(%x) = %+v, LM response %x; the second decoder reads %+v, %x", msg, got, lm, want, wantLM)
 		}
 	})
+}
+
+// MaxReply holds the CHALLENGE of a joined server whose every name is as long as
+// one can be. Catches a reply that outgrows the room an adapter gives it.
+func TestMaxReplyHoldsTheLongestChallenge(t *testing.T) {
+	const netBIOS, dns = 15, 255 // the most each kind of name takes
+	short, long := strings.Repeat("N", netBIOS), strings.Repeat("n", dns)
+	names := vfs.ServerNames{Computer: short, Domain: short, DNSComputer: long, DNSDomain: long, Joined: true}
+	challenge := encodeChallenge(ntlmSupported, [ntlmNonceLen]byte{}, names, time.Unix(0, 0))
+	if n := len(encodeNegTokenResp(negIncomplete, ntlmOID, challenge, nil)); n > MaxReply {
+		t.Errorf("a CHALLENGE of the longest names takes %d bytes, more than MaxReply's %d", n, MaxReply)
+	}
 }

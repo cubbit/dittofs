@@ -102,30 +102,41 @@ type spnego struct {
 }
 
 // Step takes the client's next token. Every error is ErrLogonFailure beside its
-// cause, as the mechanisms' own are, and ends the exchange with no Context.
+// cause, as the mechanisms' own are, and ends the exchange with no Context. One
+// that comes after SignIn accepted the user is recorded as a refusal, since
+// SignIn's own record says ok.
 func (s *spnego) Step(ctx context.Context, in []byte) ([]byte, bool, error) {
 	if s.over {
 		return nil, false, spnegoFailure(errors.New("a token after the last"))
 	}
 	s.over = true
-	if len(in) > maxToken {
-		return nil, false, spnegoFailure(fmt.Errorf("%w: a token of %d bytes", vfs.ErrInvalid, len(in)))
-	}
-	if s.mech == nil && bytes.HasPrefix(in, ntlmSignature) {
-		s.mech, s.bare = NTLM(s.svc, s.step, s.rand), true
-	}
-	leg := s.leg
-	if s.bare {
-		leg = s.mech.Step
-	}
-	out, done, err := leg(ctx, in)
+	out, done, err := s.next(ctx, in)
 	if err != nil {
+		if s.mech != nil {
+			if c := s.mech.Context(); c != nil { // a null or a guest one ends the exchange, so no error follows it
+				s.svc.Keyless(ctx, c.Refused(s.step.Client))
+			}
+		}
 		return nil, false, spnegoFailure(err)
 	}
 	if s.over = done; done {
 		s.ctx = s.mech.Context()
 	}
 	return out, done, nil
+}
+
+// next is Step on a token that is due, inside SPNEGO or bare.
+func (s *spnego) next(ctx context.Context, in []byte) ([]byte, bool, error) {
+	if len(in) > maxToken {
+		return nil, false, fmt.Errorf("%w: a token of %d bytes", vfs.ErrInvalid, len(in))
+	}
+	if s.mech == nil && bytes.HasPrefix(in, ntlmSignature) {
+		s.mech, s.bare = NTLM(s.svc, s.step, s.rand), true
+	}
+	if s.bare {
+		return s.mech.Step(ctx, in)
+	}
+	return s.leg(ctx, in)
 }
 
 // leg is Step inside SPNEGO: the answer to the negotiation token in.
@@ -138,7 +149,11 @@ func (s *spnego) leg(ctx context.Context, in []byte) ([]byte, bool, error) {
 	var chosen, out []byte // chosen is the mechanism's OID, which the first answer alone names
 	if first {
 		s.list = bytes.Clone(t.mechs)
-		if chosen, err = s.choose(ctx); err != nil {
+		names, err := s.svc.ServerNames(ctx)
+		if err != nil {
+			return nil, false, fmt.Errorf("whether a key is held for Kerberos: %w", err)
+		}
+		if chosen, err = s.choose(names); err != nil {
 			return nil, false, err
 		}
 	}
@@ -190,17 +205,13 @@ func (s *spnego) leg(ctx context.Context, in []byte) ([]byte, bool, error) {
 	return encodeNegTokenResp(negCompleted, chosen, out, mic), true, nil
 }
 
-// choose takes the first mechanism of the client's list that the server has, and
-// answers its OID as the client wrote it: a Windows client refuses the other of
+// choose takes the first mechanism of the client's list that the server names has,
+// and answers its OID as the client wrote it: a Windows client refuses the other of
 // Kerberos's two (MS-SPNG 3.2.5). One that is not the first offered needs the
 // client's MIC. With none, the error is ErrUnavailable for a client that offered
 // Kerberos, which a key would let in.
-func (s *spnego) choose(ctx context.Context) ([]byte, error) {
-	names, err := s.svc.ServerNames(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("whether a key is held for Kerberos: %w", err)
-	}
-	none := errors.New("no mechanism the server has")
+func (s *spnego) choose(names vfs.ServerNames) ([]byte, error) {
+	keyless := false // the client offered Kerberos, which the server has no key for
 	list, err := derWhole(s.list, derSequence)
 	for i := 0; err == nil && len(list) > 0; i++ {
 		var rest []byte
@@ -214,7 +225,7 @@ func (s *spnego) choose(ctx context.Context) ([]byte, error) {
 		case isKerberos && names.Kerberos:
 			s.mech = Kerberos(s.svc, s.step)
 		case isKerberos:
-			none = fmt.Errorf("%w: kerberos: no key for a cifs service name", vfs.ErrUnavailable)
+			keyless = true
 			continue
 		case bytes.Equal(oid, ntlmOID):
 			s.mech = NTLM(s.svc, s.step, s.rand)
@@ -227,7 +238,10 @@ func (s *spnego) choose(ctx context.Context) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: the mechanism list: %w", vfs.ErrInvalid, err)
 	}
-	return nil, none
+	if keyless {
+		return nil, fmt.Errorf("%w: kerberos: no key for a cifs service name", vfs.ErrUnavailable)
+	}
+	return nil, errors.New("no mechanism the server has")
 }
 
 func (s *spnego) Context() *Context { return s.ctx }

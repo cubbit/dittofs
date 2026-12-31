@@ -1413,8 +1413,8 @@ func TestConnectionsListTheFirstServiceAndDropClosedOnes(t *testing.T) {
 }
 
 // The client list carries, for each connection, the sessions it has at that
-// moment, as its protocol last set them: one that joins comes after those before
-// it, and one that ends on one connection is gone from all. Catches a text added
+// moment, as its protocol tells them when it is read: one that joins comes after those
+// before it, and one that ends on one connection is gone from all. Catches a text added
 // to the one before it, and one kept past its session's end.
 func TestConnectionsListTheSessionsEachCarries(t *testing.T) {
 	b := budgets()

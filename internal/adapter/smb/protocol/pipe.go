@@ -22,6 +22,9 @@ var ErrPipeClosed = errors.New("smb: the named pipe is closed")
 const (
 	// smallReply is the size of the reply buffer a parked request keeps.
 	smallReply = 4 << 10
+	// KeylessReply is the most a response of a session with no key takes, its header
+	// aside, to be held by the small buffer. Nothing encrypts that session's replies.
+	KeylessReply = smallReply - replyLen
 	// readFixed is a READ response before its data (MS-SMB2 2.2.20).
 	readFixed = 16
 	// parkedRead is the most data a parked READ is answered: what the small

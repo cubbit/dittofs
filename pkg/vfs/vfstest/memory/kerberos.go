@@ -2,6 +2,8 @@ package memory
 
 import (
 	"bytes"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -39,6 +41,8 @@ type Ticket struct {
 	Service string    // the service name the ticket is for
 	End     time.Time // the ticket's end
 	WeakKey bool      // the ticket is under RC4, a key no keytab holds
+	UserSID string    // the user its PAC names, as AddDomainUser does; no PAC with none
+	Groups  uint32    // how many groups of the user's domain the PAC names
 }
 
 // APReq is an AP-REQ carrying a ticket as tk says, issued at the identity
@@ -56,7 +60,24 @@ func (r *Realm) APReq(tk Ticket) (apReq []byte, session types.EncryptionKey) {
 	if tk.WeakKey {
 		o.Etype = etypeID.RC4_HMAC
 	}
+	if tk.UserSID != "" {
+		o.PAC = r.pac(tk, o.Now)
+	}
 	return r.r.Ticket(o), o.Session
+}
+
+// pac is the PAC of tk's user, in a ticket issued at now.
+func (r *Realm) pac(tk Ticket, now time.Time) []byte {
+	i := strings.LastIndex(tk.UserSID, "-")
+	rid, err := strconv.ParseUint(tk.UserSID[i+1:], 10, 32)
+	if err != nil {
+		panic(err)
+	}
+	logon := identitytest.LogonInfo{Name: tk.Client, Domain: "TEST", DomainSID: tk.UserSID[:i], UserRID: uint32(rid)}
+	for g := range tk.Groups {
+		logon.Groups = append(logon.Groups, identitytest.GroupRID{RID: 2000 + g, Attributes: 0x07}) // mandatory, default and enabled
+	}
+	return r.r.PAC(identitytest.PACOpts{Service: tk.Service, Client: tk.Client, AuthTime: now, Logon: []identitytest.LogonInfo{logon}})
 }
 
 // AddKerberosUser adds a user record called name holding the Kerberos name

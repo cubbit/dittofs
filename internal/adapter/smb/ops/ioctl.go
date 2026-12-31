@@ -120,7 +120,7 @@ func (t ioctls) run(ctx context.Context, r *core.Request, a ioctlRequest) (ioctl
 	if code.Names == ioctl.File && s.Tree.Pipe || code.Names == ioctl.Pipe && open.Pipe == nil {
 		return ioctlAnswer{}, fmt.Errorf("%w: control code %#x on an open of another kind", core.ErrNotSupported, a.CtlCode)
 	}
-	out, err := code.Run(ctx, r, ioctl.Call{Open: open, Input: a.Input, Room: a.MaxOutputResponse})
+	out, err := code.Run(ctx, r, ioctl.Call{Open: open, Input: a.Input, Room: t.room(s, &a)})
 	if err != nil {
 		if !code.Source {
 			err = afterCall(s, open, err)
@@ -154,7 +154,21 @@ func openNamed(s *protocol.State, n ioctl.Names, id wire.FileID) (protocol.Open,
 }
 
 // bound is the most an IOCTL's reply takes: what its control code answers, up
-// to what the client takes.
-func (t ioctls) bound(_ *core.Request, a *ioctlRequest, _ int) (int, bool) {
-	return ioctlLen + int(min(int64(t[a.CtlCode].Output), int64(a.MaxOutputResponse))), true
+// to the room it has.
+func (t ioctls) bound(r *core.Request, a *ioctlRequest, _ int) (int, bool) {
+	return ioctlLen + int(min(int64(t[a.CtlCode].Output), int64(t.room(r.State.(*protocol.State), a)))), true
+}
+
+// room is the most bytes a's control code may answer the session of s: what the
+// client takes, and to a session with no key, where the code is Small, no more
+// than the small reply buffer holds.
+//
+// decision: a transceive or a peek of a null or guest session is answered in parts,
+// as its READ is, however much its client takes. Overturned by a client that does
+// not read the rest after STATUS_BUFFER_OVERFLOW.
+func (t ioctls) room(s *protocol.State, a *ioctlRequest) uint32 {
+	if !t[a.CtlCode].Small || s.Session.Kind == protocol.SessionAuthenticated {
+		return a.MaxOutputResponse
+	}
+	return min(a.MaxOutputResponse, protocol.KeylessReply-ioctlLen)
 }

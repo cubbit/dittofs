@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/internal/adapter/gss"
 	"github.com/cubbit/dittofs/internal/adapter/smb/dcerpc"
 	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
 	"github.com/cubbit/dittofs/pkg/resources"
@@ -54,6 +55,29 @@ type State struct {
 	// made, which tells a related member naming that tree from one whose tree
 	// is not the one its signature and encryption were checked against.
 	TreeMade bool
+
+	header *header // that of the request the State is with, set as Charge is
+}
+
+// Preauth is the hash of the sign-in a SESSION_SETUP is a leg of, that leg taken
+// in, which the session's keys derive from on 3.1.1; zero before it.
+func (s *State) Preauth() Preauth { return s.header.preauth }
+
+// SessionID is the ID of the session the request names, or that of the member
+// before a related one; 0 for none.
+func (s *State) SessionID() uint64 { return s.header.session }
+
+// Made names the session that the SESSION_SETUP s is with started, or goes on
+// setting up: its reply and the related members after it are that session's. by
+// signs the reply, nil until the session is set up and for one with no key. Nothing
+// else reads the header while the handler runs, since a SESSION_SETUP is given no
+// interim.
+func (s *State) Made(session uint64, by *Signer) {
+	v := s.header
+	v.session, v.signer = session, by
+	if by != nil && v.inChain() {
+		v.conn.chained.add(v.h.MessageID(), by)
+	}
 }
 
 // creditBytes is what one credit pays for, of a request or its answer (MS-SMB2
@@ -73,9 +97,9 @@ type Conn struct {
 	// on a goroutine of its own, read it without a lock.
 	Negotiated atomic.Pointer[Negotiated]
 
-	// Sessions finds the sessions the connection holds: nil holds none. It is
+	// Sessions is the sessions the connection holds: nil holds none. It is
 	// set, if at all, before the connection reads a request.
-	Sessions Sessions
+	Sessions *ConnSessions
 
 	pipes dcerpc.Pipes // those opened on it, whatever their sessions
 
@@ -203,6 +227,11 @@ type Session struct {
 	Kind    SessionKind
 	Trees   *Trees
 	Lookups *Lookups
+	// Proof is what its sign-in established, which each request's Identity is
+	// built from. It holds no key.
+	Proof *gss.Context
+	// Client is its client's record at the service, zero while it has none.
+	Client vfs.ClientID
 }
 
 // Ref names the session to the service, apart from one of the same ID that an

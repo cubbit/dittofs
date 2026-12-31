@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"sync"
 	"time"
 
@@ -23,7 +24,8 @@ type Key string
 var ErrNoExchange = fmt.Errorf("%w: gss: no exchange in progress", vfs.ErrLogonFailure)
 
 // ErrTooManyExchanges is an exchange there is no room to hold: the count is
-// full, or the connection-state budget refused what it keeps. It is no logon
+// full, or the connection-state budget, or the client address's part of it,
+// refused what it keeps. It is no logon
 // failure, so a protocol can answer that it is short of resources.
 var ErrTooManyExchanges = errors.New("gss: too many exchanges in progress")
 
@@ -35,9 +37,11 @@ const exchangeCost = 512
 // the protocol's handle for it. NewExchanges makes one that holds none
 // between legs, and NewHeldExchanges one that does.
 type Exchanges struct {
-	max    int
-	wait   time.Duration
-	budget *resources.Budget
+	max     int
+	wait    time.Duration
+	budget  *resources.Budget
+	client  netip.Addr // what budget is charged for
+	expired func(Key)
 
 	mu      sync.Mutex
 	held    map[Key]*exchange // waiting for a leg or running one; nil when none is ever held
@@ -64,9 +68,11 @@ func NewExchanges() *Exchanges { return &Exchanges{} }
 
 // NewHeldExchanges is an Exchanges that holds each exchange between its legs
 // for at most wait, up to max at once beside those of StepEstablished, each
-// charged to b. Its owner closes it.
-func NewHeldExchanges(max int, wait time.Duration, b *resources.Budget) *Exchanges {
-	return &Exchanges{max: max, wait: wait, budget: b, held: map[Key]*exchange{}}
+// charged to b for client, the address of the connection that carries them.
+// expired is told the key of each one whose wait ran out, once it is removed. Its
+// owner closes it.
+func NewHeldExchanges(max int, wait time.Duration, b *resources.Budget, client netip.Addr, expired func(Key)) *Exchanges {
+	return &Exchanges{max: max, wait: wait, budget: b, client: client, expired: expired, held: map[Key]*exchange{}}
 }
 
 // Step runs one leg under key on the peer's token in. It continues the
@@ -212,7 +218,7 @@ func (x *Exchanges) hold(e *exchange) error {
 		return ErrNoExchange
 	}
 	if more := keeps - e.charged; more > 0 {
-		c, err := x.budget.Reserve(more)
+		c, err := x.budget.ReserveFor(x.client, more)
 		if err != nil {
 			return fmt.Errorf("%w: %w", ErrTooManyExchanges, err)
 		}
@@ -232,9 +238,14 @@ func (x *Exchanges) hold(e *exchange) error {
 // Stop, and by then another exchange may be held under the key.
 func (x *Exchanges) expire(key Key, n uint64) {
 	x.mu.Lock()
-	defer x.mu.Unlock()
-	if e := x.held[key]; e != nil && e.waiting == n {
+	e := x.held[key]
+	over := e != nil && e.waiting == n
+	if over {
 		x.removeLocked(e)
+	}
+	x.mu.Unlock()
+	if over {
+		x.expired(key)
 	}
 }
 

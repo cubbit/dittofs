@@ -11,12 +11,12 @@ For the design behind it, see [the security model](../internals/security-model.m
 > **On this version:**
 >
 > - NFS is served once its adapter is enabled (`dfsctl adapter set nfs --enabled`). SMB
->   serves no file operation yet, so the SMB steps below are for when it does.
+>   is not ready for use yet, so the SMB steps below are for when it is.
 > - A client that only *claims* a user ID, as NFS `AUTH_SYS` does, acts as the DittoFS
 >   user with that uid, in the groups whose gids it sends. Members added with `dfsctl group`
 >   count there only with [`--manage-gids`](nfs.md#groups-from-the-server-manage-gids).
 >   A uid no user has gets only what the share grants to everyone.
-> - A caller that signs in arrives over NFS with Kerberos.
+> - A caller that signs in arrives over NFS with Kerberos, or over SMB.
 
 ## Two checks on every request
 

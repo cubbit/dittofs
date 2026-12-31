@@ -147,7 +147,7 @@ func (r signedInRouter) Route(h core.Header, prev *core.Request) (*core.OpTable,
 	if q != nil {
 		s, c := q.State.(*protocol.State), r.client
 		select {
-		case c.on <- s.Conn.Sessions.(*protocol.ConnSessions):
+		case c.on <- s.Conn.Sessions:
 		default:
 		}
 		if h := c.held.Load(); h != nil {
@@ -181,13 +181,29 @@ func (c *signedIn) chain(ms ...message) uint64 {
 	return first
 }
 
-// ask sends m alone and returns its one reply.
+// ask sends m alone and returns its own reply, past the interim one a slow host may
+// send first.
 func (c *signedIn) ask(m message) reply {
 	c.t.Helper()
-	id := c.chain(m)
+	r := c.first(m)
+	if r.status == statusPending {
+		return c.replyTo(m.cmd, r.id)
+	}
+	return r
+}
+
+// first sends m alone and returns its first reply, which may be the interim one.
+func (c *signedIn) first(m message) reply {
+	c.t.Helper()
+	return c.replyTo(m.cmd, c.chain(m))
+}
+
+// replyTo reads the one reply to cmd under message ID id.
+func (c *signedIn) replyTo(cmd uint16, id uint64) reply {
+	c.t.Helper()
 	rs := recv(c.t, c.conn)
 	if len(rs) != 1 || rs[0].id != id {
-		c.t.Fatalf("command %#x under message ID %d is answered %+v, want one reply", m.cmd, id, rs)
+		c.t.Fatalf("command %#x under message ID %d is answered %+v, want one reply", cmd, id, rs)
 	}
 	return rs[0]
 }

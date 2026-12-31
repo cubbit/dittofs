@@ -151,7 +151,7 @@ DITTOFS_LOGGING_LEVEL=debug ./dfs start
 ```
 
 `dfs start` runs the management API and metrics, and serves NFS once its adapter is
-enabled (`dfsctl adapter set nfs --enabled`). SMB serves no file operation yet. An
+enabled (`dfsctl adapter set nfs --enabled`). SMB is not ready for use yet. An
 adapter's settings are records under `adapters.<protocol>`, managed through the API,
 never config-file keys or `DITTOFS_ADAPTERS_*` variables; the config file holds only the
 host's bootstrap (see [Configuration](../guide/configuration.md)).

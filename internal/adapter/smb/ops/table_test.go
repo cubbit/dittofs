@@ -69,7 +69,7 @@ func TestTableAnswersCoreRefusals(t *testing.T) {
 	}
 }
 
-// The commands that set a connection or a tree up are answered once, however long they
+// The commands that set a connection, a session or a tree up are answered once, however long they
 // take (RFC 22 §16.5). Catches one whose client is sent an interim it does not
 // expect.
 func TestASetupIsAnsweredOnce(t *testing.T) {
@@ -77,6 +77,7 @@ func TestASetupIsAnsweredOnce(t *testing.T) {
 	for name, code := range map[string]uint32{
 		"a NEGOTIATE":       0,
 		"an SMB1 NEGOTIATE": protocol.OpMultiProtocol,
+		"a SESSION_SETUP":   1,
 		"a TREE_CONNECT":    3,
 	} {
 		if !ops[code].Unannounced {
@@ -96,7 +97,7 @@ func TestTheCommandsWhoseFailureTheirChainShares(t *testing.T) {
 		}
 	}
 	slices.Sort(got)
-	if want := []uint32{wire.CommandTreeConnect, wire.CommandCreate}; !slices.Equal(got, want) {
+	if want := []uint32{wire.CommandSessionSetup, wire.CommandTreeConnect, wire.CommandCreate}; !slices.Equal(got, want) {
 		t.Errorf("the failures of commands %d are passed on, want those of %d", got, want)
 	}
 }

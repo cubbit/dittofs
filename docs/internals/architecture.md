@@ -4,8 +4,9 @@ This document provides a deep dive into DittoFS's architecture, design patterns,
 
 > **On this branch NFS is served and SMB is not.** The node builds the NFS and SMB
 > adapters of [RFC 20](rfcs/rfc-20-adapters.md) over `vfs.Service`. The NFS adapter
-> serves NFSv3 with MOUNT, NLM and NSM, and NFSv4.0 to 4.2, once enabled; SMB serves
-> no file operation yet (see [Data path](#data-path)). The
+> serves NFSv3 with MOUNT, NLM and NSM, and NFSv4.0 to 4.2, once enabled; SMB signs
+> a client in and connects it to a share, but serves no file operation yet (see
+> [Data path](#data-path)). The
 > adapter sections below that describe SMB's state machines describe the protocol
 > design, not code this branch runs.
 
@@ -144,8 +145,10 @@ else.
 it, and `vfs.Service`'s Read, Write and Commit read and write file content
 through the engine (`internal/vfs/data.go`). NFSv3's `READ`, `WRITE` and
 `COMMIT` (`internal/adapter/nfs/ops/v3`) and NFSv4's (`internal/adapter/nfs/ops/v4`)
-serve that path; a procedure a table lacks answers `PROC_UNAVAIL`, and SMB has no file
-operations until RFC 20's file operations land.
+serve that path; a procedure a table lacks answers `PROC_UNAVAIL`. SMB serves no file
+operation yet: its table (`internal/adapter/smb/ops`) has rows to open, read and write
+a file, but no file can be opened until the adapter gives its client a record at the
+service.
 
 The journal devices come from the bootstrap's `journals`. A file that still
 names v1's `blockstore.journal.path` is refused, naming `journals`; at start
