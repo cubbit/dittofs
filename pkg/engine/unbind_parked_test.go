@@ -11,6 +11,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -141,6 +142,190 @@ func TestARemovalFailingDuringAnUnbindDoesNotStayFailing(t *testing.T) {
 
 	if _, failing := u.e.FenceBusy(); failing {
 		t.Error("the removal counts as failing after the Unbind, want it left out")
+	}
+}
+
+// An Unbind takes the removals it parks out of the self-fence's count as it
+// begins, not once its waits end: with work of the share still in flight, and
+// after a canceled Unbind, a quiet node does not fence on them.
+func TestAParkedRemovalDoesNotFenceWhileTheUnbindWaits(t *testing.T) {
+	u := newUnit(t, onRemove(func(context.Context, engine.Existence, entity.ShareID, entity.FileID,
+		uint64, metadata.RemoveOp, []metadata.PendingOp,
+	) error {
+		return errInjected
+	}))
+	f := u.truncatable(t, "f")
+	other := u.bindShare(t, "other", u.share.Namespace)
+
+	if err := u.e.Truncate(t.Context(), u.share.ID, f, 4); err == nil {
+		t.Fatal("the truncate the store failed answered nil, want its failure")
+	}
+
+	u.until(t, "a retry of the truncate counts as failing", func() bool {
+		_, failing := u.e.FenceBusy()
+		return failing
+	})
+
+	leave, err := u.e.EnterForTest(u.share.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer leave()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	u.e.OnJoining(func(string) { cancel() })
+
+	if err := u.e.Unbind(ctx, u.share.ID, false); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the Unbind canceled in its wait = %v, want its context's error", err)
+	}
+
+	u.clock.Advance(time.Minute)
+
+	if _, err := u.e.Write(t.Context(), other, entity.NewFileID(), 0, []byte("x"), engine.WriteOpts{Done: func() {}}); err != nil {
+		t.Errorf("a write to another share a minute after the canceled Unbind = %v, want it acknowledged", err)
+	}
+}
+
+// A removal's run at the store as an Unbind begins fails while the Unbind still
+// waits for other work: the run takes the removal out of the count as it ends.
+func TestARunFailingWhileTheUnbindWaitsDoesNotStayFailing(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int64
+	u := newUnit(t, onRemove(func(context.Context, engine.Existence, entity.ShareID, entity.FileID,
+		uint64, metadata.RemoveOp, []metadata.PendingOp,
+	) error {
+		if calls.Add(1) == 2 { // the first retry
+			close(entered)
+			<-release
+		}
+		return errInjected
+	}))
+	f := u.truncatable(t, "f")
+
+	if err := u.e.Truncate(t.Context(), u.share.ID, f, 4); err == nil {
+		t.Fatal("the truncate the store failed answered nil, want its failure")
+	}
+
+	u.until(t, "the truncate is tried again", func() bool { return calls.Load() == 2 })
+	within(t, "the retry is at the store", entered)
+
+	leave, err := u.e.EnterForTest(u.share.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	joining := make(chan struct{})
+	u.e.OnJoining(func(what string) {
+		if what == "work in flight" {
+			close(joining)
+		}
+	})
+	unbound := u.unbinding(t)
+	within(t, "the Unbind waits for the work in flight", joining)
+	close(release)
+
+	if err := u.e.JoinRemovals(t.Context(), u.share.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	eventually(t, "the removal leaves the count while the Unbind waits", func() bool {
+		_, failing := u.e.FenceBusy()
+		return !failing
+	})
+
+	leave()
+
+	if err := returned(t, "Unbind", unbound); err != nil {
+		t.Errorf("Unbind = %v, want nil", err)
+	}
+}
+
+// A truncate in flight as an Unbind begins, refused for good by a store that then
+// fails the commit of the file's earlier writes, leaves that commit to the Drop:
+// it does not count as failing while the Unbind waits for other work.
+func TestACallFailingWhileTheUnbindWaitsDoesNotStayFailing(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	var down atomic.Bool
+	u := newUnit(t, func(d *engine.Deps) { d.Existence = storeDown{d.Existence, &down, new(atomic.Int64)} },
+		onRemove(func(context.Context, engine.Existence, entity.ShareID, entity.FileID,
+			uint64, metadata.RemoveOp, []metadata.PendingOp,
+		) error {
+			close(entered)
+			<-release
+			return merrs.NewInvalidArgumentError("injected: the removal refused")
+		}))
+	f := u.truncatable(t, "f")
+	u.write(t, f, 0, fill(16, 'b'))
+
+	truncated := make(chan error, 1)
+	go func() { truncated <- u.e.Truncate(t.Context(), u.share.ID, f, 4) }()
+	within(t, "the truncate is at the store", entered)
+
+	leave, err := u.e.EnterForTest(u.share.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	joining := make(chan struct{})
+	u.e.OnJoining(func(what string) {
+		if what == "work in flight" {
+			close(joining)
+		}
+	})
+	unbound := u.unbinding(t)
+	within(t, "the Unbind waits for the work in flight", joining)
+	down.Store(true)
+	close(release)
+
+	if err := returned(t, "the truncate", truncated); err == nil {
+		t.Error("the truncate the store refused answered nil, want its refusal")
+	}
+
+	if _, failing := u.e.FenceBusy(); failing {
+		t.Error("the commit left to the Drop counts as failing while the Unbind waits, want it left out")
+	}
+
+	leave()
+
+	if err := returned(t, "Unbind", unbound); err != nil {
+		t.Errorf("Unbind = %v, want nil", err)
+	}
+}
+
+// A clone an Unbind waits for is still tried, so its failure at the store keeps
+// counting: the node fences while the store refuses every write.
+func TestACloneFailingWhileTheUnbindWaitsStillCounts(t *testing.T) {
+	var down atomic.Bool
+	down.Store(true)
+	u := clonedUnit(t, onClone(func(ctx context.Context, next engine.Existence, op metadata.CloneOp, p []metadata.PendingOp) error {
+		if down.Load() {
+			return errInjected
+		}
+		return next.Clone(ctx, op, p)
+	}))
+	src := u.committedFile(t, "src", fill(16, 's'))
+	dst := u.create(t, "dst")
+	cloned := u.startClone(context.Background(), src, dst, vfserr.Extent{Len: 16})
+	u.until(t, "the clone counts as failing", func() bool {
+		_, failing := u.e.FenceBusy()
+		return failing && u.e.RemovalStalled(dst)
+	})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	u.e.OnJoining(func(string) { cancel() })
+
+	if err := u.e.Unbind(ctx, u.share.ID, false); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the Unbind canceled in its wait = %v, want its context's error", err)
+	}
+
+	if _, failing := u.e.FenceBusy(); !failing {
+		t.Error("the clone still tried counts as failing no more, want it counted")
+	}
+
+	down.Store(false)
+
+	if err := u.answered(t, "the clone", cloned); err != nil {
+		t.Errorf("the clone on the healed store = %v, want nil", err)
 	}
 }
 
