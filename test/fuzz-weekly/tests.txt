@@ -72,5 +72,7 @@ internal/adapter/smb/ops/ioctl/FuzzPipeWait owner=rif
 # What a SET_INFO carries, each input over a file of its own, here only, as DCE/RPC is.
 # Minimization is off, as a sign-in's: it stalls the run.
 internal/adapter/smb/ops/FuzzSetInfo owner=llucian-iws -- -fuzzminimizetime=0
+# Where a rename or a link leads, over a tree made anew for each input, as FuzzSetInfo's file is.
+internal/adapter/smb/ops/FuzzNewName owner=llucian-iws -- -fuzzminimizetime=0
 # pkg/engine/FuzzEngine, owner rif, runs nightly in fuzz-engine, on its own and non-blocking,
 # until its known divergence is fixed; then it joins here.

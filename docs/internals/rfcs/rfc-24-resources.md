@@ -1291,14 +1291,14 @@ or move, or with its session. It is proposed at 512 bytes and settled by §8's
 M2, so a session at its bound of 1,024 trees (§5.1) holds 512 KiB of the pool,
 as much as an NFSv4.1 session's largest reply cache. Where the pool cannot charge it, the `TREE_CONNECT` is answered
 `STATUS_INSUFFICIENT_RESOURCES` and makes no tree. Each open of the session keeps
-the path its `CREATE` named, up to 64 KiB of UTF-16, for the information classes
-that answer it: its length as the UTF-8 it is kept in, up to 96 KiB, is charged
-to the same pool, and released when the open leaves the session's table, by its
-`CLOSE`, its tree's disconnect or the session's end. Where the pool cannot charge
-it, the `CREATE` is answered `STATUS_INSUFFICIENT_RESOURCES`. An open named pipe
-is charged a fixed **pipe cost**, proposed at 1 KiB and settled by §8's M2,
-beside the bytes it holds, from its `CREATE` until it closes, and is refused the
-same way.
+the path its `CREATE` named, or a rename through it since, up to 64 KiB of
+UTF-16, for the information classes that answer it: its length as the UTF-8 it
+is kept in, up to 96 KiB, is charged to the same pool, and released when the
+open leaves the session's table, by its `CLOSE`, its tree's disconnect or the
+session's end. Where the pool cannot charge it, the `CREATE` or the rename is
+answered `STATUS_INSUFFICIENT_RESOURCES`. An open named pipe is charged a fixed
+**pipe cost**, proposed at 1 KiB and settled by §8's M2, beside the bytes it
+holds, from its `CREATE` until it closes, and is refused the same way.
 
 **One address's sessions hold at most a quarter of the connection-state pool.**
 What the pool is charged for them counts together, whatever the protocol: the

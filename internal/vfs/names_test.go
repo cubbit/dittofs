@@ -815,7 +815,8 @@ func TestARenameBetweenTwoNamesOfOneFileLeavesItsOpensAlone(t *testing.T) {
 // A rename that changes nothing, of a directory or a file onto its own name
 // or of a file onto another of its names, answers each directory's WCC with
 // a Before, equal to its After and to the directory as it was, so a client
-// sees no change (RFC 8881 section 18.26.3).
+// sees no change (RFC 8881 section 18.26.3). Only the last leaves the file a name
+// that is not the one asked for, and says so.
 func TestARenameThatChangesNothingAnswersAnUnchangedWCC(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
@@ -824,16 +825,22 @@ func TestARenameThatChangesNothingAnswersAnUnchangedWCC(t *testing.T) {
 	f := n.create(t, n.admin, root, "file", vfs.CreateRegular)
 	_, err := n.Link(ctx, n.admin, root, []byte("link"), f.Handle)
 	n.must(t, err)
-	for _, c := range []struct{ name, from, to string }{
-		{"a directory onto itself", "dir", "dir"},
-		{"a file onto itself", "file", "file"},
-		{"a file onto its hard link", "file", "link"},
+	for _, c := range []struct {
+		name, from, to string
+		kept           bool
+	}{
+		{"a directory onto itself", "dir", "dir", false},
+		{"a file onto itself", "file", "file", false},
+		{"a file onto its hard link", "file", "link", true},
 	} {
 		was, err := n.GetAttr(ctx, n.admin, root)
 		n.must(t, err)
 		r, err := n.Rename(ctx, n.admin, vfs.Target{H: root}, []byte(c.from), root, []byte(c.to), false)
 		if err != nil {
 			t.Fatalf("rename %s: %v", c.name, err)
+		}
+		if r.Kept != c.kept {
+			t.Errorf("rename %s: Kept is %t, want %t", c.name, r.Kept, c.kept)
 		}
 		for side, w := range map[string]vfs.WCC{"source": r.From, "target": r.To} {
 			if w.Before == nil {

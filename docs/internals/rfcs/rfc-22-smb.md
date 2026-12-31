@@ -2989,17 +2989,17 @@ A Windows file can carry named alternate data streams beside its main content.
   stream's `CREATE` asking `DELETE` is `STATUS_NOT_SUPPORTED`, answered from
   the request before open state is called; without `DELETE` it is answered as
   on any file. `FileDispositionInformation` or `FileDispositionInformationEx`
-  through a stream's open is one `SetAttr` through that open, and the adapter
-  checks no access: the service refuses it as
+  through a stream's open that holds no `DELETE` is refused by the adapter, as
+  on any file. Through one that does it is one `SetAttr` through that open, which
+  the service refuses as
   [RFC 17 §5.4](rfc-17-vfs.md#5.4%20Remove%20and%20rename) says. That
   `ErrInvalid` is answered `STATUS_NOT_SUPPORTED` (§16.5), not as a malformed
   request, since the request is valid and declined, as an open by file ID is
   (§16.3).
 - A named stream is not renamed. `FileRenameInformation` through a stream's
-  open is one `Rename` with that open as `from.Open`, and the adapter checks
-  no access: the service refuses it `ErrAccess` when the open holds no
-  `DELETE`, as on any file, and `ErrInvalid` when it does, answered
-  `STATUS_NOT_SUPPORTED` (§16.5;
+  open that holds no `DELETE` is refused by the adapter, as on any file. Through
+  one that does it is one `Rename` with that open as `from.Open`, which the
+  service refuses `ErrInvalid`, answered `STATUS_NOT_SUPPORTED` (§16.5;
   [RFC 17 §5.4](rfc-17-vfs.md#5.4%20Remove%20and%20rename)). A rename
   target is parsed by the rules above, by the code that parses a `CREATE`'s
   path, so `b::$DATA` is `b`. One whose target
@@ -3228,12 +3228,45 @@ make: a replace of an open target, and a rename or delete of a directory with an
 open inside it.
 
 - `FileRenameInformation` carries a path from the share root, resolved like a
-  `CREATE`'s.
+  `CREATE`'s. `FileLinkInformation` carries one too, with or without a backslash
+  before it: MS-FSA refuses the backslash in a rename alone, and Samba's client
+  sends one in a link.
 - The renaming open needs `DELETE` access, which every other open of the file
   must have shared.
 - With `ReplaceIfExists`, a target that is open by anyone is
   `STATUS_ACCESS_DENIED`; without it, an existing target is
-  `STATUS_OBJECT_NAME_COLLISION`.
+  `STATUS_OBJECT_NAME_COLLISION`. A rename over a directory, and one of a
+  directory over anything, is `STATUS_ACCESS_DENIED` with it.
+
+  > decision: MS-FSA 2.1.5.15.12 lets a directory replace a file, and refuses a
+  > directory as the target; the service, as POSIX has it, does the reverse for an
+  > empty directory. The adapter asks it to replace nothing for a directory, so
+  > both are refused. Overturned by a client that puts a directory in a file's
+  > place in one rename.
+
+  > decision: a rename onto another name of the same file succeeds and changes
+  > nothing with `ReplaceIfExists`, the name the open answers included, and is
+  > `STATUS_OBJECT_NAME_COLLISION` without it, as the service's `Rename` has it.
+  > MS-FSA removes the old name in both. The cost: a client that merges two links
+  > of a file by a rename keeps both names. Overturned by a client seen to rely on
+  > it.
+- A link asks no right of its open. An open of a directory is refused
+  `STATUS_FILE_IS_A_DIRECTORY` before the call, and a file with no name left
+  `STATUS_ACCESS_DENIED` (MS-FSA 2.1.5.15.7).
+
+  > decision: a link to a name that is taken is `STATUS_OBJECT_NAME_COLLISION`
+  > with `ReplaceIfExists` too, where MS-FSA replaces it. The service's `Link`
+  > replaces nothing, and an unlink before it would be a second change in one
+  > request ([RFC 20 §4.3](rfc-20-adapters.md#4.3%20A%20handler%20makes%20at%20most%20one%20mutating%20call)),
+  > which could take the name and give nothing back. Overturned by a client that
+  > sets it.
+
+  > decision: a link of a file marked for deletion succeeds, and so does one
+  > through a named stream's open, where MS-FSA 2.1.5.15.7 refuses both: the
+  > service's `Link` is told of no open. The cost: a file marked for deletion
+  > lives on under the new name after its last close, and a link asked of a
+  > stream names the whole file. Overturned by a client seen to need either
+  > refusal, once `Link` takes the open as `Rename` does.
 - A directory with an open file or directory directly inside it cannot be
   renamed or deleted. RFC 14 refuses it with `ErrShareViolation`
   ([RFC 14 §9.5](rfc-14-open-state.md#9.5%20Open%20children%20refuse%20an%20SMB%20rename%20or%20delete%20of%20their%20directory)),
@@ -4316,7 +4349,8 @@ name, a SID, a principal or a client address
 | §9.5 EA names | Set `Foo`, then `foo` with another value, over SMB: one attribute named `Foo` with the new value. Make `bar` and `BAR` over NFS; set `Bar` empty over SMB: both gone. A list with one name `a*b` changes nothing, answered `STATUS_INVALID_EA_NAME`, and so does a list whose values pass the share's value bound only together, answered `STATUS_EA_TOO_LARGE`. Set an EA through an open of a symlink: `STATUS_EAS_NOT_SUPPORTED`. | a second record per spelling, half a list applied, a bound checked value by value, or an EA stored on a symlink |
 | §12.2 name probe | Query a directory for `readme` where `README` is stored, and for a name access-based enumeration hides. Assert the stored spelling, and the hidden name answered `STATUS_NO_SUCH_FILE` as a missing one; assert both equal what a `*` listing shows. | the asked spelling echoed, or a hidden name disclosed |
 | §12.4 symlink targets | Over NFS, create links to `../a/b` and `/srv/x`; query each over SMB. Assert `..\a\b` with `SYMLINK_FLAG_RELATIVE` set and `\srv\x` with it clear. `CREATE` of a name below each link: `STATUS_STOPPED_ON_SYMLINK` with that link's target; below a file, and below a missing name: `STATUS_OBJECT_PATH_NOT_FOUND`. `SET_REPARSE_POINT` and `DELETE_REPARSE_POINT` on a file: each `STATUS_NOT_SUPPORTED`, and the file unchanged. | targets shown with `/`, or every target marked absolute, or a refused set that changes the file |
-| §13 rename | smbtorture `smb2.rename`, `smb2.sharemode`; rename a directory with a file below it open over NFS. | |
+| §13 rename | smbtorture `smb2.rename`, `smb2.sharemode`; rename a directory with a file below it open over NFS. With `ReplaceIfExists`, rename a file over a directory, and a directory over an empty one and over a file: assert `STATUS_ACCESS_DENIED` and every name kept. | an empty directory replaced, as POSIX has it |
+| §13 link | Link a file to a path with a backslash before it and to one without: assert one file with three names, a size set through one seen through another. Link it to a name that is taken, with `ReplaceIfExists` and without: assert `STATUS_OBJECT_NAME_COLLISION` and the name still the other file's. Link a directory: assert `STATUS_FILE_IS_A_DIRECTORY`. | a link sent as a rename, or a name taken from another file |
 | §14 Witness | **(cluster)** smbtorture `rpc.witness`; drain a node and assert a registered client receives `CLIENT_MOVE` and moves. | |
 | §15 snapshots | smbtorture `smb2.twrp`; Explorer's Previous Versions tab lists and restores a file. With subtree snapshots of two disjoint home directories sharing an ordinal, enumerate at each home and at the share root: assert each lists only the snapshots visible at its path, with no token twice, and a `TWrp` open at each home reaches its own subtree's snapshot. Query `FsVolume` and `FileIdInformation` for one file live and through two snapshots; assert three distinct volume serials and three distinct file ids. | a snapshot reporting the share's volume serial, so a client takes its file for the live one |
 | §3.1 capabilities | Negotiate 2.1, 3.0, 3.0.2 and 3.1.1, each once with every capability bit set in the request and once with none; assert `Capabilities` equals the §3.1 table's column for each dialect, the "if asked" bits clear when the request left them clear. On a continuously available share, a Windows client asks for a persistent handle. | a continuously available share whose clients ask only for durable handles |
@@ -4581,7 +4615,7 @@ A context the table does not list is ignored
 
 | Query | Classes |
 | --- | --- |
-| file | `Basic`, `Standard`, `Internal` (RFC 7's numeric id), `Ea`, `Access`, `Position`, `Mode`, `Alignment`, `All` (its name is the path the `CREATE` named from the share's root, which old clients read, where MS-SMB2 3.3.5.20.1 leaves it empty), `Stream`, `Compression` (always none), `NetworkOpen`, `AttributeTag`, `FullEa`, `Id` (volume serial and the derived 128-bit file id, never the `FileID`: [§9.1](#9.1%20What%20is%20reported); the 128 bits go out little-endian, so the first eight bytes are `Internal`'s id), `NormalizedName` (the path the `CREATE` named, on a case-sensitive share from SMB 3.1.1; `STATUS_NOT_SUPPORTED` elsewhere, since a client may have spelled the path otherwise than it is stored) |
+| file | `Basic`, `Standard`, `Internal` (RFC 7's numeric id), `Ea`, `Access`, `Position`, `Mode`, `Alignment`, `All` (its name is the path the `CREATE` named, or a rename through the open since, from the share's root, which old clients read, where MS-SMB2 3.3.5.20.1 leaves it empty), `Stream`, `Compression` (always none), `NetworkOpen`, `AttributeTag`, `FullEa`, `Id` (volume serial and the derived 128-bit file id, never the `FileID`: [§9.1](#9.1%20What%20is%20reported); the 128 bits go out little-endian, so the first eight bytes are `Internal`'s id), `NormalizedName` (the path the `CREATE` named, or a rename through the open since, on a case-sensitive share from SMB 3.1.1; `STATUS_NOT_SUPPORTED` elsewhere, since a client may have spelled the path otherwise than it is stored) |
 | directory | `Directory`, `FullDirectory`, `BothDirectory` and `IdBothDirectory` (short name empty), `IdFullDirectory`, `Names`, `IdExtdDirectory` |
 | file system | `FsVolume` (serial and object id from `ShareID`, or for a snapshot from the share and its ordinal (§15); label the share name), `FsSize`, `FsFullSize` (the caller's quota where one applies), `FsDevice`, `FsAttribute` (E.2), `FsControl` (quota), `FsObjectId`, `FsSectorSize` (logical 512, physical 4096: a disk that writes 4096 bytes at a time and takes a smaller write) |
 | security | owner, group, DACL, SACL ([§11](#11.%20Security%20descriptors)) |
@@ -4710,8 +4744,8 @@ request that names an open and whose row makes no service call makes one
 | `SET_INFO` `Mode` | `SetAttr` with `WriteThrough` through the open, when write-through changes; otherwise none | write-through applies to the open's later writes (§9.4); the other I/O flags are held with the adapter's open and answered to its own queries |
 | `SET_INFO` `Position` | none | the byte position, held with the adapter's open and answered to its own queries |
 | `SET_INFO` `Disposition`, `DispositionEx` | `SetAttr` with `DeleteOnClose` through the open; for `DispositionEx`, `DeleteNow` and `IgnoreReadOnly` beside it by its flags | §16.3 |
-| `SET_INFO` `Rename` | `Rename` with the open as `from.Open` | |
-| `SET_INFO` `Link` | `Link` | |
+| `SET_INFO` `Rename` | `Rename` with the open as `from.Open` | a directory's replaces nothing (§13) |
+| `SET_INFO` `Link` | `Link` | none for a directory's open (§13) |
 | `SET_INFO` `FullEa` | `ChangeXattrs` | [§9.5](#9.5%20Extended%20attributes) |
 | `SET_INFO` security | `SetAttr` with its ACL set, through the open | the owner, the group and the lists in one call ([§11](#11.%20Security%20descriptors)) |
 | `SET_INFO` quota, `FsControl` | none | refused ([Appendix E.3](#E.3%20Not%20supported)) |

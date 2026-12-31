@@ -2995,8 +2995,8 @@ clearing the disposition through one holding delete access is refused
 on any file. A rename through a named stream's open, which §2.4 otherwise
 counts as its base file's, is refused the same way: `ErrInvalid` when the open
 holds delete access, and `ErrAccess`, from the service's check of the open's
-grant, when it does not; nothing is renamed, since a stream has no entry. The
-adapter checks no access for either
+grant, when it does not; nothing is renamed, since a stream has no entry. SMB's
+adapter refuses an open without delete access first, for either
 ([RFC 22 §12.1](rfc-22-smb.md#12.1%20Streams)).
 
 > decision: a named stream is not deleted on its own. MS-FSA marks only the

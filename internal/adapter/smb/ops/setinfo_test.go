@@ -562,6 +562,7 @@ func TestASetAsksItsRightAndItsLength(t *testing.T) {
 	}{
 		setBasic: {40, writeAttributes}, setDisposition: {1, deleteFile}, setPosition: {8, 0}, setFullEa: {0, writeEAs},
 		setMode: {4, 0}, setAllocation: {8, writeData}, setEndOfFile: {8, writeData}, setDispositionEx: {4, deleteFile},
+		setRename: {20, 0}, setLink: {20, 0}, // a rename asks delete once its target is judged
 	}
 	for class := range setClasses {
 		if _, ok := classes[class]; !ok {
@@ -604,8 +605,6 @@ func TestTheClassesNotSet(t *testing.T) {
 		kind, class uint8
 		want        core.Status
 	}{
-		{"a rename", ofFile, 10, statusNotSupported},
-		{"a link", ofFile, 11, statusNotSupported},
 		{"a pipe", ofFile, 23, statusNotSupported},
 		{"an object ID", ofFile, 29, statusNotSupported},
 		{"a quota class", ofFile, 32, statusNotSupported},
@@ -682,10 +681,16 @@ func TestAnErrorOfASetIsAnswered(t *testing.T) {
 	for class, info := range map[uint8][]byte{
 		setBasic: basicOf(0, 0, 0, 0, hiddenBit), setDisposition: {1}, setDispositionEx: le(uint32(1)),
 		setAllocation: le(uint64(0)), setEndOfFile: le(uint64(0)), setFullEa: eaSet([2]string{"a", "1"}),
+		setRename: nameOf(0, 0, "n"), setLink: nameOf(0, 0, "n"),
 	} {
 		op := vfs.OpSetAttr
-		if class == setFullEa {
+		switch class {
+		case setFullEa:
 			op = vfs.OpChangeXattrs
+		case setRename:
+			op = vfs.OpRename
+		case setLink:
+			op = vfs.OpLink
 		}
 		f.Faults.Fail(op, &vfs.Delay{Cause: vfs.DelayResources})
 		if status := f.sets(t, id, class, info, op); status != statusInsufficientResources {
@@ -739,39 +744,31 @@ func FuzzSetInfo(f *testing.F) {
 			f.Add(kind, class, info[:len(info)/2])
 		}
 	}
-	s := memory.NewTB(f)
-	h, errs := &Handlers{VFS: s}, errorTable()
-	call := s.Admin()
-	call.Caps, call.Session = vfs.SMBCaps, vfs.SessionRef{ID: 1}
-	info := vfs.ClientInfo{Protocol: protocolSMB, Name: []byte("pc"), Recovery: recoverByReconnect}
-	var err error
-	if call.Client, _, err = s.Connect(f.Context(), call, info, &vfstest.Callbacks{}); err != nil {
-		f.Fatal(err)
-	}
-	open := vfs.Attrs{}.WithMode(0o777)
-	// Over SMB the administrator deletes a file only where its directory lets it.
-	if _, err := s.SetAttr(f.Context(), s.Admin(), vfs.Target{H: s.Store.Root}, vfs.AttrChange{Attrs: open}); err != nil {
-		f.Fatal(err)
-	}
+	errs, open := errorTable(), vfs.Attrs{}.WithMode(0o777)
 	makes := [3]vfs.CreateArgs{{Kind: vfs.CreateRegular, Attrs: open}, {Kind: vfs.CreateDir, Attrs: open}, {Kind: vfs.CreateSymlink, Target: []byte("x")}}
 	f.Fuzz(func(t *testing.T, kind, class uint8, info []byte) {
-		const longest = 1 << 20 // the in-memory content holds every byte of a file it extends
-		if len(info) == 0 || class == setEndOfFile && len(info) >= 8 && binary.LittleEndian.Uint64(info)&math.MaxInt64 > longest {
+		const longest = 1 << 20                                        // the in-memory content holds every byte of a file it extends
+		if len(info) == 0 || class == setRename || class == setLink || // FuzzNewName's
+			class == setEndOfFile && len(info) >= 8 && binary.LittleEndian.Uint64(info)&math.MaxInt64 > longest {
 			return
 		}
-		ctx, name := t.Context(), []byte("f")
+		s := memory.NewTB(t) // of this input's own: what one leaves in a store slows the next
+		h, ctx, name := &Handlers{VFS: s}, t.Context(), []byte("f")
+		call := s.Admin()
+		call.Caps, call.Session = vfs.SMBCaps, vfs.SessionRef{ID: 1}
+		client := vfs.ClientInfo{Protocol: protocolSMB, Name: []byte("pc"), Recovery: recoverByReconnect}
+		var err error
+		if call.Client, _, err = s.Connect(ctx, call, client, &vfstest.Callbacks{}); err != nil {
+			t.Fatal(err)
+		}
+		// Over SMB the administrator deletes a file only where its directory lets it.
+		if _, err := s.SetAttr(ctx, s.Admin(), vfs.Target{H: s.Store.Root}, vfs.AttrChange{Attrs: open}); err != nil {
+			t.Fatal(err)
+		}
 		made, err := s.Create(ctx, s.Admin(), s.Store.Root, name, makes[int(kind)%len(makes)])
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer func() {
-			// A set may have made it read-only, which keeps its name, or gone with it.
-			_, _ = s.SetAttr(ctx, s.Admin(), vfs.Target{H: made.Handle}, vfs.AttrChange{Attrs: vfs.Attrs{}.WithFlags(0)})
-			_, unlink := s.Unlink(ctx, s.Admin(), vfs.Target{H: s.Store.Root}, name)
-			if _, rmdir := s.Rmdir(ctx, s.Admin(), vfs.Target{H: s.Store.Root}, name); unlink != nil && rmdir != nil && !errors.Is(rmdir, vfs.ErrNotFound) {
-				t.Fatalf("the file stays: %v, %v", unlink, rmdir)
-			}
-		}()
 		const every = writeData | deleteFile | writeAttributes | writeEAs
 		res, err := s.Open(ctx, call, vfs.OpenRequest{Dir: s.Store.Root, Name: name, Disposition: vfs.OpenExisting, Access: every})
 		if err != nil {

@@ -177,16 +177,17 @@ func (q query) alignment(context.Context) (information, error) {
 	return &wire.FileAlignmentInformation{}, nil
 }
 
-// all answers the classes before it in one, and the path the CREATE named.
+// all answers the classes before it in one, and the path the CREATE named, or
+// the one a rename through the open gave the file since.
 //
 // decision: MS-SMB2 3.3.5.20.1 has a server leave the name empty, where Windows
 // before 10 and Samba answer the path from the share's root, which old clients
 // read. It is that path here. Overturned if a client is found that takes an
 // empty name for a sign of something.
 //
-// ponytail: a path of 32767 UTF-16 code units, the longest a CREATE names,
-// leaves no room for the backslash before it, so its All fails. Refuse such a
-// path at the CREATE if one is ever met.
+// ponytail: a path of 32767 UTF-16 code units, the longest a CREATE or a rename
+// names, leaves no room for the backslash before it, so its All fails. Refuse
+// such a path at both if one is ever met.
 func (q query) all(ctx context.Context) (information, error) {
 	f, i, err := q.file(ctx)
 	if err != nil {
@@ -275,8 +276,8 @@ func (q query) attributeTag(ctx context.Context) (information, error) {
 	return tag, nil
 }
 
-// normalizedName answers the path the CREATE named, on a share that compares
-// names as they are.
+// normalizedName answers the path the CREATE named, or the one a rename through
+// the open gave the file since, on a share that compares names as they are.
 //
 // decision: on a share that folds case the path may spell a name otherwise than
 // it is stored, and MS-FSCC 2.1.5 has a normalized name spelled as stored, so
@@ -286,7 +287,7 @@ func (q query) attributeTag(ctx context.Context) (information, error) {
 // answered as it was sent, though both reach one file. Overturned once the
 // service answers a file's own path.
 //
-// ponytail: a rename since the CREATE is not seen, as Open.Path has it.
+// ponytail: a rename through another open is not seen, as Open.Path has it.
 func (q query) normalizedName(context.Context) (information, error) {
 	if q.s.Tree.Fold == vfs.FoldUpcase {
 		return nil, fmt.Errorf("%w: a normalized name on a share that folds case", core.ErrNotSupported)

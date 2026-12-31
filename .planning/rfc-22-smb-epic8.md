@@ -190,8 +190,9 @@ Sources are RFC 22 sections unless they name another document.
 | R33 | A rename or link target is a path from the share root, resolved as a `CREATE`'s. A rename is one `Rename` with the open as `from.Open`, a link one `Link`. | MUST | §13, App. G | T8.5 |
 | R34 | The renaming open needs `DELETE`, which every other open of the file must have shared. With `ReplaceIfExists` a target open by anyone is `STATUS_ACCESS_DENIED`; without it an existing target is `STATUS_OBJECT_NAME_COLLISION`. | MUST | §13 | T8.5 |
 | R35 | A rename of a directory with an open file or directory directly inside is `STATUS_ACCESS_DENIED`, while the same rename over NFS succeeds; a delete of it is answered by R54. | MUST | §13 | T8.5 |
+| R61 | With `ReplaceIfExists` a rename over a directory, or of one over anything, is `STATUS_ACCESS_DENIED`. A link to a name that is taken is `STATUS_OBJECT_NAME_COLLISION` whatever `ReplaceIfExists` says, one of a directory `STATUS_FILE_IS_A_DIRECTORY`, and one of a file with no name left `STATUS_ACCESS_DENIED`; a link's path may start with a backslash, a rename's not. | MUST | §13 | T8.5 |
 | R36 | The delete run at the last close carries the grant of the open that set it, a `DELETE` granted through the parent and withdrawn since included, and one refused there leaves the file and is counted. | MUST | §13, RFC 14 §9.4, RFC 7 §7.9 | T8.3c, T8.5 |
-| R37 | A rename or disposition through a stream's open that holds `DELETE` is `STATUS_NOT_SUPPORTED` (without it `STATUS_ACCESS_DENIED`), decided by the service; a target that starts with `:` or names a stream is `STATUS_NOT_SUPPORTED` from the request alone, except `b::$DATA`, which is `b`. | MUST | §12.1 | T8.4b, T8.5 |
+| R37 | A rename or disposition through a stream's open that holds `DELETE` is `STATUS_NOT_SUPPORTED`, decided by the service (without it `STATUS_ACCESS_DENIED`, decided by the adapter); a target that starts with `:` or names a stream is `STATUS_NOT_SUPPORTED` from the request alone, except `b::$DATA`, which is `b`. | MUST | §12.1 | T8.4b, T8.5 |
 
 ### 3.5 Listing and case
 
@@ -228,8 +229,9 @@ Sources are RFC 22 sections unless they name another document.
   keeps a name spelled the same everywhere. `decision:` at the function.
 - **D2. Access rights per information class are a pure table in `translate`, checked by the handler
   against the open's grant.** The class is inside the request, so one operation table row cannot carry
-  it; the service still decides every change through the open. A stream's open is left out for rename
-  and disposition: the service refuses those. `decision:` at the table.
+  it; the service still decides every change through the open. A stream's open is checked like any
+  other, and one that holds the right for a rename or a disposition is then refused by the service.
+  `decision:` at the table.
 - **D3. The listing reads pages of `ReadDir` and fits them with `translate.Fit`**, keeping the cursor
   of the last entry sent on the open. Entries hidden or unmatched are skipped before fitting. No
   buffer of unsent entries is kept: they are read again from the cursor. `ponytail:` one `ReadDir`
@@ -557,7 +559,7 @@ internal/adapter/smb/
 
 - **Track:** C. **Depends on:** T2.4, T8.1, T8.3a, T8.3c, T8.4b, E5's `OpenFilesKeepNames`, E7's `CREATE` and
   `CLOSE`, and E6's T6.1 for the loopback row.
-- **Covers:** R6, R8, R19, R26, R28, R33 to R37.
+- **Covers:** R6, R8, R19, R26, R28, R33 to R37, R61.
 - **Deliverables:** `ops/rename.go`: target parsed by the `CREATE` path parser, one `Rename` or `Link`.
 - **Acceptance criteria:**
   - A replace of an open target and a rename of a directory with an open child are refused over SMB;
@@ -585,6 +587,10 @@ internal/adapter/smb/
     ignored on a replace.
   - Rename through an open without `DELETE`: `STATUS_ACCESS_DENIED`, the name unchanged. Catches a
     rename that checks no right.
+  - With `ReplaceIfExists`, a file over a directory and a directory over an empty one:
+    `STATUS_ACCESS_DENIED`, every name kept. Catches an empty directory replaced, as POSIX has it.
+  - Link a directory, and to a name that is taken with `ReplaceIfExists`: `STATUS_FILE_IS_A_DIRECTORY`,
+    `STATUS_OBJECT_NAME_COLLISION`. Catches another status, or the name taken from its file.
   - Fuzz the target. Catches a path escaping the share root.
 - **Rules:** 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13.
 
