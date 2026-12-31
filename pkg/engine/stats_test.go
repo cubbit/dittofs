@@ -132,7 +132,7 @@ func TestStatsReportsRemovalStalled(t *testing.T) {
 	x.failing[f] = false
 	x.mu.Unlock()
 	u.until(t, "f's removal is pruned once the fault clears", func() bool { return u.unpruned(t, f) == 0 })
-	// The loop prunes before it clears the condition, so the clear is waited
+	// The run prunes before it clears the condition, so the clear is waited
 	// for rather than read once.
 	u.until(t, "removal_stalled clears once the removal finishes", func() bool {
 		_, ok := shareCondition(u.e.Stats(), u.share.ID, "removal_stalled", f)
@@ -379,11 +379,15 @@ func TestStatsClearsRemovalStalledOnAdvance(t *testing.T) {
 	// passed on the clock left still.
 	before := u.e.Stats().RemovalRuns
 	u.fault(t, removalSet(2, 0, errInjected))
-	eventually(t, "the removal loop waits on its backoff", func() bool { return u.e.LoopParked(u.share.ID) })
-	u.clock.Advance(time.Second)
+	eventually(t, "the removal work waits on its backoff", func() bool {
+		return u.e.LoopParked(u.share.ID)
+	})
+	u.clock.Advance(time.Minute)
 	eventually(t, "an advanced run and a failed one after it", func() bool {
 		st := u.e.Stats().RemovalRuns
-		return st["advanced"] == before["advanced"]+1 && st["error"] == before["error"]+1
+
+		return u.e.LoopParked(u.share.ID) &&
+			st["advanced"] == before["advanced"]+1 && st["error"] == before["error"]+1
 	})
 	if _, ok := shareCondition(u.e.Stats(), u.share.ID, "removal_stalled", f); ok {
 		t.Error("removal_stalled still raised after a run that advanced")
@@ -391,13 +395,13 @@ func TestStatsClearsRemovalStalledOnAdvance(t *testing.T) {
 }
 
 // A stalled removal whose share is dropped while its phase 2 runs clears
-// removal_stalled when the run returns.
+// removal_stalled: the drop waits for the run, then ends the removal.
 func TestStatsClearsRemovalStalledOnDrop(t *testing.T) {
 	var f entity.FileID
 	var hold atomic.Bool
 	entered, open := make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	u := newUnit(t, onResume(func(ctx context.Context, next engine.Content, s entity.ShareID, file entity.FileID) (bool, error) {
+	u := newUnit(t, onResume(func(ctx context.Context, next heldResume, s entity.ShareID, file entity.FileID) (bool, error) {
 		if file != f {
 			return next.Resume(ctx, s, file)
 		}
@@ -428,14 +432,24 @@ func TestStatsClearsRemovalStalledOnDrop(t *testing.T) {
 			return false
 		}
 	})
-	if err := u.e.DropShare(t.Context(), u.rec, u.share.ID); err != nil {
+
+	joined := joinOf(u.e, "a removal batch")
+	done := make(chan error, 1)
+
+	go func() {
+		done <- u.e.DropShare(t.Context(), u.rec, u.share.ID)
+	}()
+
+	reached(t, joined, done)
+	close(open)
+
+	if err := returned(t, "the drop", done); err != nil {
 		t.Fatal(err)
 	}
-	close(open)
-	u.until(t, "removal_stalled cleared once the dropped share's run returned", func() bool {
-		_, ok := shareCondition(u.e.Stats(), u.share.ID, "removal_stalled", f)
-		return !ok
-	})
+
+	if _, ok := shareCondition(u.e.Stats(), u.share.ID, "removal_stalled", f); ok {
+		t.Error("removal_stalled still raised once the share is dropped")
+	}
 }
 
 // errorType is the one interface a returned value may hold.
@@ -633,13 +647,13 @@ func TestStatsReportsRemovalsPending(t *testing.T) {
 	}
 }
 
-// A removal whose phase 2 is running is still pending: the loop takes it off
-// its list while it runs, and Stats must not read it as done.
+// A removal whose phase 2 is running is still pending: its run takes it off
+// the list only once pruned, and Stats must not read it as done.
 func TestStatsCountsTheRunningRemoval(t *testing.T) {
 	var f entity.FileID
 	entered, open := make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	u := newUnit(t, onResume(func(ctx context.Context, next engine.Content, s entity.ShareID, file entity.FileID) (bool, error) {
+	u := newUnit(t, onResume(func(ctx context.Context, next heldResume, s entity.ShareID, file entity.FileID) (bool, error) {
 		if file == f {
 			once.Do(func() { close(entered) })
 			<-open

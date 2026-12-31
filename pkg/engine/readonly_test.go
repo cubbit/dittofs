@@ -85,13 +85,15 @@ func TestARemovalAReadOnlyJournalUndidFails(t *testing.T) {
 			if u.e.GuardHeld(f) {
 				t.Error("the guard is still held")
 			}
+
+			u.wantSlots(t, "the journal undid the removal", 0)
 		})
 	}
 }
 
 // A truncate whose record the journal synced before it turned read-only is
 // past its journal step, so it does not fail (RFC 8 §8.1): it answers
-// retry-later, its guard held for the loop's retry, and a read is served to
+// retry-later, its guard held for the queue's retry, and a read is served to
 // the truncated size, with no loss.
 func TestATruncateSyncedBeforeTheJournalTurnedReadOnlyIsRetried(t *testing.T) {
 	for _, cause := range []error{syscall.EIO, fmt.Errorf("write segment: %w", syscall.EROFS)} {
@@ -297,7 +299,7 @@ func TestTheGroupCommitReadsTheStateAfterTheSync(t *testing.T) {
 	}
 }
 
-// A release retried from the loop that the journal then undid, turning
+// A release retried from the queue that the journal then undid, turning
 // read-only, fails: its channel yields ErrUnavailable and the guard is
 // released.
 func TestARetriedReleaseAReadOnlyJournalUndidFails(t *testing.T) {

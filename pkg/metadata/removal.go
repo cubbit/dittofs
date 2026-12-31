@@ -74,37 +74,88 @@ func removalKeys(share entity.ShareID, file entity.FileID, m entity.Removal) [][
 // yet pruned, for a primary's recovery after a crash, from that shard's range
 // of the unfinished-removal index: one key per removal, whatever the share's
 // size, in pages, each with its record read in the page's own snapshot.
-// Recovery resumes phase 2 of each not done and the prune of each done. An
-// entry whose record is missing or unreadable ends the listing with an error:
-// the prune deletes both in one transaction, so none is expected.
+// Recovery resumes phase 2 of each not done and the prune of each done.
+//
+// An entry whose record is missing or does not decode is listed with its
+// error, its File and Version set, and the listing goes on, so one file's bad
+// record hides no other file's removals (the prune deletes a record and its
+// entry in one transaction, so none is expected). Any other error names no
+// file and ends the listing.
 func (c Content) UnfinishedRemovals(
 	ctx context.Context,
 	share entity.ShareID,
 	shard uint64,
 ) iter.Seq2[UnfinishedRemoval, error] {
 	prefix := keys.Uint64(shareKey(share, keys.SRr), shard)
-
-	return pages(
+	listing := pages(
 		ctx,
 		c.s.kv,
 		prefix,
 		nil,
-		func(r kv.Reader, row kv.KeyValue) (UnfinishedRemoval, error) {
-			file, v, err := readRemovalIndexEntry(row.Key[len(prefix):])
-			if err != nil {
-				return UnfinishedRemoval{}, err
-			}
-
-			b, err := r.Get(removalKey(share, file, v))
-			if err != nil {
-				return UnfinishedRemoval{}, err
-			}
-
-			m, err := decodeRemoval(v, b)
-
-			return UnfinishedRemoval{File: file, Version: v, Removal: m}, err
+		func(r kv.Reader, row kv.KeyValue) (removalEntry, error) {
+			return readRemovalEntry(r, share, row.Key[len(prefix):])
 		},
 	)
+
+	return func(yield func(UnfinishedRemoval, error) bool) {
+		for e, err := range listing {
+			if err != nil {
+				yield(UnfinishedRemoval{}, err)
+
+				return
+			}
+
+			if !yield(e.removal, e.bad) {
+				return
+			}
+		}
+	}
+}
+
+// removalEntry is one entry of the unfinished-removal index with its record,
+// or why the record cannot be read.
+type removalEntry struct {
+	removal UnfinishedRemoval
+	bad     error
+}
+
+// readRemovalEntry is the entry whose index key ends in suffix. Its error is
+// one that ends the listing: a key that does not decode names no file to
+// blame, and a store that fails a read says nothing of the record.
+func readRemovalEntry(r kv.Reader, share entity.ShareID, suffix []byte) (removalEntry, error) {
+	file, v, err := readRemovalIndexEntry(suffix)
+	if err != nil {
+		return removalEntry{}, err
+	}
+
+	e := removalEntry{
+		removal: UnfinishedRemoval{
+			File:    file,
+			Version: v,
+		},
+	}
+
+	b, err := r.Get(removalKey(share, file, v))
+	if errors.Is(err, kv.ErrNotFound) {
+		e.bad = err
+
+		return e, nil
+	}
+
+	if err != nil {
+		return removalEntry{}, err
+	}
+
+	m, err := decodeRemoval(v, b)
+	if err != nil {
+		e.bad = err
+
+		return e, nil
+	}
+
+	e.removal.Removal = m
+
+	return e, nil
 }
 
 // readRemovalIndexEntry is the file and version an unfinished-removal
@@ -691,12 +742,23 @@ const batchItemKeys = 10
 // whether a batch committed before err: a run cut short that still moved a
 // cursor.
 //
+// held names the clone whose source the caller holds, by the version of its
+// removal, zero for none. A clone not done of any other version is refused with
+// ErrCloneNotHeld before its first batch, those of the removals older than it
+// kept: its source may have been released since, and a batch would copy
+// whatever took its place.
+//
 // ponytail: nothing moves to history, because no snapshot cut is recorded
 // yet, so a dropped ref is dated by nothing and an overwrite record is
 // dropped whole with the batch that reaches its start, not narrowed for the
 // next batch to date by. Date and move what a live cut sees here when cuts
 // land.
-func (c Content) Resume(ctx context.Context, share entity.ShareID, file entity.FileID) (advanced bool, err error) {
+func (c Content) Resume(
+	ctx context.Context,
+	share entity.ShareID,
+	file entity.FileID,
+	held entity.JournalVersion,
+) (advanced bool, err error) {
 	for {
 		// A batch that never lands, as under a store that drops its writes,
 		// leaves more set forever: the loop stops on cancel regardless.
@@ -714,7 +776,7 @@ func (c Content) Resume(ctx context.Context, share entity.ShareID, file entity.F
 				tx.Freeing()
 			}
 			lost = lost[:0] // an attempt the store retries carries its refs again
-			more, err = c.s.resumeBatch(tx, share, file, &lost)
+			more, err = c.s.resumeBatch(tx, share, file, held, &lost)
 			return err
 		})
 		if err != nil {
@@ -772,13 +834,23 @@ func (c Content) nextFrees(ctx context.Context, share entity.ShareID, file entit
 
 // resumeBatch runs one batch of the oldest removal not done, reporting
 // whether any removal is left. A clone's batch appends to lost each
-// destination extent it carries as Lost from a source ref with no chunk.
-func (s *Store) resumeBatch(tx kv.Txn, share entity.ShareID, file entity.FileID, lost *[]entity.Extent) (bool, error) {
+// destination extent it carries as Lost from a source ref with no chunk. A
+// clone but the one at held is refused with ErrCloneNotHeld.
+func (s *Store) resumeBatch(
+	tx kv.Txn,
+	share entity.ShareID,
+	file entity.FileID,
+	held entity.JournalVersion,
+	lost *[]entity.Extent,
+) (bool, error) {
 	ms, err := masksOf(tx, share, file)
 	if err != nil || len(ms) == 0 {
 		return false, err
 	}
 	m := ms[0]
+	if m.Kind == entity.RemoveClone && m.Version != held {
+		return false, entity.ErrCloneNotHeld
+	}
 	if _, err := tx.Get(removalKey(share, file, m.Version)); err != nil {
 		return false, err // tracked: two runners of one removal serialise
 	}

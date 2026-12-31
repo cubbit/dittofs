@@ -59,6 +59,7 @@ type workRig struct {
 	onRebuild func(entity.ShardID)
 	onRun     func()
 	onDropped func()
+	removeErr error // what the store's Remove answers, when set
 }
 
 // workBubble runs f in a bubble over a store of n shares, its engine built and
@@ -95,6 +96,7 @@ func workBubble(t *testing.T, n int, f func(t *testing.T, r *workRig)) {
 				return r.dog.Loop(loop)
 			}
 			d.Logger = slog.New(r.logs)
+			onRemove(r.remove)(d)
 		})
 
 		r.e.OnWorkTenant(r.sending)
@@ -139,6 +141,23 @@ func (r *workRig) set(f func()) {
 	defer r.mu.Unlock()
 
 	f()
+}
+
+// remove passes a removal on to the store, unless the test has it fail.
+func (r *workRig) remove(
+	ctx context.Context,
+	next engine.Existence,
+	share entity.ShareID,
+	file entity.FileID,
+	epoch uint64,
+	op metadata.RemoveOp,
+	pending []metadata.PendingOp,
+) error {
+	if err := hookOf(r, &r.removeErr); err != nil {
+		return err
+	}
+
+	return next.Remove(ctx, share, file, epoch, op, pending, nil)
 }
 
 func (r *workRig) sending(
@@ -638,15 +657,23 @@ func TestTheFirstShareBoundStartsTheScheduler(t *testing.T) {
 }
 
 // changedRetry is the settings of the bubble's engine with other retry bounds,
-// and the tenant every share is then sent as.
-func changedRetry() (engine.Settings, workqueue.Tenant) {
+// and the tenant every share is then sent to each source as: a removal waits at
+// most 10 s between two tries.
+func changedRetry() (engine.Settings, map[string]workqueue.Tenant) {
 	s := enginetest.Settings
 	s.OffloadRetryMin, s.OffloadRetryMax = 2*time.Second, 2*time.Minute
 
-	return s, workqueue.Tenant{
-		Weight:     1,
-		BackoffMin: s.OffloadRetryMin,
-		BackoffMax: s.OffloadRetryMax,
+	return s, map[string]workqueue.Tenant{
+		offloadSource: {
+			Weight:     1,
+			BackoffMin: s.OffloadRetryMin,
+			BackoffMax: s.OffloadRetryMax,
+		},
+		removalSource: {
+			Weight:     1,
+			BackoffMin: s.OffloadRetryMin,
+			BackoffMax: 10 * time.Second,
+		},
 	}
 }
 
@@ -816,8 +843,8 @@ func TestApplySendsNewRetryBoundsOnce(t *testing.T) {
 		}
 
 		for _, s := range sends {
-			if s.tenant != want {
-				t.Errorf("sent %+v to %s, want %+v", s.tenant, s.source, want)
+			if s.tenant != want[s.source] {
+				t.Errorf("sent %+v to %s, want %+v", s.tenant, s.source, want[s.source])
 			}
 		}
 
@@ -905,9 +932,9 @@ func TestAnApplyDuringABindsAddReachesItsShare(t *testing.T) {
 				}
 
 				for _, source := range []string{offloadSource, removalSource} {
-					if last[source] != want {
+					if last[source] != want[source] {
 						t.Errorf("the last send to %s was %+v, want %+v",
-							source, last[source], want)
+							source, last[source], want[source])
 					}
 				}
 			})
@@ -1374,7 +1401,7 @@ func TestAHalfAddedShareFollowsApply(t *testing.T) {
 		sent := workSend{
 			source: offloadSource,
 			shard:  s.Shard,
-			tenant: want,
+			tenant: want[offloadSource],
 		}
 		if got := forShare(r.taken(), s); !slices.Equal(got, []workSend{sent}) {
 			t.Errorf("Apply sent the half-added share %v, want only %v", got, sent)
@@ -1388,7 +1415,7 @@ func TestAHalfAddedShareFollowsApply(t *testing.T) {
 			t.Fatalf("the second Bind = %v", err)
 		}
 
-		sent.source = removalSource
+		sent.source, sent.tenant = removalSource, want[removalSource]
 		if got := r.taken(); !slices.Equal(got, []workSend{sent}) {
 			t.Errorf("the second Bind sent %v, want only %v", got, sent)
 		}
@@ -2586,7 +2613,7 @@ func TestPressureLowersTheOffloadRetryCap(t *testing.T) {
 			r.taken()
 
 			settings, normal := changedRetry()
-			pressed := normal
+			pressed := normal[offloadSource]
 			pressed.BackoffMax = settings.OffloadRetryMaxPressure
 
 			if err := r.e.Apply(settings); err != nil {
@@ -2595,7 +2622,7 @@ func TestPressureLowersTheOffloadRetryCap(t *testing.T) {
 
 			want := []workSend{
 				{source: offloadSource, shard: s.Shard, tenant: pressed},
-				{source: removalSource, shard: s.Shard, tenant: normal},
+				{source: removalSource, shard: s.Shard, tenant: normal[removalSource]},
 			}
 			if got := r.taken(); !slices.Equal(got, want) {
 				t.Errorf("Apply sent %+v, want %+v", got, want)
@@ -2621,7 +2648,7 @@ func TestPressureLowersTheOffloadRetryCap(t *testing.T) {
 
 			want := map[string]time.Duration{
 				offloadSource: low,
-				removalSource: high,
+				removalSource: 10 * time.Second,
 			}
 			if !maps.Equal(got, want) {
 				t.Errorf("the new share was sent the caps %v, want %v", got, want)

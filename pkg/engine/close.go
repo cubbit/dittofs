@@ -111,8 +111,9 @@ func (b *stopBound) join(done <-chan struct{}, what string) bool {
 // journals, it answers that one's result, an error of a close included.
 //
 // Close runs after the filesystem service has stopped (RFC 8 §2.5), so no
-// content call is in flight when it begins; one that draws a version or
-// admits a clone at that moment is outside its contract.
+// content call is in flight when it begins; one that draws a version at that
+// moment is outside its contract. A Clone call still in its step 1 once the
+// clones are joined starts none, and answers that the engine is closed.
 //
 // decision: Close calls no Done for a write it leaves uncommitted (a file a
 // removal guards, the pending existence of a read-only journal): the
@@ -318,14 +319,13 @@ func (e *Engine) stopRetries(b *stopBound) error {
 // stopWork stops the background work that takes journal versions or holds a
 // journal open: each journal's work scheduler, whose loop leaves the watchdog
 // only once its last run has ended, so a run that never returns fails liveness,
-// cancelling its age tick, which joinAgeTicks joins, each journal's removal
-// loop, which refuses new dispatch, cancels the batch in flight and ends the
-// items left, the capacity refusals' share passes, which it cancels and joins
-// so none syncs a share's files after the last group commit, and the goroutines
-// of the clones admitted before Close and of the rebuilt clones still waiting
-// for their source's shard (RFC 8 §2.5 step 2), and the fills of fetched bytes
-// still in flight, which it refuses from then on. A clone whose phase 1 was cut
-// short stays in its file's entry for the next start to rebuild.
+// whose age tick it cancels, for joinAgeTicks to join, and whose removal work
+// left it then ends, the capacity refusals' share passes, which it cancels and
+// joins so none syncs a share's files after the last group commit, the
+// goroutines of the clones admitted before Close (RFC 8 §2.5 step 2), and the
+// fills of fetched bytes still in flight, both refused from then on. A
+// clone whose phase 1 was cut short stays in its file's entry for the next
+// start to rebuild.
 func (e *Engine) stopWork(b *stopBound) error {
 	e.gcMu.Lock()
 	gcs := slices.Collect(maps.Values(e.gcs))
@@ -337,20 +337,16 @@ func (e *Engine) stopWork(b *stopBound) error {
 		}
 	}
 
-	for _, g := range gcs {
-		if !g.removals.halt(b) {
-			return stuck("a removal loop")
-		}
-	}
-
 	if err := e.stopPasses(b); err != nil {
 		return err
 	}
 
+	e.cloning.shut()
+
 	cloned := make(chan struct{})
 
 	go func() {
-		e.cloning.Wait()
+		_ = e.cloning.wait(context.Background(), nil) // a nil stop ends only when the clones have
 		close(cloned)
 	}()
 

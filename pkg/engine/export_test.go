@@ -534,24 +534,43 @@ func (e *Engine) SetCloneRemovalHook(h cloneRemovalFunc) {
 	e.cloneRemoval = h
 }
 
-// LoopSteps is the count of items the share's journal's removal loop ran.
+// LoopSteps is the count of obligations the runs of the share's journal's
+// removal source ran and of the runs that worked on a file's removals.
 func (e *Engine) LoopSteps(s entity.ShareID) int64 {
 	b, err := e.bindingOf(s)
 	if err != nil {
 		return 0
 	}
-	return b.gc.removals.steps.Load()
+
+	q := b.gc.queue
+	if q == nil {
+		return 0
+	}
+
+	n := q.removals.steps.Load()
+	q.removalsQuiet()
+
+	return n
 }
 
-// LoopParked reports whether the share's journal's removal loop waits with
-// every queued item's backoff armed on the clock, so one Advance past it runs
-// the first due.
+// LoopParked reports whether the share's journal's removal source has nothing
+// running or due, so one Advance past a backoff runs the first due.
 func (e *Engine) LoopParked(s entity.ShareID) bool {
 	b, err := e.bindingOf(s)
 	if err != nil {
 		return false
 	}
-	return b.gc.removals.parked.Load()
+
+	return b.gc.queue.removalsQuiet()
+}
+
+// KeptOfClone is how many extents the clone running into dst keeps as copied,
+// for a caller on the goroutine that copies it.
+func (e *Engine) KeptOfClone(dst entity.FileID) int {
+	fe := e.files.lockOf(dst)
+	defer e.files.unlock(dst, fe)
+
+	return len(fe.running().kept)
 }
 
 // Registrations is the count of f's source and destination registrations.
@@ -638,12 +657,6 @@ func (e *Engine) SharePassesStarted() int64 {
 	return e.passing.started.Load()
 }
 
-// OnRemovalArm sets f to run each time the removal loop, having read the
-// clock and found an item's backoff not passed, is about to arm its timer.
-func (e *Engine) OnRemovalArm(f func()) {
-	e.removalArm.Store(&f)
-}
-
 // OnSharePass sets f to run when a share pass has started and before its
 // sync begins: a refusal that arrives while f blocks joins the pass.
 func (e *Engine) OnSharePass(f func()) {
@@ -726,41 +739,110 @@ func (e *Engine) GuardTaken(f entity.FileID) bool {
 	return fe.guardDone != nil
 }
 
-// RemovalStalled reports whether f has an item removal_stalled on a loop.
+// removalsQuiet reports whether the removal source runs nothing and has
+// nothing due. As idleOrNext, it wakes the dispatcher for what is due.
+func (q *journalQueue) removalsQuiet() bool {
+	if q == nil {
+		return true
+	}
+
+	for _, st := range q.sched.Stats(q.sources[removalWork].id) {
+		if st.Pending > 0 || st.Runs > 0 {
+			if q.removals.steps.Load() > 0 {
+				q.sched.Start()
+			}
+
+			return false
+		}
+	}
+
+	return true
+}
+
+// listed is the count of obligations listed and of files with removals listed,
+// and whether f has any that is removal_stalled.
+func (q *journalQueue) listed(f entity.FileID) (n int, stalled bool) {
+	if q == nil {
+		return 0, false
+	}
+
+	q.removals.mu.Lock()
+	defer q.removals.mu.Unlock()
+
+	for _, list := range q.removals.lists {
+		n += len(list.obligations)
+
+		if len(list.removals) > 0 || list.bad != nil {
+			n++
+		}
+
+		if list.f != f {
+			continue
+		}
+
+		stalled = list.stalled || slices.ContainsFunc(list.obligations, func(o *obligation) bool {
+			return o.stalled
+		})
+	}
+
+	return n, stalled
+}
+
+// RemovalStalled reports whether f has removal work that is removal_stalled.
 func (e *Engine) RemovalStalled(f entity.FileID) bool {
 	e.gcMu.Lock()
 	defer e.gcMu.Unlock()
+
 	for _, g := range e.gcs {
-		if g.removals.stalledOn(f) {
+		if _, stalled := g.queue.listed(f); stalled {
 			return true
 		}
 	}
+
 	return false
 }
 
-// RemovalsPending is the items on every loop, pending's count: unlike
-// engine_removals_pending, it leaves out the running item and the held ones.
+// RemovalsPending is the obligations listed and the files with removals
+// listed: unlike engine_removals_pending, it counts a file once.
 func (e *Engine) RemovalsPending() int {
 	e.gcMu.Lock()
 	defer e.gcMu.Unlock()
+
 	n := 0
+
 	for _, g := range e.gcs {
-		k, _ := g.removals.pending()
+		k, _ := g.queue.listed(entity.FileID{})
 		n += k
 	}
+
 	return n
 }
 
-// StopRemovalLoops ends every journal's removal loop, as Close's stop of
-// the work queue does before its last group commit, and leaves the group
-// commits running.
-func (e *Engine) StopRemovalLoops() {
+// WakeQueues has every journal's work queue look at the clock, once it has run
+// its first removal: a test's scheduler timers stand still (see apartClock).
+// It answers whether no removal of any of them runs or is due.
+func (e *Engine) WakeQueues() (quiet bool) {
+	e.gcMu.Lock()
+	defer e.gcMu.Unlock()
+
+	quiet = true
+
+	for _, g := range e.gcs {
+		quiet = g.queue.removalsQuiet() && quiet
+	}
+
+	return quiet
+}
+
+// StopRemovalWork ends every journal's work queue and removal work, as Close
+// does before its last group commit, and leaves the group commits running.
+func (e *Engine) StopRemovalWork() {
 	e.gcMu.Lock()
 	gs := slices.Collect(maps.Values(e.gcs))
 	e.gcMu.Unlock()
 
 	for _, g := range gs {
-		g.removals.halt(nil)
+		g.queue.stop(nil)
 	}
 }
 
@@ -785,10 +867,10 @@ func (e *Engine) StageGrow(s entity.ShareID, f entity.FileID, size int64) error 
 // The calls below are what Close and Drop will run once built; until then
 // only tests call them, so they live here rather than in the engine.
 
-// HoldRemovalLoop builds j's group commit and removal loop as the first Start
-// would, and runs the group commit but not the loop, so what Start posts to
-// the loop stays on it, counted by RemovalsPending. The function returned
-// starts the loop, once.
+// HoldRemovalLoop builds j's group commit and work scheduler as the first Start
+// would, and runs the group commit but not the scheduler, so what Start posts
+// stays there, counted by RemovalsPending. The function returned starts it,
+// once.
 //
 // It copies how groupCommitFor assembles a group commit, so the two must
 // change together: a field groupCommitFor sets that this does not leaves the
@@ -807,8 +889,8 @@ func (e *Engine) HoldRemovalLoop(j Journal) (run func()) {
 		done:     make(chan struct{}),
 	}
 	g.ctx, g.cancel = context.WithCancel(withRetryingOwner(context.Background()))
-	g.removals = newRemovalLoop(e)
 	g.queue = newJournalQueue(e, "held")
+	g.queue.claimed = true // Start leaves the scheduler to run
 
 	if e.gcs == nil {
 		e.gcs = map[Journal]*groupCommit{}
@@ -822,9 +904,25 @@ func (e *Engine) HoldRemovalLoop(j Journal) (run func()) {
 
 	return func() {
 		once.Do(func() {
-			go g.removals.run()
+			g.queue.sched.Start()
 		})
 	}
+}
+
+// HoldAgeTick stands an age tick not yet returned in j's queue, so Close waits
+// for it, its closed state set and the retry of refused journals not yet
+// cancelled. The function returned ends the tick, once.
+func (e *Engine) HoldAgeTick(j Journal) (end func()) {
+	q := e.queueOf(j)
+	ticking := make(chan struct{})
+
+	q.mu.Lock()
+	q.ticking = ticking
+	q.mu.Unlock()
+
+	return sync.OnceFunc(func() {
+		close(ticking)
+	})
 }
 
 // LifecycleMutexFree reports whether the lifecycle mutex is free now, for a
@@ -839,9 +937,11 @@ func (e *Engine) LifecycleMutexFree() bool {
 	return true
 }
 
-// CloseGroupCommits stops every journal's group commit and its removal loop
+// CloseGroupCommits stops every journal's group commit and its work queue
 // and joins their goroutines, without the rest of Close: a batch in flight
-// has its context cancelled, and no batch starts after it.
+// has its context cancelled, and no batch starts after it. As in Close, the
+// goroutines of the clones end between the two: one whose caller left still
+// uses its journal's queue.
 func (e *Engine) CloseGroupCommits() {
 	e.gcMu.Lock()
 	e.gcsClosed = true
@@ -850,9 +950,14 @@ func (e *Engine) CloseGroupCommits() {
 
 	for _, g := range gs {
 		g.queue.stop(nil)
+	}
+
+	e.cloning.shut()
+	_ = e.cloning.wait(context.Background(), nil)
+
+	for _, g := range gs {
 		g.queue.joinTick(nil)
 		g.halt(nil)
-		g.removals.halt(nil)
 
 		// A stopped group commit has no scheduler to add a share to.
 		e.gcMu.Lock()
@@ -1001,14 +1106,21 @@ func (e *Engine) CommitAll(ctx context.Context, j Journal) error {
 	}
 }
 
-// DropShare takes share s's files off the due set of journal j and its
-// items off the journal's removal loop, ending each, as Drop does, and
-// returns once no batch is in flight there, so none of them is committed
-// after.
+// DropShare takes share s's files off the due set of journal j and ends
+// its removal work, as Drop does, and returns once no batch is in flight there,
+// so none of them is committed after.
 func (e *Engine) DropShare(ctx context.Context, j Journal, s entity.ShareID) error {
 	g := e.groupCommitFor(j, marks{})
 
-	g.removals.dropShare(s)
+	if b := e.table()[s]; b != nil {
+		g.queue.drop(b)
+
+		if err := g.queue.joinRemovals(ctx, b); err != nil {
+			return err
+		}
+
+		g.queue.dropRemovals(b)
+	}
 
 	_, err := g.takeDue(ctx, s)
 
@@ -1073,15 +1185,16 @@ func (e *Engine) FenceBusy() (outstanding int64, failing bool) {
 	return e.fence.outstanding.Load(), e.fence.failing.Load() > 0
 }
 
-// EnqueueHeld posts an item on share s's removal loop that calls run, which
-// the test holds, and then ends; end is called if the loop ends first.
+// EnqueueHeld lists an obligation of share s, on a file of its own, that
+// calls run, which the test holds, and then ends; end is called if the lists
+// end first.
 func (e *Engine) EnqueueHeld(s entity.ShareID, run func(ctx context.Context), end func()) error {
 	b, err := e.bindingOf(s)
 	if err != nil {
 		return err
 	}
 
-	b.gc.removals.enqueue(&loopItem{
+	b.gc.queue.addObligation(&obligation{
 		b:    b,
 		f:    entity.NewFileID(),
 		kind: entity.RemoveTruncate,
@@ -1095,6 +1208,9 @@ func (e *Engine) EnqueueHeld(s entity.ShareID, run func(ctx context.Context), en
 
 	return nil
 }
+
+// RemovalRuns is the runs a journal's removal source has at once.
+const RemovalRuns = removalConcurrency
 
 // StopBoundDefault is the stop bound of a Close whose context has no
 // deadline.
@@ -1145,10 +1261,9 @@ func (e *Engine) LifecycleLockFree() bool {
 	return true
 }
 
-// EnqueueKind posts an item of kind for file f on share s's removal loop, even
-// when the share refuses calls, that calls run and then finishes, or, with
-// retry, asks to run again; end is called if the item is ended before it
-// finished.
+// EnqueueKind lists an obligation of kind for file f of share s, even when the
+// share refuses calls, that calls run and then finishes, or, with retry, asks
+// to run again; end is called if it is ended before it finished.
 func (e *Engine) EnqueueKind(
 	s entity.ShareID,
 	f entity.FileID,
@@ -1159,7 +1274,7 @@ func (e *Engine) EnqueueKind(
 ) {
 	b := e.table()[s]
 
-	b.gc.removals.enqueue(&loopItem{
+	b.gc.queue.addObligation(&obligation{
 		b:    b,
 		f:    f,
 		kind: kind,
@@ -1173,6 +1288,26 @@ func (e *Engine) EnqueueKind(
 			return itemDone
 		},
 		end: end,
+	})
+}
+
+// EnqueueAnswer queues an obligation of file f in share s's removal work; run
+// says whether it is to be retried.
+func (e *Engine) EnqueueAnswer(s entity.ShareID, f entity.FileID, run func() bool) {
+	b := e.table()[s]
+
+	b.gc.queue.addObligation(&obligation{
+		b:    b,
+		f:    f,
+		kind: entity.RemoveTruncate,
+		run: func(context.Context) answer {
+			if run() {
+				return itemRetry
+			}
+
+			return itemDone
+		},
+		end: func() {},
 	})
 }
 
@@ -1311,4 +1446,63 @@ func (e *Engine) SalvageRefused() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.salvageRefused
+}
+
+// SlotsInUse is the removals holding in-memory work, of every journal.
+func (e *Engine) SlotsInUse() int {
+	return e.WatchSlots()()
+}
+
+// HoldRemovalLists holds the lock of every journal's removal lists, and
+// answers what lets go of it.
+func (e *Engine) HoldRemovalLists() (release func()) {
+	e.gcMu.Lock()
+	defer e.gcMu.Unlock()
+
+	var held []*removalLists
+
+	for _, g := range e.gcs {
+		if g.queue != nil {
+			g.queue.removals.mu.Lock()
+			held = append(held, g.queue.removals)
+		}
+	}
+
+	return func() {
+		for _, l := range held {
+			l.mu.Unlock()
+		}
+	}
+}
+
+// RemovalListsWaiting is the callers waiting for a removal lists' lock now.
+func (e *Engine) RemovalListsWaiting() int64 {
+	return e.queueWaits.waiting.Load()
+}
+
+// WatchSlots answers SlotsInUse over the journals of now, whose count can
+// then be read once Close let go of them.
+func (e *Engine) WatchSlots() func() int {
+	e.gcMu.Lock()
+	defer e.gcMu.Unlock()
+
+	var lists []*removalLists
+
+	for _, g := range e.gcs {
+		if g.queue != nil {
+			lists = append(lists, g.queue.removals)
+		}
+	}
+
+	return func() int {
+		n := 0
+
+		for _, l := range lists {
+			l.mu.Lock()
+			n += l.slots
+			l.mu.Unlock()
+		}
+
+		return n
+	}
 }
