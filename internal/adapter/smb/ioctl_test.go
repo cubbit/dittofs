@@ -26,8 +26,8 @@ const (
 	statusFsDriverRequired = 0xC000019C
 )
 
-// connected is SMB over the server's own stages, with every request's level
-// raised to what a client that signed in and connected a tree reaches.
+// connected is SMB over the server's own stages, with every request on a tree
+// with no file open, as of a client that signed in and connected one.
 // Withdraw it, and sign in, once a client can.
 type connected struct{ core.Protocol }
 
@@ -43,6 +43,8 @@ func (r connectedRouter) Route(h core.Header, prev *core.Request) (*core.OpTable
 	t, q, err := r.Router.Route(h, prev)
 	if q != nil {
 		q.Level = core.NeedsTree
+		s := q.State.(*protocol.State)
+		s.Tree, s.Files = &protocol.Tree{}, &protocol.FileIDs{}
 	}
 	return t, q, err
 }
@@ -201,10 +203,9 @@ func TestAnIoctlNeedsASession(t *testing.T) {
 	}
 }
 
-// A copy past the server's limits is answered them and is no failure, so a
-// related CLOSE after it runs. One refused with the same status for another
-// reason is the ERROR response, and the CLOSE is answered its status and does
-// not run (RFC 22 §16.5).
+// A copy past the server's limits is answered them, and one refused with the same
+// status for another reason is the ERROR response. The related CLOSE after either runs
+// (RFC 22 §16.5). Catches a refused request that leaves its chain's file open.
 func TestARelatedCloseAfterACopy(t *testing.T) {
 	const (
 		closeLen  = 24
@@ -222,10 +223,9 @@ func TestARelatedCloseAfterACopy(t *testing.T) {
 		count uint32
 		room  uint32
 		body  []byte // past the IOCTL response's fields; nil: the ERROR response
-		close uint32
 	}{
-		{"past the limits", 257, 12, limits, 0},
-		{"for 8 bytes", 257, 8, nil, statusInvalidParameter},
+		{"past the limits", 257, 12, limits},
+		{"for 8 bytes", 257, 8, nil},
 	} {
 		open, err := mem.Open(t.Context(), cl.call, vfs.OpenRequest{H: h, Disposition: vfs.OpenExisting, Access: readWrite})
 		if err != nil {
@@ -255,8 +255,8 @@ func TestARelatedCloseAfterACopy(t *testing.T) {
 		send(t, conn, append(first, request(cmdClose, flagRelated, 0, id+3, related...)...))
 		id += 3
 		rs = recv(t, conn)
-		if len(rs) != 2 || rs[0].status != statusInvalidParameter || rs[1].status != c.close {
-			t.Fatalf("a copy %s and a related CLOSE are answered %+v, want statuses %#x and %#x", c.name, rs, statusInvalidParameter, c.close)
+		if len(rs) != 2 || rs[0].status != statusInvalidParameter || rs[1].status != 0 {
+			t.Fatalf("a copy %s and a related CLOSE are answered %+v, want %#x and a success", c.name, rs, statusInvalidParameter)
 		}
 		want := errorBody
 		if got := rs[0].body; c.body != nil {
@@ -266,8 +266,8 @@ func TestARelatedCloseAfterACopy(t *testing.T) {
 		if !bytes.HasPrefix(rs[0].body, want) || len(rs[0].body)-len(want) >= 8 { // padded to the CLOSE's reply
 			t.Errorf("a copy %s is answered with % x, want % x", c.name, rs[0].body, want)
 		}
-		if _, open := cl.held.Load().Files.Get(tree.ID, file); open != (c.close != 0) {
-			t.Errorf("after a copy %s the file is open: %t, want %t", c.name, open, c.close != 0)
+		if _, open := cl.held.Load().Files.Get(tree.ID, file); open {
+			t.Errorf("after a copy %s and a related CLOSE the file is still open", c.name)
 		}
 	}
 

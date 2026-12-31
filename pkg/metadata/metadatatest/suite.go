@@ -205,6 +205,7 @@ func Run(t *testing.T, open Opener) {
 		{"UsageReadsOnlyItsTarget", testUsageReadsOnlyItsTarget},
 		{"FoldDirectory", testFoldDirectory},
 		{"DirectoryTimeSet", testDirectoryTimeSet},
+		{"DirectoryReadsAgree", testDirectoryReadsAgree},
 		{"Clients", testClients},
 		{"ClientPut", testClientPut},
 		{"ClientAddSession", testClientAddSession},

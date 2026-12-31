@@ -237,13 +237,21 @@ func (h *half) queue(ctx context.Context, f *flow, c sched.Class, size int64) (*
 // direction is unhealthy: the worker goes back uncharged and the refusal is
 // counted. It returns the direction's error, or nil with cl untouched.
 func (h *half) refuseUnhealthy(cl *call) error {
+	if cl.f.store.healthErr(h.i) == nil {
+		return nil // a healthy direction takes no lock
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.refuseUnhealthyLocked(cl)
+}
+
+// refuseUnhealthyLocked is refuseUnhealthy with the half's lock held.
+func (h *half) refuseUnhealthyLocked(cl *call) error {
 	err := cl.f.store.healthErr(h.i)
 	if err != nil {
-		h.mu.Lock()
 		h.giveBack(cl)
 		cl.sh.refusedUnhealthy.Add(1)
 		h.dispatch()
-		h.mu.Unlock()
 	}
 	return err
 }
@@ -897,7 +905,8 @@ func (h *half) watchdog(stop <-chan struct{}, first time.Duration) {
 // tick folds one second: each tracked try's bytes into its own window, and
 // each store's bytes and time in flight, those of the tries untracked since
 // the last tick included, into its store's windows, then cancels each try a
-// floor rule trips that has not returned. The caller holds the lock.
+// floor rule trips that has not returned, and marks each flight whose chunk is
+// held past the detach bound (see overdue). The caller holds the lock.
 //
 // decision: the in-flight window holds each try's time in flight, not a count
 // per second it ran in, so a try shorter than a second weighs what it ran and
@@ -919,6 +928,7 @@ func (h *half) tick(now time.Duration) {
 			tr.cancel(&tripCause{rule: rule, counts: counts})
 		}
 	}
+	h.overdue(now)
 }
 
 // fold folds the second ending at now into the windows of each store charged

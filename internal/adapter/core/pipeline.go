@@ -862,7 +862,7 @@ type answerer interface {
 	// connection closed by a split, while it looked up or reserved.
 	halted() bool
 	// answered takes the message's encoded reply, its key, its status and
-	// whether that status is a failure (RFC 20 §4.3).
+	// whether that fails the related members after it (RFC 20 §4.3).
 	answered(tr *track, h Header, reply *resources.Buf, key uint64, s Status, failed bool, err error)
 	// unanswered ends a message a NoReply row answered: with an interim where
 	// tb holds, and with nothing where tb is nil, its interim being out.
@@ -1277,7 +1277,9 @@ func (p *pipeline) finish(tr *track, h Header, tb *OpTable, errs *ErrorTable, op
 	if _, alone := a.(alone); alone && tr.up != nil && err == nil {
 		tr.upSend = true
 	}
-	a.answered(tr, eh, reply, key, s, s != 0 && !notFailure, err)
+	// A member Route built no request for has no session or tree to hand on.
+	failed := s != 0 && !notFailure && (tr.r == nil || op != nil && op.FailsRelated)
+	a.answered(tr, eh, reply, key, s, failed, err)
 }
 
 // track is what the pipeline keeps of one request for its span, its log

@@ -1833,12 +1833,14 @@ more than one mutating call in the in-memory service's record (§7.2).
 **A compound is a sequence of handlers.** NFSv4 `COMPOUND` and SMB compounded
 requests are run by the adapter's compound runner, one handler per operation,
 carrying the compound state of §2.2 between them. The runner stops at the first
-failure as NFSv4 requires, and for SMB's related requests fails the related
-members after a failure, as MS-SMB2 3.3.5.2.7.2 recommends, and only after one.
-A failure is the protocol's
+failure as NFSv4 requires. In an SMB chain it answers the related members after
+a failed one that failure, without running them, only where the failed one was to
+make what they inherit: their file, tree or session (`Op.FailsRelated`, §4.7), or
+was refused at `Unwrap` or `Admit` or by `Router.Route`, which leaves them none.
+After any other failure they run, one that no row serves and one its row's checks
+refuse included. A failure is the protocol's
 to say: an NFSv4 `COMPOUND` stops at the first operation whose status is not
-`NFS4_OK` (RFC 8881 §16.2.3), with no exception; SMB fails a related member
-after one that "fails with an error" (MS-SMB2 3.3.5.2.7.2), and
+`NFS4_OK` (RFC 8881 §16.2.3), with no exception; for SMB,
 [MS-SMB2 3.3.4.4](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-smb2/41295064-be3f-41dc-9aa5-f68545f945f0)
 counts every status as a failure but the status-and-command pairs it lists,
 `STATUS_BUFFER_OVERFLOW` in a `QUERY_INFO` response and
@@ -1848,6 +1850,19 @@ which the protocol's error table marks (§4.7's `ErrorRow.NotFailure`).
 > decision: 3.3.4.4's list is read as what 3.3.5.2.7.2 means by "fails with an
 > error"; MS-SMB2 does not tie the two. Withdraw it, and fail the related
 > members after a listed pair too, if Windows is seen to.
+
+> decision: a failed `QUERY_INFO`, `WRITE` or other request on a file the chain
+> already has does not fail the related members after it, where MS-SMB2
+> 3.3.5.2.7.2 says a server SHOULD fail them. Failing them would drop the `CLOSE`
+> that ends most chains and leave the file open until its session ends. It has a
+> cost: a `WRITE` runs after a refused `LOCK`, so a lock that guards bytes outside
+> that `WRITE`'s own range no longer stops it.
+> smbtorture's `smb2.compound.interim2` and `smb2.compound.related6` expect those
+> members to run, and Samba's server runs them. Against it, the section's product
+> note has Windows answer `STATUS_INVALID_PARAMETER` to every related member after
+> a failed `QUERY_DIRECTORY`, `QUERY_INFO`, `SET_INFO`, `READ`, `WRITE`, `LOCK` or
+> `CHANGE_NOTIFY`, which the two tests contradict. Withdraw it if a Windows server
+> is seen to do so, or a client to count on it.
 
 The runner holds no state between operations beyond that compound state: no lock is held across
 two operations of one compound, and two operations of one compound are two
@@ -1968,8 +1983,8 @@ returned open as the compound's current file, answers `QUERY_INFO` from
 `GetAttr` through it, then calls `Close`: three handlers, three service calls,
 each admitted. If `Open` fails, the related `QUERY_INFO` and `CLOSE` are answered
 with the same status, as MS-SMB2 3.3.5.2.7.2 recommends and Windows does, and
-reach no service call. A `QUERY_INFO` answered `STATUS_BUFFER_OVERFLOW` is no
-failure, so the related `CLOSE` after it runs and the open is not left behind.
+reach no service call. If the `QUERY_INFO` fails, the `CLOSE` after it still runs
+and the open is not left behind.
 
 ### 4.4 Identity
 
@@ -2736,6 +2751,7 @@ type Op struct {
 	// NewOpTable refuses a row with Members and no MaxMembers.
 	MaxMembers int
 	Unannounced bool // gets no interim (§4.6): SMB's NEGOTIATE, SESSION_SETUP and TREE_CONNECT (RFC 22 §16.5)
+	FailsRelated bool // its failure is the answer of a chain's related members after it (§4.3): SMB's SESSION_SETUP, TREE_CONNECT and CREATE
 }
 
 // Invocation is one decoded operation: closures over the decoded request and
@@ -2855,7 +2871,8 @@ func Bind[Req, Rep any](
 // ERROR body with the symlink data. A
 // security QUERY_INFO does the same beside STATUS_BUFFER_TOO_SMALL, with the
 // size needed (RFC 22 §16.5). A handler returns its reply by value (§4.3). The
-// columns Row does not take — Versions, Cacheable, Role, Expired, Unannounced —
+// columns Row does not take — Versions, Cacheable, Role, Expired, Unannounced,
+// FailsRelated —
 // are set on the Op it returns where a row needs other than their zero value.
 func Row[Req, Rep any, PReq Decoder[Req], PRep Encoder[Rep]](
 	code uint32, name string, needs Needs,
@@ -2953,8 +2970,9 @@ type Status uint32
 // is not checked: it wins for that value alone (§4.5). A zero Status is
 // success in every protocol here, and a row marked NotFailure answers a
 // status its protocol counts as no failure for the operations it names.
-// Every other status is a failure, which ends a compound there and fails the
-// related members of a chain after it (§4.3). NewErrorTable also refuses a
+// Every other status is a failure, which ends a compound there and, of a row
+// marked FailsRelated, fails the related members of a chain after it (§4.3).
+// NewErrorTable also refuses a
 // CloseAfter row that sets NoReply, Hold or NotFailure, and a
 // NotFailure row that names no Ops, whose Status is zero or the fault, that
 // sets NoReply, Hold or CloseAfter, or whose Err a value of vfs.Errors() or
@@ -3075,7 +3093,7 @@ if err == nil { err = chain(inv.Call)(ctx, r) } // middleware; held and re-drive
 st, send, _, notFailure := tbl.Errors.Map(err, op, h.Version())
 if !send { if tbl.Holds && !interimSent { conn.write(interim(h, true, after)) }; freeReply(); return } // a NoReply row: no final reply; where the table holds (SMB) and the request had no interim yet, one grants the request's credits back, and those of the chain members after it, whose headers it is handed (none outside a chain) (HoldCodec.Interim)
 failed := st != 0 && !notFailure
-runner.after(h, failed) // the compound runner stops a compound, and fails a chain's related members, only after a failed member (§4.3)
+runner.after(h, failed) // the compound runner stops a compound after a failed member, and fails a chain's related members after one whose row is FailsRelated or that Route built no Request for (§4.3)
 reply := encode(stages.Header, h, st, inv)
 if stored(op, inv, err, st) { stages.Replay.Store(h, reply) } else { stages.Replay.Drop(h) } // a clear copy, before Wrap; stored: op Cacheable and it ran, or for a compound row a member that ran is Cacheable (below). Every earlier return after Lookup's miss drops too
 err = stages.Security.Wrap(h, reply) // a chain's replies: once, joined (below)
@@ -3127,8 +3145,9 @@ the cached reply's call started from, and one after an unrelated hit or after
 a cancel is handed none; a cancel also ends the failure of the member before
 it, so the related members after the cancel are not answered that failure.
 A member's failure, as §4.3 defines it, ends a compound
-there and fails the related members of a chain after it; a status its row marks
-`NotFailure` does neither. A compound row's reply is one buffer: the runner
+there. It fails the related members of a chain after it where the member's row is
+`FailsRelated`, or `Router.Route` refused it; a status its row marks `NotFailure` does
+neither. A compound row's reply is one buffer: the runner
 writes the compound's `Invocation.EncodeHead` first, then each member's result as
 `Members.EncodeResult` followed by that member's `Encode`, and last writes the
 head again over its own bytes with the compound's status and the count of

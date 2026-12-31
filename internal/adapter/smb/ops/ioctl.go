@@ -87,7 +87,8 @@ func (x *ioctlAnswer) IsZero() bool { return x.Need == 0 && x.ioctlResponse.IsZe
 type ioctls map[uint32]ioctl.Row
 
 // run hands an IOCTL to its control code, once the checks MS-SMB2 3.3.5.15 has
-// of every code pass, in its order: Flags, the FileId, the sizes, the credits.
+// of every code pass, in its order: Flags, the FileId, the sizes, the credits. The
+// FileId is looked up before Flags is judged, for the chain's file alone (openOf).
 // An input that does not lie in the message, or is past 8 MiB, never decodes.
 // A control code's own checks come after them, one of which closes the
 // connection (RFC 22 §10).
@@ -97,15 +98,15 @@ type ioctls map[uint32]ioctl.Row
 // no file, and so is a pipe's on a file. Overturned for a code MS-SMB2 answers
 // otherwise there, whose row says Any and whose handler looks.
 func (t ioctls) run(ctx context.Context, r *core.Request, a ioctlRequest) (ioctlAnswer, error) {
-	if a.Flags != flagFSCTL {
-		return ioctlAnswer{}, fmt.Errorf("%w: an IOCTL of flags %#x", core.ErrNotSupported, a.Flags)
-	}
 	code, ok := t[a.CtlCode]
 	if !ok {
 		code = ioctl.Refused
 	}
 	s := r.State.(*protocol.State)
 	open, err := openNamed(s, code.Names, wire.FileID{Persistent: a.Persistent, Volatile: a.Volatile})
+	if a.Flags != flagFSCTL {
+		return ioctlAnswer{}, fmt.Errorf("%w: an IOCTL of flags %#x", core.ErrNotSupported, a.Flags)
+	}
 	if err != nil {
 		return ioctlAnswer{}, fmt.Errorf("control code %#x: %w", a.CtlCode, err)
 	}
@@ -146,6 +147,7 @@ func openNamed(s *protocol.State, n ioctl.Names, id wire.FileID) (protocol.Open,
 		return openOf(s, id)
 	}
 	if !id.AllOnes() {
+		_, _ = openOf(s, id) // the chain's file all the same
 		return protocol.Open{}, fmt.Errorf("%w: it is about no open and names one", core.ErrDecode)
 	}
 	return protocol.Open{}, nil

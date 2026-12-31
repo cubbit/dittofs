@@ -9,14 +9,18 @@ import "fmt"
 // whatever entry it waits on, at most joinsPerQueue queue lengths of them,
 // refused past that as QueueFull, and dropped by Leave. The half's waiter
 // bound counts queued entries alone, so no flow's joins take a slot another
-// flow's call needs, and no join displaces or evicts (RFC 3 §2.9). The first
+// flow's call needs, save the Past entries a close turns them into, and no
+// join displaces or evicts (RFC 3 §2.9). The first
 // admitted join of an entry queued fresh converts it: the entry holds no
 // slot of the bound from then on, a Requeue or Return of it adding none, until a
-// Remove and a fresh Add, and its
+// Remove and a fresh Add (one added Past is joined already, so none converts
+// it: it keeps its waiter, see Entry.Past), and its
 // starter, waiting on it as its caller, is counted nowhere and calls no
 // Leave. Any other entry keeps its own waiter whenever queued, its
 // starter's, as Requeue gives it, whatever its joins. So the half's joined
 // callers are at most its open flows times the queue length per class,
+// beside the Past entries counted with them, which closes in turn can stack
+// past it (see Entry.Past),
 // beside the bound. Revisit if many flows' joins together are seen holding
 // memory the bound was meant to cap.
 //
@@ -34,7 +38,7 @@ const joinsPerQueue = 1
 
 // Join counts a caller of flow f and class c joined to entry to, queued or
 // dispatched. The first join it admits of an entry not dispatched since its
-// last Add converts it: its starter's waiter leaves the bound, and the
+// last Add, nor added Past, converts it: its starter's waiter leaves the bound, and the
 // starter calls no Leave. A refused join converts nothing, and after its
 // dispatch since its last Add no join does: the entry then holds its
 // starter's waiter whenever queued, until its Done, Remove or refusal.
@@ -114,7 +118,8 @@ func (s *Sched) Leave(f FlowKey, c Class) {
 // its starter's, moves with it, as its queue counts it. Its backoff then
 // holds f's demand queue, as any requeued entry holds its flow's, until
 // Release. Take that waiter out of the bound at the join instead if the pool
-// cannot tell which flow it sits on.
+// cannot tell which flow it sits on. An entry added Past carries its waiter
+// too, never converted, its join count left on the flow that added it.
 func (s *Sched) Rehome(e *Entry, f FlowKey) {
 	s.move("Rehome", e, f, Demand)
 }
@@ -173,6 +178,17 @@ func (s *Sched) move(op string, e *Entry, f FlowKey, c Class) {
 		from.shared--
 		to.queue.push(&s.ops, &e.n)
 		to.shared++
+
+		if !e.converted {
+			// An entry added Past (see Entry.Past), its join count left on
+			// the flow that added it.
+			s.wait(from.f, -1, true)
+			s.wait(fl, 1, true)
+		}
+		if e.pastFC != nil {
+			from.pasts--
+			to.pasts++
+		}
 	}
 
 	to.len++

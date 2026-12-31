@@ -35,6 +35,13 @@ func (e *Engine) RetryWaitsForTest(s entity.ShareID) bool {
 	return ok
 }
 
+// InWorkQueueForTest reports whether share s is bound, not removed, and in
+// every source of its journal's work queue, so a Bind of it makes no add.
+func (e *Engine) InWorkQueueForTest(s entity.ShareID) bool {
+	b := e.table()[s]
+	return b != nil && !b.removed && !b.gc.queue.lacks(b)
+}
+
 // ReadStateFilesForTest is how many files the read table remembers.
 func (e *Engine) ReadStateFilesForTest() int {
 	n := 0

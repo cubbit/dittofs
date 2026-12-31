@@ -62,6 +62,7 @@ func (p *pool) Stats() syncer.Stats {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for i, h := range []*syncer.Half{&st.Upload, &st.Fetch} {
+		h.DetachedBuffers = len(p.halves[i].bufs)
 		for _, s := range p.stores {
 			sh := &s.halves[i]
 			ss := syncer.StoreStats{Store: s.id, Name: s.name, WorkersBusy: int(sh.busy.Load())}
@@ -82,6 +83,8 @@ func (p *pool) Stats() syncer.Stats {
 			}
 			ss.QueueDepth, ss.Waiters, ss.QueueWait = byClass(depth), byClass(waiters), byClass(hist)
 			ss.Joined, ss.Rehomed = sh.joined.Load(), sh.rehomed.Load()
+			ss.Detached = syncer.Detached{Behind: sh.detachedBehind.Load(), FlowClosed: sh.detachedClosed.Load()}
+			ss.SpeculationPreempted = sh.preempted.Load()
 			ss.Transfers = syncer.Outcomes{
 				OK:      sh.outcomes[outcomeOK].Load(),
 				Failed:  sh.outcomes[outcomeFailed].Load(),

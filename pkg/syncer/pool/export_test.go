@@ -285,7 +285,10 @@ const (
 	FailureWindow        = failureWindow
 	ProbesToTurn         = probesToTurn
 	QueueMultiple        = queueMultiple
+	WaiterMultiple       = waiterMultiple
 	ReadmitCap           = readmitCap
+	DetachBound          = detachBound
+	FloorSlot            = floorSlot
 )
 
 // SetFlightHook makes half i run hook on each flight's goroutine as it
@@ -316,6 +319,16 @@ func SetHandHook(s syncer.Syncer, i int, hook func()) { s.(*pool).halves[i].hand
 // caller handed a chunk moved past it or left, before the next pull. Call it
 // before any transfer.
 func SetHandedHook(s syncer.Syncer, i int, hook func()) { s.(*pool).halves[i].handedHook = hook }
+
+// SetServedHook makes half i run hook on a caller's goroutine once it moved
+// past the last chunk it asked for, before it leaves the fetch. Call it
+// before any transfer.
+func SetServedHook(s syncer.Syncer, i int, hook func()) { s.(*pool).halves[i].servedHook = hook }
+
+// SetCutHook makes half i run hook on a flight's goroutine, holding no lock,
+// once it judged a chunk's holders to be cut and before it cuts them. Call it
+// before any transfer.
+func SetCutHook(s syncer.Syncer, i int, hook func()) { s.(*pool).halves[i].cutHook = hook }
 
 // SetDoneHook makes half i hand hook, at each transfer's end, the flow its
 // worker-time is billed to and that worker-time. Call it before any transfer.

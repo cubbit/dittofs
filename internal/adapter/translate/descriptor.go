@@ -43,7 +43,7 @@ const (
 	sdLayoutBits = sdDACLPresent | sdSACLPresent | sdSelfRelative
 )
 
-// The ACL's header (MS-DTYP 2.4.5) and its two revisions.
+// The ACL's header (MS-DTYP 2.4.5), and the lowest and the highest of its revisions.
 const (
 	aclRevisionAt = 0
 	aclSizeAt     = 2
@@ -253,7 +253,13 @@ func decodeList(b []byte) (descriptorList, error) {
 	return l, nil
 }
 
-func knownACLRevision(r uint8) bool { return r == aclRevision || r == aclRevisionDS }
+// knownACLRevision reports whether a list may be of revision r.
+//
+// decision: revision 3 is taken, though MS-DTYP 2.4.5 has 2 and 4 alone on the wire,
+// since smbcacls writes it in a list it builds anew, and Windows' headers name it. The entries say
+// what the list holds, whatever its revision. Overturned if a client is shown to mean
+// something else by it.
+func knownACLRevision(r uint8) bool { return r >= aclRevision && r <= aclRevisionDS }
 
 // decodeSID is the string form of the SID b starts with.
 func decodeSID(b []byte) (string, error) {

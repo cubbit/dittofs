@@ -48,7 +48,8 @@ func testCosts(t *testing.T, kvo Opener) {
 
 // The keys each namespace call reads and writes, pinned so a change to an
 // operation's cost shows in review rather than in a profile. None scans but
-// a listing, which scans its page, and none range-guards but a directory's
+// a listing, which scans its page, and a read of a directory not known to hold
+// no time delta, which scans for them, and none range-guards but a directory's
 // removal, which proves it empty.
 func testNamespaceCosts(t *testing.T, kvo Opener) {
 	f := newFS(t, kvo, entity.FoldIdentity)
