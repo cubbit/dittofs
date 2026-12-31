@@ -2581,6 +2581,33 @@ limit cut still returns `Retry` (amended 2026-12-28, from #9070's review).
   and holds nothing durable. **Proposal:** Capture and Commit are bounded by the
   metadata deadline; Put by the offload maximum age for its queue wait
   ([RFC 3 §2.9](rfc-3-syncer.md#2.9%20Workers%20are%20shared%20fairly%20across%20flows)) plus a transfer bound proportional to the block's size.
+  As built: Capture, Intent (its pin and material checks included) and Commit
+  (its guards included) take the metadata deadline, 30 s, RFC 13's default
+  request deadline, a constant until a setting is asked for; Carve's covering
+  lookup takes it too. An intent, a commit or a lookup the deadline cuts
+  answers it as a deadline, so the metadata store counts it as its own
+  failure. Put takes no bound of the pipeline's own: the syncer bounds each
+  try once a worker runs it
+  ([RFC 3 §2.4](rfc-3-syncer.md#2.4%20Every%20transfer%20terminates%2C%20and%20reports)'s
+  floor, stall, trickle and first-byte rules, and its retry bound), the run's
+  deadline bounds the wait for a worker and ends a running put too, and a
+  second bound would cut healthy puts on a throttling or shared store. So the
+  run's deadline is the longest put deadline a writer may use: the *D* of
+  [RFC 9 §3.4](rfc-9-gc.md#3.4%20A%20retired%20key%20is%20not%20re-created%20underneath%20its%20delete),
+  and the longest put deadline an abandoned intent's `not_before` waits past
+  in [RFC 6 §7.6](rfc-6-block-metadata.md#7.6%20Put%20intents). The run's
+  context must carry it: the pipeline sets none on the pass or its puts. A put the pass's end cuts
+  before any worker ran it counts no failed pass toward O6; every other
+  failure counts, a pass the run's deadline cut included; the queued put ends
+  its pass, so no later state fails on the ended context. Two waits end at no deadline,
+  the run's included, since they read no context, and the work queue counts
+  such a run overdue at twice its deadline: a hang inside the `OffloadMany`
+  callback — a `report`, an offered read, the fold — until those journal
+  calls take a context, and a call into the embedded store, whose calls read
+  no context, so an intent, a covering lookup, a commit or an abandon that
+  stalls inside it holds
+  the pass, the commit keeping its files' guards
+  (amended 2026-12-30).
 - **O2 — retries never stop.** A file whose pass failed is retried with jittered
   exponential backoff, per file, by the scheduler alone ([§6.1.1](#6.1.1%20The%20shared%20work%20scheduler)), for as long
   as this node is the shard's primary, or offered again by the age tick, its backoff
@@ -2610,6 +2637,10 @@ limit cut still returns `Retry` (amended 2026-12-28, from #9070's review).
   ([§11.1](#11.1%20Health%20is%20derived%20from%20recent%20outcomes%2C%20offload%20included)). A pass skipped for a put-unhealthy store, or refused
   by a full syncer queue (`Throttled`), is not a failed pass and never counts
   toward the five, so an outage raises the store's condition, not one per file.
+  Nor is a file held by rule, which returns `Done`, or a `Retry` with no error
+  (an offer the limit cut, a file a commit left out at `K`), or a put the
+  pass's end cut while it waited in the syncer's queue (O1): none is the
+  file's fault (amended 2026-12-30).
   The count is kept by file in the binding's policy state
   ([§3.3](#3.3%20Policy%20state%20is%20memory%2C%20and%20disposable)), not on the queue's entry, so it survives the entry being dropped
   and re-derived.
@@ -4395,7 +4426,7 @@ remote, cold, or pinned. Residency is computed ([RFC 0 §4.2](rfc-0-data-lifecyc
 | E19 | Every existence commit syncs the file in the journal first. |
 | E20 | An artificial stretch end leaves its tail Dirty and re-offered from `consumed`, except past the age ceiling. |
 | E21 | A put-unhealthy or drifted store stops offload and never refuses a read. |
-| E22 | Every offload failure ends with the extent reported offloaded or Dirty and its file backed off by the scheduler, the one owner of its backoff, or re-derived if its tenant's reservation shrank (§6.1.1); no step waits without a deadline, and retries never stop while this node is the shard's primary. |
+| E22 | Every offload failure ends with the extent reported offloaded or Dirty and its file backed off by the scheduler, the one owner of its backoff, or re-derived if its tenant's reservation shrank (§6.1.1); no step waits without a deadline, and retries never stop while this node is the shard's primary. As built, the waits that take or read no context end at no deadline, as O1 says, and the work queue counts their run overdue (amended 2026-12-30). |
 | E23 | The work queue is rebuilt from durable state for every shard the node gains; a lost event delays an offer by at most the maximum age plus one age tick, and a removal by at most the rescan bound, each plus the time its shard takes to drain the entries ahead of it. |
 | E24 | A group-commit conflict delays only the conflicting files. |
 | E25 | Speculation never delays a demand read, never causes a write to be refused, and never fetches a block whose every byte the journal holds. |
@@ -4438,7 +4469,7 @@ pipeline states, `count` for operations per commit.
 | runs in flight and their bound, labelled `journal` and `source`; runs past twice their run timeout ([§6.1.1](#6.1.1%20The%20shared%20work%20scheduler)) | `engine_work_runs_inflight`, `engine_work_runs_inflight_limit`, `engine_work_runs_overdue_total` | gauge, gauge, counter |
 | removals not done, and the age of the oldest, per share under the worst-n rule; phase-2 runs, labelled `result` = `done`, `advanced`, `conflict` or `error`, a run being one bounded `Resume` and the prune after it, the `Resume` committing as many batches as its bound allows ([§8.1](#8.1%20A%20removal%20is%20one%20transaction%2C%20then%20batches)) | `engine_removals_pending`, `engine_removals_oldest_seconds`, `engine_removal_runs_total` | gauge, gauge, counter |
 | held files the reseed has yet to visit, labelled `journal` ([§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing), step 7) | `engine_reseed_files_remaining` | gauge |
-| offload passes, labelled `result` ([§6.3](#6.3%20The%20offload%20pipeline)) | `engine_offload_passes_total` | counter |
+| offload passes, labelled `result` = `done`, `throttled` or `retry`, the worst outcome of the pass's files, or `skipped` or `aborted` for a pass the binding skipped or aborted (amended 2026-12-30) ([§6.3](#6.3%20The%20offload%20pipeline)) | `engine_offload_passes_total` | counter |
 | time in each pipeline state, and step failures and retries, labelled `state` | `engine_pipeline_state_seconds`, `engine_pipeline_retries_total` | histogram, counter |
 | attempts abandoned, and the intents the pipeline abandoned itself | `engine_attempts_abandoned_total`, `engine_intents_abandoned_total` | counter |
 | files backed off as failing ([§6.3](#6.3%20The%20offload%20pipeline), O6) | `engine_failing_files` | gauge |

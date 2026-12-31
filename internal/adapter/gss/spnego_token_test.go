@@ -232,7 +232,9 @@ func FuzzSPNEGOToken(f *testing.F) {
 		if n := len(got.mechs) + len(got.token) + len(got.mic); n > len(msg) {
 			t.Fatalf("decodeNegToken(%x, %v) reads %d bytes of a message of %d", msg, first, n, len(msg))
 		}
-		_, _ = (&spnego{svc: vfstest.Null{}, list: got.mechs, step: vfs.SignInStep{}}).choose(t.Context())
+		for _, keyed := range []bool{false, true} {
+			_, _ = (&spnego{svc: vfstest.Null{}, list: got.mechs}).choose(vfs.ServerNames{Kerberos: keyed})
+		}
 		again, err := decodeNegToken(encodeNegTokenResp(negIncomplete, nil, got.token, got.mic), false)
 		if err != nil || !bytes.Equal(again.token, got.token) || !bytes.Equal(again.mic, got.mic) {
 			t.Fatalf("%x encodes to a token that reads %x, %v", got, again, err)

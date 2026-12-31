@@ -390,9 +390,9 @@ suites:
       - { sh: 'fs=$(git ls-files -o --exclude-standard -- ":(glob)**/testdata/fuzz/**") || exit 1; test -n "$fs" || exit 0; printf "%s\n" "$fs" | while IFS= read -r f; do mkdir -p {out}/"$(dirname "$f")" && cp "$f" {out}/"$f" || exit 1; done' }
     timeout: { test: 15m, cell: 20m }
   # The weekly fuzz campaign: every target of fuzz, the NFSv3 codec, DCE/RPC, a CREATE's
-  # contexts, SMB's paths, masks and security descriptors, a link's target, what a SET_INFO
-  # carries, where a rename leads and a copy's chunks for an hour, the NFSv4 codec for two, one
-  # cell per owner and shard. Its tests are
+  # contexts, SMB's paths, masks, search patterns and security descriptors, a link's target, what
+  # a SET_INFO carries, where a rename leads and a copy's chunks for an hour, the NFSv4 codec for
+  # two, one cell per owner and shard. Its tests are
   # test/fuzz-weekly/tests.txt, a line per target: its package directory and name, owner= for who
   # triages what it finds, a limit of its own where it runs longer, and after -- its own go test
   # flags, which come after the -fuzztime here and so win.
@@ -1435,9 +1435,7 @@ suites:
   nfs-night:
     cmd: bench/ditto/nfs_night.sh
     env: { DT_OUT: "{out}", STOP_AFTER: "2400" }
-    # The calibration week: manual for its seven nights, while the calibration option runs nightly
-    # in its place; both tiers swap back after the seventh (bench/ditto/README.md).
-    tier: manual
+    tier: nightly
     blocking: false
     needs: [linux, root, host:dedicated, knfsd, fio]
     timeout: { test: 45m }
@@ -1447,7 +1445,7 @@ suites:
       # week runs.
       calibration:
         env: { DT_OUT: "{out}", CALIBRATION: "yes", STOP_AFTER: "6000" }
-        tier: nightly
+        tier: manual
         timeout: { test: 110m }
   # RFC 17 §8's benchmarks of the filesystem service, over the service as the node composes it
   # (Badger on disk, the real journal, the wall clock) on DITTOFS_BENCH_DIR: per operation, each
@@ -1742,9 +1740,8 @@ suites:
         cmd: { sh: 'test/scenarios/setup.sh "$(basename {test})"' }
         tests: test/scenarios/[0-9][0-9]-*.sh
         # decision: the merge and nightly tiers run only the NFS scenarios until RFC 22 serves SMB
-        # (roadmap v1.1): v2's SMB adapter negotiates a dialect and answers a session setup
-        # NT_STATUS_NOT_SUPPORTED, so the SMB scenarios fail at their first SMB call on every
-        # develop commit. The nightly keeps the long 9x ones an NFS scenario may add. Drop both
+        # (roadmap v1.1): v2's SMB adapter signs a client in and does not serve every command yet,
+        # so the SMB scenarios fail on every develop commit. The nightly keeps the long 9x ones an NFS scenario may add. Drop both
         # selects when RFC 22's rows land.
         select: { merge: "[0-8][0-9]-nfs-*.sh", nightly: "[0-9][0-9]-nfs-*.sh" }
         # decision: setup.sh caps a scenario at 900 s unless told otherwise, and grades a run past

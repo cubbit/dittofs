@@ -5,11 +5,13 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/engine/offload"
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/workqueue"
 )
 
@@ -66,8 +68,8 @@ func TestRunAfterAFailedCapture(t *testing.T) {
 		{true, workqueue.Result{Outcome: workqueue.Retry, Err: errCapture}},
 	} {
 		files := []offload.File{{ID: entity.FileID{1}}, {ID: entity.FileID{2}}}
-		rs := offload.Run(t.Context(), offload.Deps{}, offload.Pass{
-			Files: files,
+		rs := offload.Run(t.Context(), offload.Deps{Clock: sim.NewTestClock(time.Unix(0, 0)), Tracer: unsampled}, offload.Pass{
+			Files: files, Stats: offload.NewStats(), Failures: offload.NewFailures(),
 			Capture: func(context.Context, []entity.FileID) ([]journal.Capture, func(), error) {
 				return nil, nil, errCapture
 			},

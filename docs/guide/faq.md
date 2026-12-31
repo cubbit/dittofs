@@ -4,7 +4,7 @@ Short answers to common questions about DittoFS, and the list of its known
 limitations. If something does not work, see [Troubleshooting](troubleshooting.md).
 
 > **This version is a rebuild (v2), in progress.** It serves NFS once its adapter is
-> enabled (`dfsctl adapter set nfs --enabled`). SMB serves no file operation yet, and
+> enabled (`dfsctl adapter set nfs --enabled`). SMB is not ready for use yet, and
 > nothing is copied to a remote store. Answers about SMB describe the released server.
 
 ## Table of Contents
@@ -72,7 +72,7 @@ Yes, over NFS:
   writing work without it. If you don't need locks across clients, mount with
   `-o nolock`, or use NFSv4 (`dfsctl share mount --nfs-version 4.1`). See
   [the NFS guide](nfs.md#nfsv3-file-locking-nlmnsm).
-- **SMB** serves no file operation on this version yet. The released server supports
+- **SMB** is not ready for use on this version yet. The released server supports
   shared and exclusive byte-range locks.
 
 ### Does it support Kerberos authentication?
@@ -148,7 +148,7 @@ the `blobs/` and `logs/` cache. Copy the files back in through a protocol instea
 ### Can I use this with Windows clients?
 
 Over SMB, on the released server only for now: Windows connects with no extra
-software, but this version serves no SMB file operation yet. Windows 10 Pro and
+software, but SMB is not ready for use on this version yet. Windows 10 Pro and
 Enterprise also include an NFS client. See [Windows clients](windows.md).
 
 ### How do I mount DittoFS shares?
@@ -411,7 +411,7 @@ the mount is yours. Run `dfsctl` as yourself, not with `sudo`. See
 
 #### Hard links
 
-NFS serves hard links. SMB serves no file operation yet.
+NFS serves hard links. SMB can't make one yet.
 
 #### Special files
 

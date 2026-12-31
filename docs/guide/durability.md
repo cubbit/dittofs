@@ -4,8 +4,8 @@ This page says what happens to your data when the server crashes or loses power:
 writes survive and which may be lost. Read it before you put data on DittoFS that you
 cannot recreate.
 
-> **On this version:** NFS is served once its adapter is enabled; SMB serves no file
-> operation yet. Every byte stays on the node's own journal disks: nothing is copied to
+> **On this version:** NFS is served once its adapter is enabled; SMB is not ready
+> for use yet. Every byte stays on the node's own journal disks: nothing is copied to
 > object storage (S3) or to another node yet, and no setting changes how durable a
 > write is.
 

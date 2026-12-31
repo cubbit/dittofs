@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"math"
 	"slices"
 	"time"
@@ -351,6 +352,12 @@ type FileCommit struct {
 	Epoch uint64 // the primary's epoch the pass ran under
 	Refs  []ChunkRef
 }
+
+// ErrNoIntent is a commit of a block name with no put intent: it was
+// abandoned, or never recorded. It is declared here, beside BlockCommit, so
+// the offload pipeline, which imports no store, can tell it from another
+// failed commit.
+var ErrNoIntent = errors.New("metadata: put intent absent")
 
 // BlockCommit is everything one stored block's commit records.
 type BlockCommit struct {

@@ -37,17 +37,19 @@ func (p *Protocol) Tables() []*core.OpTable { return []*core.OpTable{p.table} }
 func (p *Protocol) NewConn(c *core.Conn) core.Stages {
 	var s settings.SMB
 	var client netip.Addr
-	show := func(string) {}
 	if c != nil {
 		s, _ = c.Settings().(settings.SMB)
-		show, client = c.SetSession, c.Remote()
+		client = c.Remote()
 	}
-	conn, sessions := NewConn(s.Dialects), p.sessions.Connect(client, show)
+	conn, sessions := NewConn(s.Dialects), p.sessions.Connect(client)
 	conn.Sessions = sessions
+	if c != nil {
+		c.SetSession(sessions.Carried)
+	}
 	return core.Stages{
 		Header:     headerStage{conn},
 		Security:   security{conn},
-		Router:     &router{table: p.table, conn: c, smb: conn},
+		Router:     &router{table: p.table, conn: c, smb: conn, client: client},
 		Flow:       newFlow(),
 		Hold:       hold{},
 		MaxPending: maxPending,

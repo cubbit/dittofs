@@ -82,10 +82,10 @@ func (fs *Filesystem) Lookup(ctx context.Context, c vfs.Call, dir vfs.Handle, na
 // present throughout is listed once, before or after it. The caller needs
 // list on dir; an entry's handle and File are filled only for a caller who
 // may also traverse it, as Lookup would refuse them the same, and a caller
-// who may not gets names and numbers alone, each number the one its entry
-// row carries. Each File is joined with the engine's overlay, as GetAttr's.
-// An entry listing hides from the caller is left out and does not count
-// toward max.
+// who may not gets names, types and numbers alone, each type and number the
+// one its entry row carries. Each File is joined with the engine's overlay, as
+// GetAttr's. An entry listing hides from the caller is left out and does not
+// count toward max.
 //
 // ponytail: a page reads past every hidden entry until it is full or dir
 // ends, so one call may read a whole directory of them. End a page early,
@@ -207,11 +207,12 @@ func (fs *Filesystem) page(ctx context.Context, a *admitted, dir vfs.Handle, row
 			page.EOF = false
 			break
 		}
-		e := vfs.DirEntry{Name: l.Entry.Name, Cursor: vfs.Cursor(l.Cookie), Number: l.Entry.Number}
+		e := vfs.DirEntry{Name: l.Entry.Name, Cursor: vfs.Cursor(l.Cookie), Number: l.Entry.Number, Type: l.Entry.Type}
 		if want&vfs.EntryHandle != 0 {
 			e.Handle = entity.NewHandle(a.share.ID, l.Entry.Child)
 		}
 		if want&vfs.EntryFile != 0 {
+			l.File.Target = nil // which GetAttr of the link tells, not a listing
 			files = append(files, l.File)
 		}
 		page.Entries = append(page.Entries, e)

@@ -7,7 +7,7 @@ Each entry shows the error, what it means, and what to do.
 > **Two parts.** [The server and its API](#the-server-and-its-api) covers this
 > version. Everything from [Connection issues](#connection-issues) down covers NFS
 > and SMB clients, and was written for the released server. This version serves NFS
-> once its adapter is enabled; it serves no SMB file operation yet.
+> once its adapter is enabled; SMB is not ready for use yet.
 
 ## Find your problem
 
@@ -305,8 +305,8 @@ If you are still stuck:
 
 ---
 
-> **The sections below were written for the released server.** This version serves NFS,
-> and no SMB file operation yet.
+> **The sections below were written for the released server.** This version serves NFS;
+> SMB is not ready for use yet.
 
 ## Connection Issues
 

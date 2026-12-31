@@ -61,9 +61,9 @@ func (e *Engine) offerGuard(ctx context.Context, files []entity.FileID) (unlock 
 // retries a failing existence commit, both until ctx ends, so the caller's
 // deadline bounds how long a removal of the pass's files waits. A fence that
 // starts once it has taken its guards is waited out the same way: its commit
-// retries until ctx ends. The offload source sets that deadline per pass;
-// take each guard without waiting, and answer a busy file Retry, if removals
-// are seen to queue behind passes.
+// retries until ctx ends. The pipeline's capture sets that deadline, its
+// metadata deadline. Take each guard without waiting, and answer a busy file
+// Retry, if removals are seen to queue behind passes.
 //
 // decision: the share's gate covers the capture only. The offer that follows
 // runs on the share's handle, whose Close waits out every call in flight, so

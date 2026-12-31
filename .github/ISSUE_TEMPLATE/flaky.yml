@@ -13,6 +13,9 @@ body:
         If a release (`vX.Y.Z` or `vX.Y.Z-rcN`) holds a race in the code that its users can reach, also add the
         label `shipped-bug` once the issue is open, and a line `Verified in version: <tag>` per
         release to the body.
+
+        A P0 bug must also have a line `Introduced by commit: <sha>` in its body, before its fix
+        merges at the latest.
   - type: textarea
     id: fields
     attributes:

@@ -7,12 +7,17 @@ package gss
 
 import (
 	"context"
+	"net/netip"
 
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
+// MaxReply is the most a Step returns: an NTLM CHALLENGE of the longest names a
+// host has, some 1300 bytes, or Kerberos's AP-REP, inside SPNEGO.
+const MaxReply = 4 << 10
+
 // Mechanism is one GSS mechanism. Each Step consumes the peer's token and
-// returns the next, until done.
+// returns the next, of at most MaxReply bytes, until done.
 type Mechanism interface {
 	Step(ctx context.Context, in []byte) (out []byte, done bool, err error)
 	Context() *Context // once done; nil before, and after a failed first Step
@@ -59,6 +64,23 @@ type Context struct {
 	Unwrap func(tok []byte) ([]byte, error)
 }
 
+// Refused is the record of a setup refused to client after SignIn accepted c's
+// user (RFC 18 §3.6). Whoever refuses it reports it: SPNEGO a mechanism list
+// that was not proved, and the protocol what it refuses once the exchange is
+// over.
+//
+// decision: three setups that end after SignIn are not reported: one there is
+// no room to hold, one whose client leaves before it is set
+// up, and one SignIn answered with no key it can use. The first two refuse
+// nothing of the user, who signs in again to have a session, and SignIn never
+// does the third. Overturned if an audit must pair each sign-in with a session.
+func (c *Context) Refused(client netip.Addr) vfs.KeylessSetup {
+	return vfs.KeylessSetup{
+		Outcome: vfs.KeylessRefused, Name: c.Evidence.Name, Client: client,
+		Principal: c.Evidence.Principal, Proof: c.Proof,
+	}
+}
+
 // What a context takes in memory: contextCost, itself with the key schedules of
 // its per-message operations, rounded up; and each SID of its evidence.
 const (
@@ -73,7 +95,13 @@ func (c *Context) size() int64 {
 	if c == nil {
 		return 0
 	}
-	n := contextCost + len(c.Evidence.Name) + len(c.Guest) + len(c.Keys.Session) + len(c.Keys.Subkey) + len(c.Keys.APRep)
+	return contextCost + int64(len(c.Keys.Session)+len(c.Keys.Subkey)+len(c.Keys.APRep)) + c.IdentitySize()
+}
+
+// IdentitySize is the bytes c takes to say who the client is, its name and its
+// SIDs, which a session set up by c keeps for as long as it lasts.
+func (c *Context) IdentitySize() int64 {
+	n := len(c.Evidence.Name) + len(c.Guest)
 	for _, s := range c.Evidence.SIDs {
 		n += sidCost + subAuthorityCost*len(s.SubAuthorities)
 	}

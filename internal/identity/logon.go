@@ -21,10 +21,10 @@ type LogonSink interface {
 // no response, ticket, hash or key.
 type LogonEvent struct {
 	Time      time.Time
-	Outcome   string // ok, or why the attempt failed: throttled when refused unchecked; anonymous or guest for a session set up with no credential
+	Outcome   string // ok, or why the attempt failed: throttled when refused unchecked; anonymous or guest for a session set up with no credential; refused for one refused after its ok
 	Mechanism string // ntlm or kerberos
 	Protocol  string // the file protocol the attempt arrived over
-	Name      string // the user name as presented
+	Name      string // the user name as presented; a refused setup's as SignIn answered it
 	Principal entity.PrincipalID
 	Client    netip.Addr // the zero Addr in a setup's event folded over every client
 	Count     int        // the setups a folded summary stands for; 0 in an event of one attempt

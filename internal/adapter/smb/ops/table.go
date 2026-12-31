@@ -9,7 +9,7 @@ import (
 
 // Table is SMB's one table, every dialect's, labelled smb. It holds, so a call
 // that lasts is put off with an interim reply, but for the commands that set a
-// connection or a tree up, whose clients expect their one reply. A command joins
+// connection, a session or a tree up, whose clients expect their one reply. A command joins
 // it as one core.Row line over h, in rows, which serves it at every dialect; a
 // NEGOTIATE comes before there is one. A command the table lacks is answered
 // STATUS_NOT_SUPPORTED. CANCEL has no row, since none reaches the table.
@@ -25,9 +25,11 @@ func Table(h *Handlers) *core.OpTable {
 		core.Row(wire.CommandRead, "READ", core.NeedsTree, h.read, core.Hooks[readRequest]{Bound: readBound}),
 		core.Row(wire.CommandWrite, "WRITE", core.NeedsTree, h.write),
 		core.Row(wire.CommandLock, "LOCK", core.NeedsTree, h.lock, core.Hooks[wire.LockRequest]{Role: lockRole}),
+		core.Row(wire.CommandQueryDirectory, "QUERY_DIRECTORY", core.NeedsTree, h.queryDirectory, core.Hooks[queryDirectoryRequest]{Bound: queryDirectoryBound}),
 		core.Row(wire.CommandQueryInfo, "QUERY_INFO", core.NeedsTree, h.queryInfo, core.Hooks[queryInfoRequest]{Bound: queryInfoBound}),
 		core.Row(wire.CommandSetInfo, "SET_INFO", core.NeedsTree, h.setInfo),
 		core.Row(wire.CommandIoctl, "IOCTL", core.NeedsTree, codes.run, core.Hooks[ioctlRequest]{Bound: codes.bound}),
+		core.Row(wire.CommandSessionSetup, "SESSION_SETUP", core.NeedsNegotiated, h.sessionSetup, core.Hooks[sessionSetupRequest]{Bound: sessionSetupBound}),
 		core.Row(wire.CommandEcho, "ECHO", core.NeedsNegotiated, h.echo),
 	}
 	for _, r := range rows {
@@ -37,10 +39,10 @@ func Table(h *Handlers) *core.OpTable {
 		core.Row(wire.CommandNegotiate, "NEGOTIATE", core.NeedsNothing, h.negotiate, core.Hooks[negotiateRequest]{Bound: negotiateBound}),
 		core.Row(protocol.OpMultiProtocol, "MULTI_PROTOCOL_NEGOTIATE", core.NeedsNothing, h.multiProtocol),
 	)...)
-	for _, setup := range []uint32{wire.CommandNegotiate, protocol.OpMultiProtocol, wire.CommandTreeConnect} {
+	for _, setup := range []uint32{wire.CommandNegotiate, protocol.OpMultiProtocol, wire.CommandSessionSetup, wire.CommandTreeConnect} {
 		t.Ops[setup].Unannounced = true
 	}
-	for _, maker := range []uint32{wire.CommandTreeConnect, wire.CommandCreate} {
+	for _, maker := range []uint32{wire.CommandSessionSetup, wire.CommandTreeConnect, wire.CommandCreate} {
 		t.Ops[maker].FailsRelated = true
 	}
 	return t

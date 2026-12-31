@@ -7,8 +7,10 @@ package protocol
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/internal/adapter/gss"
 	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
 	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
@@ -51,13 +53,22 @@ type header struct {
 	owed    uint16 // what its interim withheld, for its final reply to grant
 	async   uint64 // the AsyncId of a request put off, in its final reply's header alone
 
-	preauth Preauth // a NEGOTIATE's record, hashed for the connection's hash; zero for any other header
+	preauth Preauth // on 3.1.1, the hash up to a NEGOTIATE or a SESSION_SETUP, that one taken in; zero for any other header
 
-	session uint64  // the session it runs under: a related member's is that of the member before it
+	session uint64  // the session it runs under: a related member's that of the member before it, a SESSION_SETUP's what Made named
 	held    *Held   // what the connection held of that session at Unwrap; nil for none
 	tree    *Tree   // the tree Unwrap checked it against: nil where it names none, or none the session has
 	signer  *Signer // signs its reply: nil where the client signed nothing or the server holds no key
 	sealer  *Sealer // encrypts its reply, which is then not signed; nil for a plain one
+}
+
+// name writes the session v runs under into its reply's header, which opens
+// reply: a SESSION_SETUP's names the session it made, and a related member's the
+// one of the member before it, where the request's own names neither.
+func (v *header) name(reply []byte) {
+	if v.session != 0 {
+		(*wire.Header)(reply).SetSessionID(v.session)
+	}
 }
 
 // message is h's message in its record, from its header to the next member or
@@ -181,6 +192,7 @@ func (headerStage) Encode(h core.Header, s core.Status, out *resources.Buf) erro
 	if s == 0 && v.h.Command() == wire.CommandTreeConnect && v.state != nil && v.state.Tree != nil {
 		(*wire.Header)(out.B[at:]).SetTreeID(v.state.Tree.ID)
 	}
+	v.name(out.B[at:])
 	// decision: whose body it is comes from the handler and not from the command
 	// and status, which do not tell a copy past the server's limits, answered
 	// with them, from one that does not decode. It is taken once, so a member
@@ -241,9 +253,10 @@ func (headerStage) ReplyLen(h core.Header) int {
 // dialect (RFC 20 §4.8), and the connection's Conn, which every State it
 // builds shares.
 type router struct {
-	table *core.OpTable
-	conn  *core.Conn
-	smb   *Conn
+	table  *core.OpTable
+	conn   *core.Conn
+	smb    *Conn
+	client netip.Addr // the connection's client
 }
 
 // routed is a request and its State, allocated together, so routing a request
@@ -259,7 +272,8 @@ type routed struct {
 // other request, a related member with no prev included (RFC 20 §4.7). The
 // request's version is its connection's dialect, 0 until NEGOTIATE fixes one, and
 // its level is what its State then holds, so a row that needs a session or a tree
-// the State lacks is refused for it.
+// the State lacks is refused for it. Its Call is its own, built of the session its
+// State holds and of how it came.
 func (r *router) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.Request, error) {
 	q := &routed{req: core.Request{Version: h.Version(), Level: core.NeedsNothing, Conn: r.conn}}
 	if q.req.Version != 0 {
@@ -272,10 +286,14 @@ func (r *router) Route(h core.Header, prev *core.Request) (*core.OpTable, *core.
 		s.Conn = r.smb
 	}
 	if v, ok := h.(*header); ok {
-		s.Charge = v.h.CreditCharge()
+		s.Charge, s.header = v.h.CreditCharge(), v
 		s.Chained = shared && v.Related()
 		v.state = s
 		if err := s.settle(v); err != nil {
+			return r.table, nil, err
+		}
+		var err error
+		if q.req.Call, err = s.call(v, r.client); err != nil {
 			return r.table, nil, err
 		}
 	}
@@ -329,6 +347,29 @@ func (s *State) settle(v *header) error {
 		return errState
 	}
 	return nil
+}
+
+// call is what the request v heads calls the service as: with SMB's rules, and
+// under a session as the client at from and what its sign-in proved, protected as v
+// came (RFC 22 §16.1). It is built anew for each request, from the session the
+// request runs under.
+func (s *State) call(v *header, from netip.Addr) (vfs.Call, error) {
+	c := vfs.Call{Caps: vfs.SMBCaps}
+	if s.Session == nil {
+		return c, nil
+	}
+	var err error
+	if c.Identity, err = gss.Identity(s.Session.Proof, from); err != nil {
+		return vfs.Call{}, err
+	}
+	switch {
+	case v.sealed:
+		c.Identity.Protection = vfs.ProtectionPrivacy
+	case v.signer != nil:
+		c.Identity.Protection = vfs.ProtectionIntegrity
+	}
+	c.Session, c.Client = s.Session.Ref(), s.Session.Client
+	return c, nil
 }
 
 // stateOf is prev's State; nil with no prev, or with one no router of SMB

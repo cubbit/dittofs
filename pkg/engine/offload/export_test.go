@@ -28,3 +28,16 @@ func OnPlanned(p *Pass, fn func(carver.BlockPlan) error) { p.planned = fn }
 func Source(d Deps, p Pass, offers []journal.Offer, carried []carver.ChunkInfo) iter.Seq2[remote.Chunk, error] {
 	return source(d, p, offersByID(offers), carried)
 }
+
+// ErrDeadline fails a state that passed its deadline.
+var ErrDeadline = errDeadline
+
+// MetadataDeadline bounds the capture, a covering lookup, an intent and a
+// commit.
+const MetadataDeadline = metadataDeadline
+
+// ErrQueued is a put the pass's end cut in the syncer's queue.
+var ErrQueued = errQueued
+
+// Bounded is a state's bounded context and its release.
+var Bounded = bounded

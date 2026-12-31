@@ -96,8 +96,9 @@ SMB Kerberos authentication follows the SPNEGO protocol (RFC 4178) during `SESSI
 
 **Negotiation flow:**
 
-1. Server sends a `NEGOTIATE` response with a SPNEGO `NegTokenInit` advertising both the
-   Kerberos OID (`1.2.840.113554.1.2.2`) and NTLM as supported mechanisms.
+1. Server sends a `NEGOTIATE` response with a SPNEGO `NegTokenInit2` naming the Kerberos
+   OIDs (`1.2.840.113554.1.2.2` and Microsoft's) while it holds a key for a `cifs` service
+   name, and NTLM always.
 2. A client with a valid TGT obtains a service ticket for the `cifs/` SPN and sends an
    `AP-REQ` inside a SPNEGO `InitialContextToken`.
 3. Server validates the `AP-REQ` against the shared keytab (same keytab as the NFS adapter).
@@ -110,8 +111,9 @@ SMB Kerberos authentication follows the SPNEGO protocol (RFC 4178) during `SESSI
 `nfs/` service principal. The client Kerberos principal is mapped to a DittoFS
 principal, a local user or a directory principal, for authorization.
 
-**NTLM fallback:** when Kerberos is unavailable, the server falls back to NTLMv2. For local
-DittoFS users, the NTLMv2 response is validated against the stored NT hash. For AD domain users,
+**NTLM fallback:** a client that offers no Kerberos, and any client of a server that holds no
+key for a `cifs` service name, signs in with NTLMv2. No answer to a ticket is followed by
+NTLM. For local DittoFS users, the NTLMv2 response is validated against the stored NT hash. For AD domain users,
 the challenge/response is forwarded to the DC over a sealed NETLOGON secure channel (MS-NRPC
 sign+seal AES, post-ZeroLogon); the DC-returned SID is resolved through the LDAP/idmap pipeline,
 yielding the same UID/GID as Kerberos.

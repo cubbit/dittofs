@@ -16,7 +16,7 @@ Every request is signed and none is encrypted, but for `NEGOTIATE`, `ECHO` and t
   `quay.io/samba.org/samba-toolbox:v0.8`, signing required.
 - Credentials: the fixture's own, committed in `test/fsfuzz/fixture/smb/fixture.go`: `alice`, and
   `Administrator` where a test needs one. The domain was made for the recording and is gone.
-- Host: kernel `7.0.0-48-generic`, `tshark` 4.6.4.
+- Host: kernel `7.0.0-56-generic`, `tshark` 4.6.4.
 
 ## How it was produced
 
@@ -50,13 +50,18 @@ test/pcap-corpus/cut-golden.sh test/pcap-corpus/smb/tree/reference.pcap <frame> 
 | `samba-tree-shareinfo2-{request,reply}.hex` | 85 | 86 |
 | `samba-tree-shareinfo501-{request,reply}.hex` | 87 | 88 |
 | `samba-tree-shareinfo1005-{request,reply}.hex` | 89 | 90 |
-| `samba-tree-wkstainfo100-{request,reply}.hex` | 111 | 112 |
-| `samba-tree-wkstainfo101-{request,reply}.hex` | 113 | 114 |
-| `samba-tree-openpolicy-{request,reply}.hex` | 153 | 154 |
-| `samba-tree-lookupsids-{request,reply}.hex` | 155 | 156 |
-| `samba-tree-closepolicy-{request,reply}.hex` | 157 | 158 |
+| `samba-tree-srvinfo100-{request,reply}.hex` | 111 | 112 |
+| `samba-tree-enumshares0-{request,reply}.hex` | 117 | 118 |
+| `samba-tree-enumshares501-{request,reply}.hex` | 119 | 120 |
+| `samba-tree-shareinfo0-{request,reply}.hex` | 125 | 126 |
+| `samba-tree-wkstainfo100-{request,reply}.hex` | 147 | 148 |
+| `samba-tree-wkstainfo101-{request,reply}.hex` | 149 | 150 |
+| `samba-tree-openpolicy-{request,reply}.hex` | 189 | 190 |
+| `samba-tree-lookupsids-{request,reply}.hex` | 191 | 192 |
+| `samba-tree-closepolicy-{request,reply}.hex` | 193 | 194 |
 
-`enumshares` is `smbclient -L`'s, at level 1, and `enumshares-rpc` `rpcclient`'s, at level 2. Not
-recorded: `NetShareEnumAll` at levels 0 and 501, `NetShareGetInfo` at 0 and `NetSrvGetInfo` at 100,
-which neither client asked. Of `lsarpc`'s calls, `OpenPolicy2`, `OpenPolicy3`, `LookupSids2` and
-`LookupNames3` were not asked either.
+`enumshares` is `smbclient -L`'s, at level 1, and `enumshares-rpc` `rpcclient`'s, at level 2. The other
+numbers in a name are the level asked. `rpcclient` prints "unsupported info level" for `srvinfo100`,
+`enumshares0`, `enumshares501` and `shareinfo0`: it can't show them, but it sends them, and the server
+answers. Not recorded: `OpenPolicy2`, `OpenPolicy3`, `LookupSids2` and `LookupNames3` of `lsarpc`,
+which neither client asked.

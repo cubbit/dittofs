@@ -102,7 +102,7 @@ The rules are those of [the SMB plan's §1.5](rfc-22-smb-plan.md#15-general-rule
 | R3 | The `NEGOTIATE`, `CHALLENGE` and `AUTHENTICATE` bytes are kept exactly as they crossed the wire and passed in `SignInStep`. | MUST | RFC 22 §4.1 | T5.3 |
 | R4 | A session setup whose credential fails fails; it is never made anonymous or guest. A refused credential is `STATUS_LOGON_FAILURE`. | invariant | RFC 22 §4.1, §16.5 | T5.3 |
 | R5 | A null or guest session is set up as anonymous, holds no key and is exempt from the signing requirement. | MUST | RFC 22 §4.1, §16.1 | T5.3 |
-| R60 | A null and a guest session, once set up, are each reported once through `Keyless`, with the client's address and a guest's name from `Context.Guest`; so is a re-authentication as one of them, as `invalid` when it would change the session's kind (R40). | MUST | RFC 18 §3.6 | T5.3, T5.5 |
+| R60 | A null and a guest session, once set up, are each reported once through `Keyless`, with the client's address and a guest's name from `Context.Guest`; so is a re-authentication as one of them, as `invalid` when it would change the session's kind (R40). A setup or a re-authentication refused after `SignIn` accepted its user is reported as `refused`, naming that user. | MUST | RFC 18 §3.6 | T5.3, T5.4, T5.5 |
 | R6 | The session's identity has the `Proof` and `Protection` of RFC 22 §16.1's table, carries the source address and no claims. | MUST | RFC 22 §16.1 | T5.3 |
 | R7 | The session key comes back from `SignIn` beside the `Identity`, never in it. | invariant | RFC 22 §16.1 | T5.3 |
 | R8 | Every request's `Call` carries `SMBCaps`: `OpenFilesKeepNames`, `WantOpenID`, `GrantBelongsToOpen`, `ClientIsMachine` set; `PrivilegeOnEveryCall`, `SpellsReservedNames`, `ListsEveryEntry` unset; the `Call` also carries the session's `Session` and `Client`. | MUST | RFC 22 §16.1, RFC 20 §4.4 | T5.3 |
@@ -127,7 +127,7 @@ The rules are those of [the SMB plan's §1.5](rfc-22-smb-plan.md#15-general-rule
 | R18 | The adapter calls `Disconnect` for a session only when its last channel ends. | MUST | RFC 22 §4.3, RFC 20 §3.2 | T5.2, T5.6 |
 | R19 | A closed connection's in-progress requests are cancelled, and `Disconnect` runs within `OnClose`'s bound; one still failing then is retried through `Deps.Retry`, which holds one per client record per adapter; `ErrStaleClient` counts as success, and after the adapter stops a newer `Gen` ends the repeats. | MUST | RFC 20 §3.2 | T5.4 |
 | R20 | A session's cleanup is complete before a reconnect of that session is served, and it blocks no other session. A reconnect does not wait for a `Disconnect` handed to `Deps.Retry`. | invariant | RFC 20 §3.2 | T5.2, T5.4 |
-| R61 | A session is charged a fixed session cost, 4 KiB until M2 settles it, to the connection-state pool from its start until its cleanup is done; one the pool refuses is not started. | bound | RFC 24 §4.5 | T5.2, T5.3 |
+| R61 | A session is charged a fixed session cost, 4 KiB until M2 settles it, to the connection-state pool from its start until its cleanup is done; one the pool refuses is not started. From the last leg of its sign-in it is charged the user's name and SIDs too, and a leg the pool refuses those leaves no session. | bound | RFC 24 §4.5 | T5.2, T5.3 |
 | R62 | What the sessions of one client address hold, those being set up included, is at most a quarter of the connection-state pool. A session counts for the address of the connection it was started on, and an unfinished sign-in for that of the connection that carries it; past the quarter either is refused as where the pool is full. | bound | RFC 24 §4.5 | T5.2, T5.3, T5.4 |
 | R21 | All channels of a session are on one gateway node. | MUST | RFC 22 §4.2 | T5.6 |
 | R22 | A bind for a session this node does not hold is `STATUS_USER_SESSION_DELETED`. | MUST | RFC 22 §4.2 | T5.6 |
@@ -262,7 +262,7 @@ Rules: 3, 7, 8, 9.
 
 - **Track:** A. **Depends on:** T5.2, T5.3.
 
-**Covers:** R19, R20, R29 to R39, R41, R52 to R54, R58, R59, R62.
+**Covers:** R19, R20, R29 to R39, R41, R52 to R54, R58 to R60, R62.
 
 **Deliverables:** the per-client count and `Gen`, `Connect` with its `ClientInfo` and callbacks, `Disconnect` from `LOGOFF` and from a closed connection, retries through `Deps.Retry`, the `LOGOFF` handler and row, the record of its own for a guest session and for an all-zero `ClientGuid`, and the release of R54 in open state, with the store call that lists client records.
 
@@ -386,4 +386,4 @@ A suggestion only: one pull request per subtask works as well.
 11. **A guest's client record.** A guest session's `CREATE` needs a client, as `pkg/openstate` refuses an open whose client it does not know with `ErrStaleClient`. RFC 22 §4.4 therefore gives each guest session a record of its own, with `Recovery` never, which `vfs.Service`'s `Connect` accepts without proof (R58, R59). A null session opens no file and needs none.
 12. **Listing client records.** R54 needs a store call that finds a record with no shard mark, which `Get`, `ByName` and `ByShard` do not. It is `All`, which RFC 14 §11.1 declares.
 13. **The clock of the 60 s row.** Settled by RFC 20 §3.4: an adapter's timers run on the host's whatever `Deps.Clock` is, so RFC 22 §16.6's row runs in a `testing/synctest` bubble, as R16 and D4 do.
-14. **A new session's ID in its chain.** `Unwrap` takes the `SessionId` a related member inherits from the header before it (RFC 20 §4.7), and the handler makes a new session's ID after that header was read. No RFC says how the ID gets there, for a related member behind the `SESSION_SETUP` that made the session (R11, R14). It is settled before T5.3 starts.
+14. **A new session's ID in its chain.** `Unwrap` takes the `SessionId` a related member inherits from the header before it (RFC 20 §4.7), and the handler makes a new session's ID after that header was read. No RFC says how the ID gets there, for a related member behind the `SESSION_SETUP` that made the session (R11, R14). Settled in T5.3, inside `smb/protocol`: the handler writes the ID on the header `Unwrap` returned for its request. The reply's `SessionId`, its signature and the next member's `Unwrap` read it from there. A chain's members run one after another, so it is there by then.

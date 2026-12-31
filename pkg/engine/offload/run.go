@@ -1,6 +1,7 @@
 package offload
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -28,14 +29,61 @@ import (
 // callback, since the offered bytes are readable only there; the registry's
 // release runs when Run returns.
 //
+// ctx must carry a deadline: the package bounds its metadata states but sets
+// no deadline on the pass or its puts, so ctx's is what ends a running put
+// and the wait for a worker, the longest put deadline a writer may use
+// (RFC 8 §6.3 O1, RFC 9 §3.4).
+//
 // decision: only tests call Run until the binding's offload source runs
 // passes through it; nothing else holds its signature until then.
 func Run(ctx context.Context, d Deps, p Pass) []workqueue.Result {
+	ctx, end := span(ctx, d)
+	var t PipelineStats
+	rs, err := run(ctx, d, p, &t)
+	end(cmp.Or(err, firstErr(rs)))
+	p.Failures.account(p.Files, rs)
+	t.OffloadPasses = map[string]int64{passResult(rs): 1}
+	p.Stats.addPipeline(t, p.Failures)
+	return rs
+}
+
+// firstErr is the first file's error of rs that is no throttled put's, nil
+// when none has one: the span's error for a pass that failed no state of its
+// own. A store's backpressure is no failed pass (RFC 8 §6.3 O6). A pass its
+// end cut while a put queued ends its span with that cut, errQueued: the
+// pass itself failed to finish, whatever its files' counts.
+func firstErr(rs []workqueue.Result) error {
+	for _, r := range rs {
+		if r.Err != nil && r.Outcome != workqueue.Throttled {
+			return r.Err
+		}
+	}
+	return nil
+}
+
+// passSpan is the name of a pass's root span.
+const passSpan = "engine.offload_pass"
+
+// span opens the pass's root span with no attribute: the attributes of a call
+// through a function value escape, so even an unsampled span would allocate
+// them.
+func span(ctx context.Context, d Deps) (context.Context, func(error)) {
+	return d.Tracer(ctx, passSpan)
+}
+
+// run is Run's pass, its series added to t, answering each file's result and
+// the pass's own failure.
+func run(ctx context.Context, d Deps, p Pass, t *PipelineStats) ([]workqueue.Result, error) {
 	removed := false
 	var a *assembly
 	var byID map[journal.FileID]journal.Offer
 	var cut map[journal.FileID]bool
-	c, err := capture(ctx, p)
+	began := d.Clock.Now()
+	c, err := capture(ctx, d.Clock, p)
+	t.observe(stateCapture, d.Clock.Now().Sub(began))
+	if err != nil {
+		t.retry(stateCapture)
+	}
 	if err == nil {
 		defer c.end()
 		err = d.Offers.OffloadMany(ctx, c.throughs, p.Limit, p.Widen, func(ctx context.Context, offers []journal.Offer, report func(journal.FileID, []journal.Extent) error) error {
@@ -47,7 +95,7 @@ func Run(ctx context.Context, d Deps, p Pass) []workqueue.Result {
 			}
 			byID, cut = offersByID(offers), limitCut(p.Limit, offers)
 			var err error
-			if a, err = assemble(d, p, report, func(pl carver.BlockPlan) error {
+			if a, err = assemble(d, p, t, report, func(pl carver.BlockPlan) error {
 				if len(pl.Carried) == 0 {
 					return commit(ctx, d, p, byID, a, pl, entity.BlockName{}, nil)
 				}
@@ -63,7 +111,7 @@ func Run(ctx context.Context, d Deps, p Pass) []workqueue.Result {
 				}
 				return a.add(ci)
 			}
-			if err := carve(ctx, d, p, offers, emit, a.hold); err != nil {
+			if err := carve(ctx, d, p, t, offers, emit, a.hold); err != nil {
 				return err
 			}
 			return a.finish(d.Clock.Now())
@@ -75,12 +123,13 @@ func Run(ctx context.Context, d Deps, p Pass) []workqueue.Result {
 	// not cover waits for its next age tick, no more. Answer such a file
 	// Retry if removals are seen to strand dirty bytes past that tick.
 	if removed {
-		return slices.Repeat([]workqueue.Result{{Outcome: workqueue.Done}}, len(p.Files))
+		return slices.Repeat([]workqueue.Result{{Outcome: workqueue.Done}}, len(p.Files)), nil
 	}
 	rs := slices.Repeat([]workqueue.Result{{Outcome: workqueue.Retry, Err: err}}, len(p.Files))
 	if a == nil {
-		return rs
+		return rs, err
 	}
+	t.observe(stateAssemble, a.folding)
 	for i, f := range p.Files {
 		switch o, offered := byID[journal.NewFileID(f.ID)]; {
 		case a.failed[f.ID] != nil:
@@ -107,7 +156,7 @@ func Run(ctx context.Context, d Deps, p Pass) []workqueue.Result {
 			rs[i] = workqueue.Result{Outcome: workqueue.Done}
 		}
 	}
-	return rs
+	return rs, err
 }
 
 // limitCut is the offers the limit may have cut: when the bytes offered reach

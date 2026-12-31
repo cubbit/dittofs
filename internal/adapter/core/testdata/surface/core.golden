@@ -38,7 +38,7 @@ func (c *Conn) Remote() netip.Addr
 
 func (c *Conn) Send(h Header, msg *resources.Buf, before uint64) error
 
-func (c *Conn) SetSession(s string)
+func (c *Conn) SetSession(sessions func() string)
 
 func (c *Conn) Settings() settings.Settings
 

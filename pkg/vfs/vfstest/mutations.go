@@ -40,6 +40,8 @@ type Mutation struct {
 
 	// Keyless is the setup a Keyless call told of; nil in any other call.
 	Keyless *vfs.KeylessSetup
+	// SignIn is the leg a SignIn call ran; nil in any other call.
+	SignIn *vfs.SignInStep
 
 	// The answer, set when the call returns.
 	Err  error
@@ -436,7 +438,7 @@ func (rec *Mutations) MoveTarget(ctx context.Context, c vfs.Call, h vfs.Handle) 
 }
 
 func (rec *Mutations) SignIn(ctx context.Context, step vfs.SignInStep) (_ vfs.SignInResult, err error) {
-	defer rec.start(Mutation{Op: vfs.OpSignIn})(&err)
+	defer rec.start(Mutation{Op: vfs.OpSignIn, SignIn: &step})(&err)
 	return rec.s.SignIn(ctx, step)
 }
 

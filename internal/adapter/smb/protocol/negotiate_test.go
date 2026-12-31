@@ -119,10 +119,10 @@ func TestCapsOfEachDialect(t *testing.T) {
 		{"3.0", 0x0300, persistent | multichannel | encryption, nil, nil, Caps{Signing: SigningAESCMAC, Encryption: CipherAES128CCM, Durable: DurablePersistent, Multichannel: true}},
 		{"3.0.2", 0x0302, encryption, nil, nil, Caps{Signing: SigningAESCMAC, Encryption: CipherAES128CCM, Durable: DurableV2}},
 		{"3.1.1, no context but the hash", 0x0311, encryption, nil, nil, Caps{Signing: SigningAESCMAC, Durable: DurableV2}},
-		{"3.1.1, everything", 0x0311, persistent, ciphers, signing, Caps{Signing: SigningAESGMAC, Encryption: CipherAES256GCM, Durable: DurablePersistent}},
-		{"3.1.1, no AES-256-GCM", 0x0311, 0, ciphers[:3], signing[:2], Caps{Signing: SigningAESCMAC, Encryption: CipherAES128GCM, Durable: DurableV2}},
-		{"3.1.1, CCM alone", 0x0311, 0, []Cipher{CipherAES128CCM, CipherAES256CCM}, signing[2:], Caps{Signing: SigningAESGMAC, Encryption: CipherAES256CCM, Durable: DurableV2}},
-		{"3.1.1, AES-128-CCM", 0x0311, 0, ciphers[:1], signing[1:2], Caps{Signing: SigningAESCMAC, Encryption: CipherAES128CCM, Durable: DurableV2}},
+		{"3.1.1, everything", 0x0311, persistent, ciphers, signing, Caps{Signing: SigningAESGMAC, Encryption: CipherAES128GCM, Durable: DurablePersistent}},
+		{"3.1.1, no AES-128-GCM", 0x0311, 0, []Cipher{CipherAES128CCM, CipherAES256CCM, CipherAES256GCM}, signing[:2], Caps{Signing: SigningAESCMAC, Encryption: CipherAES256GCM, Durable: DurableV2}},
+		{"3.1.1, CCM alone", 0x0311, 0, []Cipher{CipherAES128CCM, CipherAES256CCM}, signing[2:], Caps{Signing: SigningAESGMAC, Encryption: CipherAES128CCM, Durable: DurableV2}},
+		{"3.1.1, AES-256-CCM", 0x0311, 0, []Cipher{CipherAES256CCM}, signing[1:2], Caps{Signing: SigningAESCMAC, Encryption: CipherAES256CCM, Durable: DurableV2}},
 		{"3.1.1, nothing in common", 0x0311, 0, []Cipher{0, 5}, []SigningAlg{0, 3}, Caps{Signing: SigningAESCMAC, Durable: DurableV2}},
 	} {
 		for range 2 {

@@ -77,8 +77,8 @@ const extractions = 4
 // drain answered is lost or answered with a final error.
 //
 // decision: the extraction onto an SMB mount beside it is not here, since
-// the node's SMB adapter serves no file operation yet. Add it to this test
-// once it does.
+// the node's SMB adapter does not serve all that a mount needs yet. Add it to
+// this test once it does.
 func TestNFSRestartDrain(t *testing.T) {
 	src, members := sourceTarball(t)
 	want := t.TempDir()
