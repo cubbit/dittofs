@@ -152,8 +152,9 @@ func (e *Engine) table() bindings {
 // until the next start, and one Start was not handed whose journal or store
 // holds what only a start applies (startOwed). A share its journal's work
 // queue refused is served all the same: Bind answers ErrUnavailable, and each
-// later Bind of it adds it where it is missing. The lifecycle mutex is held to read and swap the table, and across the journal's Share that
-// replaces a served share's limit, which does no I/O; never across I/O.
+// later Bind of it adds it where it is missing. The lifecycle mutex is held to
+// read and swap the table, and across the journal's Share that replaces a
+// served share's limit, which does no I/O; never across I/O.
 func (e *Engine) Bind(ctx context.Context, s Share) error {
 	if err := validShare(s); err != nil {
 		return err

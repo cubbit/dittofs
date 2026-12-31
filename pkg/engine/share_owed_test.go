@@ -75,8 +75,8 @@ func TestALateBindKeepsAWriteNotApplied(t *testing.T) {
 	f := r.fileIn(t, late, "f")
 	r.writeOn(t, r.handle(t, late.Tag), f, 4096, 4096, committed)
 	r.begin(t)
-	if err := r.e.Bind(t.Context(), late); err == nil {
-		t.Error("Bind attached a share whose journal holds a write not applied")
+	if err := r.e.Bind(t.Context(), late); !errors.Is(err, vfserr.ErrUnavailable) {
+		t.Errorf("Bind of a share whose journal holds a write not applied = %v, want ErrUnavailable", err)
 	}
 	if err := r.writeTo(t, late, f); err == nil {
 		if err := r.e.CommitExistence(t.Context(), late.ID, f); err != nil {

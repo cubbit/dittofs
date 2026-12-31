@@ -58,9 +58,11 @@ func (u *unit) allocations(t *testing.T, f entity.FileID, want ...run) {
 	}
 }
 
-// noJournal is a journal handle any call of which panics, but the listing of
-// its dirty files, which the share's Bind reads.
+// noJournal is a journal handle any call of which panics, but the listings of
+// its files and its dirty files, which the share's Bind reads.
 type noJournal struct{ engine.Handle }
+
+func (noJournal) Files() iter.Seq[journal.FileID] { return func(func(journal.FileID) bool) {} }
 
 func (noJournal) DirtyFiles() iter.Seq2[journal.FileID, time.Time] {
 	return func(func(journal.FileID, time.Time) bool) {}

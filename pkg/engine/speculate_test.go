@@ -466,8 +466,8 @@ func TestFillsScanCapCountsInReadaheadBlocks(t *testing.T) {
 }
 
 // restart stops the engine's group commits, reopens the journal as a new
-// process finds it, and builds, starts and binds a new engine over the same
-// store, with a new flow on the rig's syncer.
+// process finds it, and builds a new engine over the same store and starts it
+// on the share, with a new flow on the rig's syncer.
 func (r *remoteRig) restart(t *testing.T) {
 	t.Helper()
 	r.e.CloseGroupCommits()
@@ -480,10 +480,7 @@ func (r *remoteRig) restart(t *testing.T) {
 	if err := e.Apply(enginetest.Settings); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.Start(t.Context(), nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.Bind(t.Context(), r.share); err != nil {
+	if err := e.Start(t.Context(), []engine.Share{r.share}); err != nil {
 		t.Fatal(err)
 	}
 	r.e = e
