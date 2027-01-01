@@ -93,6 +93,29 @@ func (g *gate) shut() {
 	g.mu.Unlock()
 }
 
+// awaitIn waits for done inside the gates of in, at most two bindings, a
+// clone's two shares. It answers errRemoved once either gate is shut, so an
+// unbind never waits for what done waits for, and ctx's error at its end. With
+// done closed at the same moment as either, it answers any of them.
+func awaitIn(ctx context.Context, done <-chan struct{}, in ...*binding) error {
+	var down [2]<-chan struct{} // nil, which never fires, for one not named
+
+	for i, b := range in {
+		down[i] = b.gate.shutdown()
+	}
+
+	select {
+	case <-done:
+		return nil
+	case <-down[0]:
+		return errRemoved
+	case <-down[1]:
+		return errRemoved
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // shutdown is a channel that closes once the gate is shut, so a call waiting
 // inside the gate for something that may never come can leave it and let the
 // shut gate drain.

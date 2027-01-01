@@ -15,11 +15,16 @@ import (
 // on each other in a cycle (RFC 8 §6.4). Each is the file's one guard, so it
 // waits out a removal holding it and a removal waits it out; unlike a
 // removal's, it leaves the file to the group commit, which the pass's capture
-// commits through. It answers the release of every guard taken, or ctx's
-// error with none held. The release lets go only of a guard still the one it
-// took, so a guard a share's drop released, and someone took again since, is
-// left to its new holder.
-func (e *Engine) offerGuard(ctx context.Context, files []entity.FileID) (unlock func(), err error) {
+// commits through. It answers the release of every guard taken, or awaitGuard's
+// error with none held, a wait ending with ctx or once a share of in is
+// unbound. The release lets go only of a guard still the one it took, so a
+// guard a share's drop released, and someone took again since, is left to its
+// new holder.
+func (e *Engine) offerGuard(
+	ctx context.Context,
+	files []entity.FileID,
+	in ...*binding,
+) (unlock func(), err error) {
 	taken := make([]chan struct{}, 0, len(files))
 	unlock = func() {
 		for i, ch := range taken {
@@ -34,7 +39,7 @@ func (e *Engine) offerGuard(ctx context.Context, files []entity.FileID) (unlock 
 	for _, f := range files {
 		fe := e.files.lockFor(f)
 		for fe.guardDone != nil {
-			if fe, err = e.awaitGuard(ctx, f, fe); err != nil {
+			if fe, err = e.awaitGuard(ctx, f, fe, in...); err != nil {
 				unlock()
 				return nil, err
 			}
@@ -59,11 +64,12 @@ func (e *Engine) offerGuard(ctx context.Context, files []entity.FileID) (unlock 
 //
 // decision: it waits on a busy guard while holding the guards it took, and
 // retries a failing existence commit, both until ctx ends, so the caller's
-// deadline bounds how long a removal of the pass's files waits. A fence that
-// starts once it has taken its guards is waited out the same way: its commit
-// retries until ctx ends. The pipeline's capture sets that deadline, its
-// metadata deadline. Take each guard without waiting, and answer a busy file
-// Retry, if removals are seen to queue behind passes.
+// deadline bounds how long a removal of the pass's files waits; an unbind of
+// the share ends the wait for a guard before that. A fence that starts once it
+// has taken its guards is waited out the same way: its commit retries until ctx
+// ends. The pipeline's capture sets that deadline, its metadata deadline. Take
+// each guard without waiting, and answer a busy file Retry, if removals are
+// seen to queue behind passes.
 //
 // decision: the share's gate covers the capture only. The offer that follows
 // runs on the share's handle, whose Close waits out every call in flight, so
@@ -81,7 +87,8 @@ func (e *Engine) offerCapture(ctx context.Context, b *binding, files []entity.Fi
 		return nil, nil, err
 	}
 	files = identityOrder(files)
-	unlock, err = e.offerGuard(ctx, files)
+
+	unlock, err = e.offerGuard(ctx, files, b)
 	if err != nil {
 		return nil, nil, err
 	}

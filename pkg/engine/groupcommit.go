@@ -1647,10 +1647,16 @@ func (e *Engine) settle(g *groupCommit, c captured, ok bool, retry time.Time) (d
 // marks f due at once and waits until a batch covers every operation f held
 // when called, which a batch already in flight that captured fewer does not,
 // or until ctx ends. An operation the group commit does not capture, a
-// removal's, is waited for until ctx ends. Over a read-only journal, which no
+// removal's, is waited for until ctx ends or b's share is unbound, or any of
+// also's, a clone's other share. Over a read-only journal, which no
 // batch syncs, f holding operations answers at once as journalErr does (RFC 8
 // §11.2); f holding none answers nil, a read-only journal or not.
-func (e *Engine) commitNow(ctx context.Context, b *binding, f entity.FileID) error {
+func (e *Engine) commitNow(
+	ctx context.Context,
+	b *binding,
+	f entity.FileID,
+	also ...*binding,
+) error {
 	fe := e.files.lockOf(f)
 	if fe == nil {
 		return nil
@@ -1661,14 +1667,25 @@ func (e *Engine) commitNow(ctx context.Context, b *binding, f entity.FileID) err
 	}
 	target := fe.ops[len(fe.ops)-1].version
 	e.files.unlock(f, fe)
-	return e.commitThrough(ctx, b, f, target)
+
+	return e.commitThrough(ctx, b, f, target, also...)
 }
 
 // commitThrough is commitNow covering f's operations at or below target only.
 // A journal read-only when it starts, or turned read-only while it waits, as
 // when the batch it drove fails its sync, answers at once as journalErr does;
 // operations a batch already committed answer nil first.
-func (e *Engine) commitThrough(ctx context.Context, b *binding, f entity.FileID, target journal.Version) error {
+//
+// Only the wait for a guard ends with an unbind: the group commit's loop goes
+// on after one, so a pass always returns, and a guard taken since the look is
+// met at the next.
+func (e *Engine) commitThrough(
+	ctx context.Context,
+	b *binding,
+	f entity.FileID,
+	target journal.Version,
+	also ...*binding,
+) error {
 	g := b.gc
 	for {
 		g.mu.Lock()
@@ -1697,12 +1714,11 @@ func (e *Engine) commitThrough(ctx context.Context, b *binding, f entity.FileID,
 		// own phase 1, and no batch captures f meanwhile: wait for the guard
 		// rather than asking a batch that would only skip f again.
 		if ch := e.guardOf(f); ch != nil {
-			select {
-			case <-ch:
-				continue
-			case <-ctx.Done():
-				return ctx.Err()
+			if err := awaitIn(ctx, ch, append(also, b)...); err != nil {
+				return err
 			}
+
+			continue
 		}
 		g.mu.Lock()
 		d := g.due[f]
@@ -1734,9 +1750,9 @@ func (e *Engine) covered(f entity.FileID, v journal.Version) bool {
 	return len(fe.ops) == 0 || fe.ops[0].version.Compare(v) > 0
 }
 
-// waitBatch returns once f is in no batch, or at ctx's end: a commit of f
-// that starts after it cannot overtake one in flight.
-func (e *Engine) waitBatch(ctx context.Context, f entity.FileID) error {
+// waitBatch returns once f is in no batch, at ctx's end, or once a share of in
+// is unbound: a commit of f that starts after it cannot overtake one in flight.
+func (e *Engine) waitBatch(ctx context.Context, f entity.FileID, in ...*binding) error {
 	for {
 		fe := e.files.lockOf(f)
 		if fe == nil || !fe.inBatch {
@@ -1747,10 +1763,9 @@ func (e *Engine) waitBatch(ctx context.Context, f entity.FileID) error {
 		}
 		ch := fe.batchDone
 		e.files.unlock(f, fe)
-		select {
-		case <-ch:
-		case <-ctx.Done():
-			return ctx.Err()
+
+		if err := awaitIn(ctx, ch, in...); err != nil {
+			return err
 		}
 	}
 }

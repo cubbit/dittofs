@@ -227,13 +227,15 @@ func answeredRefusal(err error) bool {
 // the caller's context ends, which answers retry-later with the refusal's own
 // cause and never the context's error (RFC 8 §10.2). It does not wait when the
 // journal refused its limit, since no raise will come, nor when the context's
-// deadline has already passed on the engine's clock.
+// deadline has already passed on the engine's clock. The unbind of b's share
+// ends that wait, as does that of also's, a clone's source.
 func answeringRefusals[T any](
 	ctx context.Context,
 	e *Engine,
 	b *binding,
 	wait bool,
 	call func() (T, error),
+	also ...*binding,
 ) (T, error) {
 	var at step
 
@@ -252,7 +254,8 @@ func answeringRefusals[T any](
 
 		e.spec.cancelFor(b, r)
 
-		if wait && e.mayWait(ctx, b, r, changed) && e.awaitRaise(ctx, changed, b.gate.shutdown()) {
+		if wait && e.mayWait(ctx, b, r, changed) &&
+			e.awaitRaise(ctx, changed, append(also, b)...) {
 			if ctx.Err() != nil {
 				answer, _ := e.answered(b, err)
 
@@ -288,10 +291,13 @@ func closed(c <-chan struct{}) bool {
 
 // awaitRaise waits until the raise changes the limit or the journal refuses
 // one, which is when changed closes, and reports true; or until ctx ends or
-// the share's gate is shut, which is when down closes, and reports false. A
-// change that already happened does not wait. A hook tells a test when a call
-// is about to block.
-func (e *Engine) awaitRaise(ctx context.Context, changed, down <-chan struct{}) bool {
+// the gate of a share of in is shut, and reports false. A change that already
+// happened does not wait. A hook tells a test when a call is about to block.
+func (e *Engine) awaitRaise(
+	ctx context.Context,
+	changed <-chan struct{},
+	in ...*binding,
+) bool {
 	select {
 	case <-changed:
 	default:
@@ -299,13 +305,7 @@ func (e *Engine) awaitRaise(ctx context.Context, changed, down <-chan struct{}) 
 			(*h)()
 		}
 
-		select {
-		case <-changed:
-		case <-down:
-			return false
-		case <-ctx.Done():
-			return false
-		}
+		return awaitIn(ctx, changed, in...) == nil
 	}
 
 	return true

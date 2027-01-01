@@ -193,8 +193,9 @@ func (l *removalLists) settled(list *removalList, o *obligation, a answer) {
 // share to end or for the shares of the queue to change. A run that fails keeps
 // its place, so while files that only fail fill a share's room, a refused one
 // waits for one of them to go on, or for a restart: its guard stays held and
-// its caller waits to its own deadline. Post the refused files first when a
-// failed run ends if a share is ever found full of failing files.
+// its caller waits to its own deadline or to the unbind of its share. Post the
+// refused files first when a failed run ends if a share is ever found full of
+// failing files.
 func (l *removalLists) after(k workqueue.Key) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
