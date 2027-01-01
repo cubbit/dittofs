@@ -175,13 +175,13 @@ func TestHeaderRefused(t *testing.T) {
 	tr := mustBuild(t, map[string]any{})
 	good := encode(t, tr, fixtureInput(t, "text.json")).Body
 
-	n, off, err := body.ParseHeader(good, testMax)
+	n, off, err := body.ParseHeader(good, testMax, version)
 	if err != nil {
 		t.Fatalf("ParseHeader of the fixture's body: %v", err)
 	}
 
 	withVersion := func(v byte) []byte { b := bytes.Clone(good); b[0] = v; return b }
-	withLength := func(l int) []byte { return append(body.AppendHeader(nil, l), good[off:]...) }
+	withLength := func(l int) []byte { return append(body.AppendHeader(nil, version, l), good[off:]...) }
 
 	for _, c := range []struct {
 		name string
@@ -279,8 +279,8 @@ func TestThroughTheChain(t *testing.T) {
 			t.Errorf("%s: the body opens %x, want the envelope %x", c.name, b[:min(len(b), 4)], want)
 		}
 
-		if len(census) != len(c.ids)/2 || (len(census) == 1 && (census[0].ID != id || census[0].Version != 1)) {
-			t.Errorf("%s: census %+v, want %d entries of ID %#04x, version 1", c.name, census, len(c.ids)/2, id)
+		if len(census) != len(c.ids)/2 || (len(census) == 1 && (census[0].ID != id || census[0].Version != version)) {
+			t.Errorf("%s: census %+v, want %d entries of ID %#04x, version %d", c.name, census, len(c.ids)/2, id, version)
 		}
 
 		if again, _ := chainEncode(t, consent, c.plain); !bytes.Equal(again, b) {

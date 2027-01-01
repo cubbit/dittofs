@@ -3,16 +3,21 @@ package zstd
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/klauspost/compress/zstd"
 
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -27,12 +32,20 @@ import (
 // 10,000 inputs quick.
 const testMax = 512 << 10
 
-// TestMain builds every codec and warms each of its slots, which the
-// library hands out in turn, at the chunk maximum, before any test's
+// The warm-up's shape. The library keeps its encoders in a bounded LIFO
+// pool, so calls in sequence reuse one encoder and leave the rest cold; only
+// more callers than encoders at once reach every one.
+const (
+	warmCallers = 4 // callers per GOMAXPROCS slot, so every slot is taken at once
+	warmRounds  = 8 // encodes per caller, so each encoder runs more than once
+)
+
+// TestMain builds every codec and warms each of its slots, by encoding from
+// more callers than slots at once at the chunk maximum, before any test's
 // profile watch takes its heap baseline: the codecs are process-wide and
 // never freed, so a watch whose test first built them would see them as
-// growth. Building and running them must start no goroutine, which no
-// watch could see once they are built, so it is checked here.
+// growth. Building and running them must start no goroutine, which no watch
+// could see once they are built, so it is checked here.
 func TestMain(m *testing.M) {
 	before := runtime.NumGoroutine()
 
@@ -61,13 +74,33 @@ func warm() error {
 			return err
 		}
 
-		for _, in := range ins {
-			for range runtime.GOMAXPROCS(0) {
-				b := e.EncodeAll(in, nil)
-				if _, err := d.DecodeAll(b, make([]byte, 0, len(in)+maxBlock)); err != nil {
-					return err
+		var (
+			wg   sync.WaitGroup
+			mu   sync.Mutex
+			errs []error
+		)
+
+		for range warmCallers * runtime.GOMAXPROCS(0) {
+			wg.Go(func() {
+				for range warmRounds {
+					for _, in := range ins {
+						b := e.EncodeAll(in, nil)
+						if _, err := d.DecodeAll(b, make([]byte, 0, len(in)+maxBlock)); err != nil {
+							mu.Lock()
+							errs = append(errs, err)
+							mu.Unlock()
+
+							return
+						}
+					}
 				}
-			}
+			})
+		}
+
+		wg.Wait()
+
+		if err := errors.Join(errs...); err != nil {
+			return err
 		}
 	}
 
@@ -101,14 +134,54 @@ func subject() transformtest.Subject {
 	}
 }
 
-// The transform passes RFC 5's transform conformance suite and its v1
-// fixtures, over a provider holding no material. Catches a lossy, unbounded,
-// racy or nondeterministic encoder, a foreign error, a transform asking the
-// provider for anything, and an encoder or library change under format
-// version 1.
+// The transform passes RFC 5's transform conformance suite and its
+// fixtures, v1's decoded and v2's encoded and decoded, over a provider
+// holding no material. Catches a lossy, unbounded, racy or nondeterministic
+// encoder, a foreign error, a transform asking the provider for anything,
+// and an encoder or library change under the format version Encode writes.
 func TestConformance(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	transformtest.Run(t, subject())
+}
+
+// Every level from −128 to 22 has an encoder, at the speed the format
+// version's fixtures were recorded under: below 3 the fastest, 0 as 3, 3 to
+// 5 the default, 6 to 9 the better, 10 up the best. Catches a level whose
+// speed has no encoder, which panics when the transform is built, and a
+// library release moving any level to another speed, which writes bodies no
+// fixture recorded under the same format version.
+func TestEveryLevelHasAnEncoder(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	const (
+		lowest    = math.MinInt8 // the lowest level one signed byte keys
+		highest   = 22           // the top of zstd's own scale
+		betterMin = 6            // the lowest level at the better speed
+		bestMin   = 10           // the lowest level at the best speed
+	)
+
+	for level := lowest; level <= highest; level++ {
+		s := speedOf(level)
+		if _, ok := encoders[s]; !ok {
+			t.Errorf("speedOf(%d) = %v, which has no encoder", level, s)
+		}
+
+		want := zstd.SpeedBestCompression
+		switch {
+		case level == 0:
+			want = zstd.SpeedDefault // level 0 is the default level
+		case level < defaultLevel:
+			want = zstd.SpeedFastest
+		case level < betterMin:
+			want = zstd.SpeedDefault
+		case level < bestMin:
+			want = zstd.SpeedBetterCompression
+		}
+
+		if s != want {
+			t.Errorf("speedOf(%d) = %v, want %v", level, s, want)
+		}
+	}
 }
 
 // LengthKey is the level as one signed byte, 3's when none is given, the
@@ -188,7 +261,8 @@ func encode(t *testing.T, tr transform.Transform, plain []byte) transform.Encode
 	return enc
 }
 
-// fixtureInput is the input of the v1 fixture case in file name.
+// fixtureInput is the input of the fixture case in file name, of the
+// format version Encode writes.
 func fixtureInput(t *testing.T, name string) []byte {
 	return fixture(t, name).Input
 }
@@ -196,7 +270,7 @@ func fixtureInput(t *testing.T, name string) []byte {
 func fixture(t *testing.T, name string) transformtest.Fixture {
 	t.Helper()
 
-	raw, err := os.ReadFile(filepath.Join("testdata/fixtures/v1", name))
+	raw, err := os.ReadFile(filepath.Join("testdata/fixtures", fmt.Sprintf("v%d", version), name))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,8 +383,8 @@ func TestThroughTheChain(t *testing.T) {
 			t.Errorf("%s: the body opens %x, want the envelope %x", c.name, b[:min(len(b), 4)], want)
 		}
 
-		if len(census) != len(c.ids)/2 || (len(census) == 1 && (census[0].ID != id || census[0].Version != 1)) {
-			t.Errorf("%s: census %+v, want %d entries of ID %#04x, version 1", c.name, census, len(c.ids)/2, id)
+		if len(census) != len(c.ids)/2 || (len(census) == 1 && (census[0].ID != id || census[0].Version != version)) {
+			t.Errorf("%s: census %+v, want %d entries of ID %#04x, version %d", c.name, census, len(c.ids)/2, id, version)
 		}
 
 		out, err := dec.Decode(t.Context(), ns, nil, [32]byte{}, b, testMax, census)

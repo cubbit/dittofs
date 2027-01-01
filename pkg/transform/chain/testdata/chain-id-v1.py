@@ -39,8 +39,8 @@ def chain_id(encoded):
 
 
 # The encrypt transform is ID 0x0010, format version 1, with an empty length
-# key (RFC 5 Appendix B.1); zstd is ID 0x0001, format version 1, its length key
-# the level as one signed byte (RFC 5 Appendix A). The compress-then-encrypt
+# key (RFC 5 Appendix B.1); a compressor at ID 0x0001, version 1, has its
+# length key the level as one signed byte (RFC 5 Appendix A). The compress-then-encrypt
 # chain's encrypt entry declares its two kinds in the order that kind-then-ID
 # order reverses.
 d1 = (b"data-key", b"d1", bytes(range(0x00, 0x20)))

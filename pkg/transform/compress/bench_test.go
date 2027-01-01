@@ -8,6 +8,7 @@ package compress_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -76,10 +77,19 @@ var (
 	procs  int
 )
 
-// setup builds a chain per config and runs each one's codecs on every
-// GOMAXPROCS slot at the largest size, before any benchmark's profile watch
-// takes its heap baseline: the zstd codecs are process-wide and never freed,
-// so a watch whose benchmark first built them would see them as growth.
+// The warm-up's shape. The zstd library keeps its encoders in a bounded LIFO
+// pool, so encodes in sequence reuse one encoder and leave the rest cold; only
+// more callers than encoders at once reach every one.
+const (
+	warmCallers = 4 // callers per GOMAXPROCS slot, so every slot is taken at once
+	warmRounds  = 8 // encodes per caller, so each encoder runs more than once
+)
+
+// setup builds a chain per config and runs each one's codecs from more
+// callers than GOMAXPROCS slots at once at the largest size, before any
+// benchmark's profile watch takes its heap baseline: the zstd codecs are
+// process-wide and never freed, so a watch whose benchmark first built them
+// would see them as growth.
 var setup = sync.OnceValue(func() error {
 	ctx := context.Background()
 	procs = runtime.GOMAXPROCS(0)
@@ -100,18 +110,34 @@ var setup = sync.OnceValue(func() error {
 		if err != nil {
 			return fmt.Errorf("Pin(%s): %w", c.name, err)
 		}
-		for _, in := range warm {
-			for range procs {
-				body, census, err := a.Encode(ctx, nil, [32]byte{}, in)
-				if err != nil {
-					return fmt.Errorf("Encode(%s): %w", c.name, err)
+		var (
+			wg   sync.WaitGroup
+			mu   sync.Mutex
+			errs []error
+		)
+		for range warmCallers * procs {
+			wg.Go(func() {
+				for range warmRounds {
+					for _, in := range warm {
+						body, census, err := a.Encode(ctx, nil, [32]byte{}, in)
+						if err == nil {
+							_, err = ch.Decode(ctx, ns, make([]byte, 0, len(in)+decodeRoom), [32]byte{}, body, len(in), census)
+						}
+						if err != nil {
+							mu.Lock()
+							errs = append(errs, fmt.Errorf("warming %s: %w", c.name, err))
+							mu.Unlock()
+							return
+						}
+					}
 				}
-				if _, err := ch.Decode(ctx, ns, make([]byte, 0, len(in)+decodeRoom), [32]byte{}, body, len(in), census); err != nil {
-					return fmt.Errorf("Decode(%s): %w", c.name, err)
-				}
-			}
+			})
 		}
+		wg.Wait()
 		a.Release()
+		if err := errors.Join(errs...); err != nil {
+			return err
+		}
 	}
 	return nil
 })

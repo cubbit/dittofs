@@ -152,10 +152,10 @@ func span(lo, hi byte) []byte {
 
 // TestChainIDVectors pins Pin's chain ID to RFC 5 §2.8's vectors, over test
 // transforms declaring the vectors' IDs, versions, length keys and material:
-// the encrypt transform's 0x0010 and zstd's 0x0001 at level 3. The second
-// chain's encrypt entry declares its kinds in the order kind-then-ID order
-// reverses, so an unsorted encoding, and a step order other than the
-// configured one, give another ID.
+// the encrypt transform's 0x0010 and a compressor at ID 0x0001, version 1,
+// at level 3. The second chain's encrypt entry declares its kinds in the
+// order kind-then-ID order reverses, so an unsorted encoding, and a step
+// order other than the configured one, give another ID.
 func TestChainIDVectors(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	zstd := keyed{id: 0x0001, stage: transform.StageCompress, version: 1}

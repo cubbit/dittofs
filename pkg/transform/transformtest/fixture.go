@@ -288,16 +288,20 @@ func fixtureEncode(ctx context.Context, e *env) error {
 	return nil
 }
 
-// The transform ships a fixture for the format version Encode writes
-// (RFC 5 §4 item 7). Catches a format version with no recorded bodies.
+// The transform ships a fixture for every format version from the first to
+// the one Encode writes (RFC 5 §4 items 4 and 7), since it must decode each
+// one it ever wrote. Catches a format version with no recorded bodies, the
+// current one or an older one whose fixtures went missing.
 func fixtureCurrent(_ context.Context, e *env) error {
 	cases, err := e.fixtures()
 	if err != nil {
 		return err
 	}
 
-	if !slices.ContainsFunc(cases, func(c fixtureCase) bool { return c.Version == e.enc.Version() }) {
-		return fmt.Errorf("no fixture under %s/v%d, the format version Encode writes", e.s.fixtureDir(), e.enc.Version())
+	for v := uint8(1); v <= e.enc.Version(); v++ {
+		if !slices.ContainsFunc(cases, func(c fixtureCase) bool { return c.Version == v }) {
+			return fmt.Errorf("no fixture under %s/v%d, a format version Encode writes or wrote", e.s.fixtureDir(), v)
+		}
 	}
 
 	return nil

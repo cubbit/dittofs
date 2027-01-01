@@ -20,6 +20,10 @@ import (
 
 const id transform.ID = 0x0002
 
+// version is the format version of every body Encode writes, and the only
+// one Decode reads.
+const version = 1
+
 func init() { chain.Register(id, "lz4", build) }
 
 // build is the transform's Factory: settings take with_encryption alone, since
@@ -50,7 +54,7 @@ func (lz4T) ID() transform.ID { return id }
 // decision: a library or encoder change that alters one fixture body is a
 // new format version, never a silent change of version 1 (RFC 5 §5.4): the
 // fixture rows fail on it, and the bump keeps decoding version 1.
-func (lz4T) Version() uint8 { return body.Version }
+func (lz4T) Version() uint8 { return version }
 
 func (lz4T) Stage() transform.Stage                       { return transform.StageCompress }
 func (lz4T) Kinds() []string                              { return nil }
@@ -71,7 +75,7 @@ func (lz4T) LengthOf(int, []keys.MaterialID) (int, bool) { return 0, false }
 // body that saves 1/16 of plain takes, and declines the chunk when the block
 // does not fit there. dst must not overlap plain.
 func (lz4T) Encode(_ context.Context, _ entity.NamespaceID, _ []keys.MaterialID, dst []byte, _ [32]byte, plain []byte) (transform.Encoded, error) {
-	b := body.AppendHeader(dst[:0], len(plain))
+	b := body.AppendHeader(dst[:0], version, len(plain))
 
 	room := body.MaxBody(len(plain)) - len(b)
 	if room <= 0 {
@@ -89,7 +93,7 @@ func (lz4T) Encode(_ context.Context, _ entity.NamespaceID, _ []keys.MaterialID,
 		return transform.Encoded{}, nil
 	}
 
-	return transform.Encoded{Body: b[:len(b)+k], Applied: true, Version: body.Version}, nil
+	return transform.Encoded{Body: b[:len(b)+k], Applied: true, Version: version}, nil
 }
 
 // Decode checks the header against max, then decodes the block into a buffer
@@ -97,7 +101,7 @@ func (lz4T) Encode(_ context.Context, _ entity.NamespaceID, _ []keys.MaterialID,
 // writes past it. Every refusal of the library, and a block decoding to
 // fewer bytes, is transform.ErrMalformed, carrying its error as text alone.
 func (lz4T) Decode(_ context.Context, _ entity.NamespaceID, dst []byte, _ [32]byte, b []byte, max int, _ keys.Provider) ([]byte, error) {
-	n, off, err := body.ParseHeader(b, max)
+	n, off, err := body.ParseHeader(b, max, version)
 	if err != nil {
 		return nil, err
 	}
