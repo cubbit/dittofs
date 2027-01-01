@@ -1,4 +1,4 @@
-//go:build engine_offload
+//go:build engine_conformance
 
 package integration
 

@@ -14,7 +14,7 @@ groups:              # `dt run GROUP` runs every suite in it
   conformance: [pjdfstest, pynfs, wpts, smbtorture]
   perf: [fio-verify, bench-smoke, perf-night, nfs-night]
   journal: [journal-conformance]
-  engine: [engine-conformance, engine-soak, engine-offload]
+  engine: [engine-conformance, engine-soak]
   vfs: [vfs-stress]
   syncer: [syncer-fairness, syncer-bench, syncer-bench-smoke]
   adapters: [adapter-conformance]
@@ -34,7 +34,7 @@ suites:
       - go vet ./...
       # Tagged tests compile in no other check, so one could stop compiling without anything
       # going red. None of these tags excludes another.
-      - go vet -tags=e2e,integration,ad_dc,kerberos,portmap_system,stress,journal_conformance,journal_plant_split,journal_plant_truncate,journal_plant_release,journal_plant_fuzz,journal_model,journal_soak,journal_bench,engine_conformance,engine_soak,engine_offload,engine_bench,vfs_load,adapter_conformance,wirediff,foundationdb,remote_service,nfs_hotpath,syncer_fairness ./...
+      - go vet -tags=e2e,integration,ad_dc,kerberos,portmap_system,stress,journal_conformance,journal_plant_split,journal_plant_truncate,journal_plant_release,journal_plant_fuzz,journal_model,journal_soak,journal_bench,engine_conformance,engine_soak,engine_bench,vfs_load,adapter_conformance,wirediff,foundationdb,remote_service,nfs_hotpath,syncer_fairness ./...
       # The adapters run on every platform a node does, and their socket code differs by
       # platform, so they are vetted for Windows and macOS beside the host's own.
       - { sh: 'for os in windows darwin; do GOOS=$os go vet ./pkg/adapter/... ./pkg/resources/... ./internal/adapter/... || exit 1; done' }
@@ -502,9 +502,13 @@ suites:
     timeout: { test: 300m, cell: 310m }
   # The engine's conformance checks, behind their own tag for the same reason: they run
   # against the real journal and fail until the engine and the journal calls they need land.
+  # The offload rows (RFC 8 §15) run over an in-memory remote store. The filesystem service's
+  # run in a second command, picked by name, so its untagged tests run only in unit.
   engine-conformance:
     format: go-json
-    cmd: go test -race -tags=engine_conformance -timeout=30m ./pkg/engine/conformance/...
+    cmd:
+      - go test -race -tags=engine_conformance -timeout=30m ./pkg/engine/conformance/...
+      - go test -race -tags=engine_conformance -run=^TestV20OffloadHalf$ -timeout=30m ./internal/vfs/integration/...
     known: test/engine/known.yaml
     tier: pr
   # The crash-and-restart soak over the composed engine, a short fixed list of seeds on pull
@@ -522,17 +526,6 @@ suites:
       long:
         cmd: go test -tags=engine_soak -run=^TestSoak$ -timeout=30m ./internal/vfs/integration/ -soak.seeds=40
         tier: nightly
-  # The engine's offload rows (RFC 8 §15), behind their own tag so they never join
-  # engine-conformance: each fails at the fixture's refusal of a component not composed yet,
-  # until the epic its known entry names turns it green. The filesystem service's offload rows
-  # run in a second command, picked by name, so its untagged tests run only in unit.
-  engine-offload:
-    format: go-json
-    cmd:
-      - go test -race -tags=engine_offload -timeout=30m ./pkg/engine/conformance/...
-      - go test -race -tags=engine_offload -run=^TestV20OffloadHalf$ -timeout=30m ./internal/vfs/integration/...
-    known: test/engine/offload-known.yaml
-    tier: pr
   # The syncer's fairness rows that fail today, behind their own tag so unit stays green: each
   # fails until the issue its known entry names turns it green, and then moves to unit.
   syncer-fairness:

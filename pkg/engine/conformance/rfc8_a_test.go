@@ -633,7 +633,7 @@ func dirContents(t *testing.T, dir string) map[string]int64 {
 
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		t.Fatalf("read the journal directory: %v", err)
+		t.Fatalf("read %s: %v", dir, err)
 	}
 
 	out := map[string]int64{}
@@ -876,7 +876,7 @@ func limitedSecond(t *testing.T, f *enginetest.Fixture, limit int64) {
 	f.Second.Limit = limit
 
 	if err := f.E.Bind(t.Context(), f.Second); err != nil {
-		t.Fatalf("Bind: %v", err)
+		t.Fatalf("Bind second share limit %d: %v", limit, err)
 	}
 }
 

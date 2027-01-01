@@ -1,4 +1,4 @@
-//go:build engine_offload
+//go:build engine_conformance
 
 package conformance
 
@@ -22,8 +22,8 @@ func TestRFC8C_Reseed(t *testing.T) {
 	_, a := f.File("a")
 	_, b := f.File("b")
 	pa, pb := pattern(n, 450), pattern(n, 451)
-	offWrite(t, f, a, 0, pa)
-	offWrite(t, f, b, 0, pb)
+	write(t, f, a, 0, pa)
+	write(t, f, b, 0, pb)
 	ageOut(f)
 	offPass(t, f)
 	for _, id := range []entity.FileID{a, b} {
@@ -63,10 +63,10 @@ func TestRFC8C_Reseed(t *testing.T) {
 	}
 	offPass(t, f)
 	evictMarked(t, f, a, n)
-	if got := offRead(t, f, a, 0, n); !bytes.Equal(got, pa) {
+	if got := read(t, f, a, 0, int(n)); !bytes.Equal(got, pa) {
 		t.Error("a reads other than its bytes after its re-offer")
 	}
-	if got := offRead(t, f, b, 0, n); !bytes.Equal(got, pb) {
+	if got := read(t, f, b, 0, int(n)); !bytes.Equal(got, pb) {
 		t.Error("b reads other than its bytes after its eviction")
 	}
 }

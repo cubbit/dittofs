@@ -1,4 +1,4 @@
-//go:build engine_offload
+//go:build engine_conformance
 
 package conformance
 
@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -149,7 +148,7 @@ func TestRFC8B_RepackReserveOverReleasedSegments(t *testing.T) {
 		t.Fatalf("Bind the second share at half the journal: %v", err)
 	}
 	up := remoteDown(t, f.Remote())
-	full := secondOf(t, f, "full")
+	full := secondFile(t, f, "full")
 	if _, err := fillUntilRefused(t, f, f.Second.ID, full, 0); !errors.Is(err, vfserr.ErrDelay) {
 		t.Fatalf("filling the second share with the remote down: %v, want it refused retry-later at its limit", err)
 	}
@@ -158,7 +157,7 @@ func TestRFC8B_RepackReserveOverReleasedSegments(t *testing.T) {
 	var released []entity.FileID
 	for i := int64(0); i*fileSize < max/2-fileSize; i++ {
 		_, id := f.File("released" + string(rune('a'+i)))
-		offWrite(t, f, id, 0, pattern(fileSize, 330+uint64(i)))
+		write(t, f, id, 0, pattern(fileSize, 330+uint64(i)))
 		released = append(released, id)
 	}
 	ageOut(f)
@@ -223,7 +222,7 @@ func TestRFC8B_PacingLaw(t *testing.T) {
 		t.Errorf("a write below the soft threshold was delayed %v, want 0", got.Total-paced.Total)
 	}
 
-	id := secondOf(t, f, "paced")
+	id := secondFile(t, f, "paced")
 	for off := int64(0); off < limit*3/4; off += n {
 		if err := pacedWrite(t, f, f.Second.ID, id, off, pattern(n, 360)); err != nil {
 			t.Fatalf("filling the share to three quarters of its limit, at %d: %v", off, err)
@@ -255,12 +254,12 @@ func TestRFC8B_RemovalDuringAReconcile(t *testing.T) {
 	_, s1 := f.File("s1")
 	_, s2 := f.File("s2")
 	for _, id := range []entity.FileID{s1, s2} {
-		offWrite(t, f, id, 0, []byte("on S"))
+		write(t, f, id, 0, []byte("on S"))
 	}
 	if err := f.E.Bind(ctx, f.Second); err != nil {
 		t.Fatalf("Bind T: %v", err)
 	}
-	tf := secondOf(t, f, "t")
+	tf := secondFile(t, f, "t")
 	if err := boundedWrite(t, f, f.Second.ID, tf, 0, []byte("on T")); err != nil {
 		t.Fatalf("write to T: %v", err)
 	}
@@ -309,7 +308,7 @@ func TestRFC8B_NoCrossShareSlowdownColdReads(t *testing.T) {
 	}
 	cold := make([]entity.FileID, loaders)
 	for i := range cold {
-		cold[i] = secondOf(t, f, "cold"+string(rune('a'+i)))
+		cold[i] = secondFile(t, f, "cold"+string(rune('a'+i)))
 		if err := boundedWrite(t, f, f.Second.ID, cold[i], 0, pattern(mebi, 370+uint64(i))); err != nil {
 			t.Fatalf("write the loaded share's cold file: %v", err)
 		}
@@ -319,7 +318,7 @@ func TestRFC8B_NoCrossShareSlowdownColdReads(t *testing.T) {
 		t.Fatalf("offload the loaded share: %v", err)
 	}
 	_, warm := f.File("warm")
-	offWrite(t, f, warm, 0, pattern(samples*pageSize, 380))
+	write(t, f, warm, 0, pattern(samples*pageSize, 380))
 
 	baseW, baseR, baseWaits := latencies(t, f, warm)
 	gets := countGets(t, f.Remote())
@@ -362,7 +361,7 @@ func TestRFC8B_NoCrossShareSlowdownColdReads(t *testing.T) {
 	if loadWaits.Count > baseWaits.Count {
 		t.Errorf("file_state lock waits under the other share's writes and cold reads: %d contended takes, want at most the baseline's %d", loadWaits.Count, baseWaits.Count)
 	}
-	t.Logf("p99 write latency %v loaded, %v baseline; p99 read latency %v loaded, %v baseline", p99Of(loadW), p99Of(baseW), p99Of(loadR), p99Of(baseR))
+	t.Logf("p99 write latency %v loaded, %v baseline; p99 read latency %v loaded, %v baseline", p99(loadW), p99(baseW), p99(loadR), p99(baseR))
 }
 
 // evictByFilling writes filler a file's worth at a time until evicted
@@ -433,14 +432,14 @@ func fillWithFilled(t *testing.T, f *enginetest.Fixture) {
 	var ids []entity.FileID
 	for i := uint64(0); int64(len(ids)+1)*fileSize <= max; i++ {
 		_, id := f.File("filled" + string(rune('a'+i)))
-		offWrite(t, f, id, 0, pattern(fileSize, 400+i))
+		write(t, f, id, 0, pattern(fileSize, 400+i))
 		ageOut(f)
 		offPass(t, f)
 		evictMarked(t, f, id, fileSize)
 		ids = append(ids, id)
 	}
 	for _, id := range ids {
-		offRead(t, f, id, 0, fileSize)
+		read(t, f, id, 0, int(fileSize))
 	}
 }
 
@@ -510,7 +509,7 @@ func latencies(t *testing.T, f *enginetest.Fixture, id entity.FileID) (writes, r
 	before := f.E.Stats().FileStateLockWaits
 	for i := range int64(samples) {
 		start := time.Now()
-		offWrite(t, f, id, i*pageSize, p)
+		write(t, f, id, i*pageSize, p)
 		writes = append(writes, time.Since(start))
 		start = time.Now()
 		if _, err := f.E.Read(bounded(t), f.Share.ID, id, i*pageSize, buf); err != nil {
@@ -520,11 +519,4 @@ func latencies(t *testing.T, f *enginetest.Fixture, id entity.FileID) (writes, r
 	}
 	after := f.E.Stats().FileStateLockWaits
 	return writes, reads, engine.Series{Count: after.Count - before.Count, Total: after.Total - before.Total}
-}
-
-// p99Of is the 99th percentile of ds.
-func p99Of(ds []time.Duration) time.Duration {
-	s := slices.Clone(ds)
-	slices.Sort(s)
-	return s[len(s)*99/100]
 }

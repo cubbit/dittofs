@@ -1,4 +1,4 @@
-//go:build engine_offload
+//go:build engine_conformance
 
 package conformance
 
@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -66,7 +65,7 @@ func TestRFC8A_PerBlockReporting(t *testing.T) {
 	f := offloadFixture(t)
 	_, id := f.File("a")
 	n := int64(3 * blockTarget)
-	offWrite(t, f, id, 0, pattern(n, 1))
+	write(t, f, id, 0, pattern(n, 1))
 	ageOut(f)
 
 	middle := entity.Extent{Offset: blockTarget + blockTarget/4, Length: blockTarget / 4}
@@ -99,7 +98,7 @@ func TestRFC8A_GuardAcrossARemoval(t *testing.T) {
 	// A file of a few chunks, so a pass that ignores the guard reaches its
 	// first put well inside the window.
 	const size, cut = mebi, pageSize
-	offWrite(t, f, id, 0, pattern(size, 2))
+	write(t, f, id, 0, pattern(size, 2))
 	// The writes' existence commits first. The pass's capture commits
 	// existence through the newest content write's version, never a pending
 	// removal's, so it finds them covered and never waits on the stalled
@@ -114,7 +113,7 @@ func TestRFC8A_GuardAcrossARemoval(t *testing.T) {
 	if len(refsFrom(t, f, id, 0)) == 0 {
 		t.Fatal("no ref of the offloaded file reads from the store's keys, so no check of refs gone checks anything")
 	}
-	offWrite(t, f, id, 0, pattern(size, 12))
+	write(t, f, id, 0, pattern(size, 12))
 	if err := f.E.CommitExistence(t.Context(), f.Share.ID, id); err != nil {
 		t.Fatalf("CommitExistence: %v", err)
 	}
@@ -151,7 +150,7 @@ func TestRFC8A_GuardAcrossARemoval(t *testing.T) {
 		t.Fatalf("Truncate up: %v", err)
 	}
 	refsGone(t, f, id, cut)
-	if got := offRead(t, f, id, cut, size-cut); !bytes.Equal(got, make([]byte, size-cut)) {
+	if got := read(t, f, id, cut, int(size-cut)); !bytes.Equal(got, make([]byte, size-cut)) {
 		t.Error("the extent past the truncated size reads other than zeros after a truncate up")
 	}
 }
@@ -165,7 +164,7 @@ func TestRFC8A_GuardAcrossARemoval(t *testing.T) {
 func TestRFC8A_GuardIsNotAFence(t *testing.T) {
 	f := offloadFixture(t)
 	h, id := f.File("a")
-	offWrite(t, f, id, 0, pattern(mebi, 3))
+	write(t, f, id, 0, pattern(mebi, 3))
 	if err := f.E.CommitExistence(t.Context(), f.Share.ID, id); err != nil {
 		t.Fatalf("the first primary's existence commit: %v", err)
 	}
@@ -173,7 +172,7 @@ func TestRFC8A_GuardIsNotAFence(t *testing.T) {
 
 	g := f.PrimaryPair()
 	current := pattern(mebi, 4)
-	offWrite(t, g, id, 0, current)
+	write(t, g, id, 0, current)
 	ageOut(g)
 	if err := g.RunPass(t.Context(), g.Share.ID); err != nil {
 		t.Fatalf("the current primary's pass: %v", err)
@@ -184,7 +183,7 @@ func TestRFC8A_GuardIsNotAFence(t *testing.T) {
 	if got := f.Offloaded(id); len(got) != 0 {
 		t.Errorf("after the stale primary's refused pass its journal marks %v, want none: no ref holds those bytes", got)
 	}
-	offWrite(t, f, id, 0, pattern(mebi, 5))
+	write(t, f, id, 0, pattern(mebi, 5))
 	staleExistence := f.E.CommitExistence(t.Context(), f.Share.ID, id)
 	if got := chunksOf(t, g, id, mebi); !slices.Equal(got, refs) {
 		t.Errorf("after the stale primary's pass the refs are %v, want the current primary's %v: its offload commit landed", got, refs)
@@ -199,7 +198,7 @@ func TestRFC8A_GuardIsNotAFence(t *testing.T) {
 		t.Errorf("after the stale primary's pass the store holds %v, want the current primary's %v kept", got, objs)
 	}
 	evictMarked(t, g, id, int64(len(current)))
-	if got := offRead(t, g, id, 0, int64(len(current))); !bytes.Equal(got, current) {
+	if got := read(t, g, id, 0, int(int64(len(current)))); !bytes.Equal(got, current) {
 		t.Error("the file reads other than what the current primary wrote")
 	}
 }
@@ -215,7 +214,7 @@ func TestRFC8A_MintedNamesAndIntents(t *testing.T) {
 	p := pattern(mebi, 6)
 
 	_, a := f.File("a")
-	offWrite(t, f, a, 0, p)
+	write(t, f, a, 0, p)
 	ageOut(f)
 	lost := make(chan remote.Name, 16)
 	dropLose := r.Inject(memory.Rule{Op: "put", Count: 1, When: func(m memory.Match) bool {
@@ -261,7 +260,7 @@ func TestRFC8A_MintedNamesAndIntents(t *testing.T) {
 	}
 
 	_, b := f.File("b")
-	offWrite(t, f, b, 0, p)
+	write(t, f, b, 0, p)
 	ageOut(f)
 	offPass(t, f)
 	if objs := stored(t, r); len(objs) != 2 {
@@ -270,7 +269,7 @@ func TestRFC8A_MintedNamesAndIntents(t *testing.T) {
 
 	_, c := f.File("c")
 	q := pattern(mebi, 7)
-	offWrite(t, f, c, 0, q)
+	write(t, f, c, 0, q)
 	ageOut(f)
 	before := stored(t, r)
 	entered, releasePuts := holdPuts(t, r)
@@ -305,7 +304,7 @@ func TestRFC8A_MintedNamesAndIntents(t *testing.T) {
 		p  []byte
 	}{{a, p}, {b, p}, {c, q}} {
 		evictMarked(t, f, x.id, int64(len(x.p)))
-		if got := offRead(t, f, x.id, 0, int64(len(x.p))); !bytes.Equal(got, x.p) {
+		if got := read(t, f, x.id, 0, int(int64(len(x.p)))); !bytes.Equal(got, x.p) {
 			t.Error("a committed block reads other than its bytes after the delayed delete landed")
 		}
 	}
@@ -323,14 +322,14 @@ func TestRFC8A_Widening(t *testing.T) {
 	_, id := f.File("a")
 	const n = 4 * mebi
 	want := pattern(n, 8)
-	offWrite(t, f, id, 0, want)
+	write(t, f, id, 0, want)
 	ageOut(f)
 	offPass(t, f)
 
 	// An overwrite inside one ref, so the next run re-tiles it, widened over
 	// its offloaded neighbours.
 	over := pattern(64<<10, 9)
-	offWrite(t, f, id, n/2, over)
+	write(t, f, id, n/2, over)
 	copy(want[n/2:], over)
 	ageOut(f)
 
@@ -353,7 +352,7 @@ func TestRFC8A_Widening(t *testing.T) {
 	// Re-tiled: the file chunks as one pass over its current bytes does,
 	// which a run carving only the dirty bytes would not.
 	_, whole := f.File("whole")
-	offWrite(t, f, whole, 0, want)
+	write(t, f, whole, 0, want)
 	ageOut(f)
 	offPass(t, f)
 	if got, w := extentsOf(t, f, id, n), extentsOf(t, f, whole, n); !slices.Equal(got, w) {
@@ -368,7 +367,7 @@ func TestRFC8A_Widening(t *testing.T) {
 	if err := f.Evict(id); err != nil {
 		t.Fatalf("Evict the overwrite after the widened pass: %v", err)
 	}
-	if got := offRead(t, f, id, 0, n); !bytes.Equal(got, want) {
+	if got := read(t, f, id, 0, int(n)); !bytes.Equal(got, want) {
 		t.Error("the re-tiled refs read other than the file's bytes")
 	}
 }
@@ -386,7 +385,7 @@ func TestRFC8A_StretchEnds(t *testing.T) {
 
 	// One pass over a whole file of the same bytes, its end real by age.
 	_, whole := f.File("whole")
-	offWrite(t, f, whole, 0, want)
+	write(t, f, whole, 0, want)
 	ageOut(f)
 	offPass(t, f)
 	if got := f.Offloaded(whole); !slices.Equal(got, []entity.Extent{{Length: n}}) {
@@ -394,7 +393,7 @@ func TestRFC8A_StretchEnds(t *testing.T) {
 	}
 
 	_, id := f.File("a")
-	offWrite(t, f, id, 0, want)
+	write(t, f, id, 0, want)
 	for i := int64(1); i*limit < n; i++ {
 		if err := f.RunPassUpTo(t.Context(), f.Share.ID, limit); err != nil {
 			t.Fatalf("pass %d cut at %d bytes: %v", i, limit, err)
@@ -451,7 +450,7 @@ func TestRFC8A_TransferSurvivesARemoval(t *testing.T) {
 			}
 			refsGone(t, f, id, cut)
 			// A ref straddling cut starts below it, so only the read sees it.
-			if got := offRead(t, f, id, cut, n-cut); !bytes.Equal(got, make([]byte, n-cut)) {
+			if got := read(t, f, id, cut, int(n-cut)); !bytes.Equal(got, make([]byte, n-cut)) {
 				t.Errorf("file %v's truncated extent [%d, %d) reads other than zeros after a truncate up", id, cut, n)
 			}
 		}},
@@ -459,7 +458,7 @@ func TestRFC8A_TransferSurvivesARemoval(t *testing.T) {
 			return f.E.Deallocate(t.Context(), f.Share.ID, id, cut, n-cut)
 		}, func(t *testing.T, f *enginetest.Fixture, _ []byte, id entity.FileID) {
 			refsGone(t, f, id, cut)
-			if got := offRead(t, f, id, cut, n-cut); !bytes.Equal(got, make([]byte, n-cut)) {
+			if got := read(t, f, id, cut, int(n-cut)); !bytes.Equal(got, make([]byte, n-cut)) {
 				t.Error("the deallocated extent reads other than zeros")
 			}
 		}},
@@ -477,7 +476,7 @@ func TestRFC8A_TransferSurvivesARemoval(t *testing.T) {
 		{"clone", func(t *testing.T, f *enginetest.Fixture, source, id entity.FileID, _ string) error {
 			return f.E.Clone(t.Context(), f.Share.ID, source, f.Share.ID, id, vfserr.Extent{SrcOff: cut, DstOff: cut, Len: n - cut})
 		}, func(t *testing.T, f *enginetest.Fixture, src []byte, id entity.FileID) {
-			if got := offRead(t, f, id, cut, n-cut); !bytes.Equal(got, src[cut:]) {
+			if got := read(t, f, id, cut, int(n-cut)); !bytes.Equal(got, src[cut:]) {
 				t.Error("the cloned extent reads other than the source's bytes")
 			}
 		}},
@@ -488,7 +487,7 @@ func TestRFC8A_TransferSurvivesARemoval(t *testing.T) {
 			f := offloadFixture(t)
 			_, source := f.File("source")
 			src := pattern(n, 11)
-			offWrite(t, f, source, 0, src)
+			write(t, f, source, 0, src)
 			ageOut(f)
 			offPass(t, f)
 			// refsGone reads refs from the store's keys: they must parse.
@@ -499,8 +498,8 @@ func TestRFC8A_TransferSurvivesARemoval(t *testing.T) {
 			_, a := f.File("a")
 			_, b := f.File("b")
 			pa, pb := pattern(n, uint64(20+2*i)), pattern(n, uint64(21+2*i))
-			offWrite(t, f, a, 0, pa)
-			offWrite(t, f, b, 0, pb)
+			write(t, f, a, 0, pa)
+			write(t, f, b, 0, pb)
 			// Aged once, before any put is held, so no clock move lands on a
 			// held upload; a limit cut at a file's end is then real by age.
 			ageOut(f)
@@ -605,7 +604,7 @@ func TestRFC8A_TransferSurvivesARemoval(t *testing.T) {
 				if err := f.Evict(x.id); err != nil {
 					t.Fatalf("Evict %s: %v", x.name, err)
 				}
-				if got := offRead(t, f, x.id, 0, cut); !bytes.Equal(got, x.p[:cut]) {
+				if got := read(t, f, x.id, 0, int(cut)); !bytes.Equal(got, x.p[:cut]) {
 					t.Errorf("%s's extent [0, %d) below the removal reads other than its bytes after an evict", x.name, cut)
 				}
 			}
@@ -620,7 +619,7 @@ func TestRFC8A_OverwriteOfAnOffloadedExtentWaitsForExistence(t *testing.T) {
 	f := offloadFixture(t)
 	h, id := f.File("a")
 	const n, at = 4 * mebi, mebi
-	offWrite(t, f, id, 0, pattern(n, 30))
+	write(t, f, id, 0, pattern(n, 30))
 	ageOut(f)
 	offPass(t, f)
 	if got, want := f.Offloaded(id), []entity.Extent{{Length: n}}; !slices.Equal(got, want) {
@@ -629,7 +628,7 @@ func TestRFC8A_OverwriteOfAnOffloadedExtentWaitsForExistence(t *testing.T) {
 
 	applied := f.Committed(h).Applied
 	over := pattern(64<<10, 31)
-	offWrite(t, f, id, at, over)
+	write(t, f, id, at, over)
 	if _, _, err := f.E.Commit(t.Context(), f.Share.ID, id, at, int64(len(over))); err != nil {
 		t.Fatalf("Commit: %v", err)
 	}
@@ -646,7 +645,7 @@ func TestRFC8A_OverwriteOfAnOffloadedExtentWaitsForExistence(t *testing.T) {
 		}
 	}
 
-	dropAsCorrupt(t, f, over)
+	corrupt(t, f, over)
 	f.Crash()
 	if _, err := f.E.Read(t.Context(), f.Share.ID, id, at, make([]byte, len(over))); !errors.Is(err, vfserr.ErrLost) {
 		t.Errorf("a read of the overwrite whose record was dropped = %v, want ErrLost, never the offloaded bytes", err)
@@ -660,7 +659,7 @@ func TestRFC8A_DurableCommits(t *testing.T) {
 	f := offloadFixture(t)
 	_, id := f.File("a")
 	const n = 4 * mebi
-	offWrite(t, f, id, 0, pattern(n, 40))
+	write(t, f, id, 0, pattern(n, 40))
 	ageOut(f)
 	offPass(t, f)
 	// The file's next sync makes the report's record durable.
@@ -681,7 +680,7 @@ func TestRFC8A_DurableCommits(t *testing.T) {
 	}
 	// A covering ref proves no block: the read after the evict does.
 	evictMarked(t, f, id, n)
-	if got := offRead(t, f, id, 0, n); !bytes.Equal(got, want) {
+	if got := read(t, f, id, 0, int(n)); !bytes.Equal(got, want) {
 		t.Errorf("after the crash and an evict file %v reads other than its %d bytes", id, n)
 	}
 }
@@ -699,7 +698,7 @@ func TestRFC8A_RestartReoffer(t *testing.T) {
 
 	_, a := f.File("a")
 	pa := pattern(n, 50)
-	offWrite(t, f, a, 0, pa)
+	write(t, f, a, 0, pa)
 	ageOut(f)
 	// Only the dead pass's commit writes a's refs; the restart's own cleanup
 	// writes block keys, so a hold on those would hold it too.
@@ -735,13 +734,13 @@ func TestRFC8A_RestartReoffer(t *testing.T) {
 		t.Errorf("after the restart's re-offer the store holds %v, want %v kept and one new name", objs, first)
 	}
 	evictMarked(t, f, a, n)
-	if got := offRead(t, f, a, 0, n); !bytes.Equal(got, pa) {
+	if got := read(t, f, a, 0, int(n)); !bytes.Equal(got, pa) {
 		t.Error("the file reads other than its bytes after the re-offer")
 	}
 
 	_, b := f.File("b")
 	pb := pattern(n, 51)
-	offWrite(t, f, b, 0, pb)
+	write(t, f, b, 0, pb)
 	ageOut(f)
 	offPass(t, f)
 	before, names := extentsOf(t, f, b, n), stored(t, r)
@@ -772,7 +771,7 @@ func TestRFC8A_RestartReoffer(t *testing.T) {
 	if errs := r.Delete(t.Context(), []remote.Name{fresh[0]}); errors.Join(errs...) != nil {
 		t.Fatalf("delete the re-offer's block %v: %v", fresh[0], errors.Join(errs...))
 	}
-	if got := offRead(t, f, b, 0, n); !bytes.Equal(got, pb) {
+	if got := read(t, f, b, 0, int(n)); !bytes.Equal(got, pb) {
 		t.Error("the file reads other than its bytes after the re-offer")
 	}
 }
@@ -795,7 +794,7 @@ func TestRFC8A_PoisonFileIsBackedOffAlone(t *testing.T) {
 	ids := make([]entity.FileID, files)
 	for i := range ids {
 		_, ids[i] = f.File(fmt.Sprintf("f%d", i))
-		offWrite(t, f, ids[i], 0, pattern(pageSize, uint64(i)))
+		write(t, f, ids[i], 0, pattern(pageSize, uint64(i)))
 	}
 	poison := ids[0]
 	// Every commit of the poisoned file's refs fails, so each of its passes
@@ -806,7 +805,7 @@ func TestRFC8A_PoisonFileIsBackedOffAlone(t *testing.T) {
 	})
 	for tick := time.Duration(0); tick < duration; tick += time.Second {
 		for w := range rate {
-			offWrite(t, f, poison, int64(w)*pageSize, pattern(pageSize, uint64(w)))
+			write(t, f, poison, int64(w)*pageSize, pattern(pageSize, uint64(w)))
 		}
 		f.Clock.Advance(time.Second)
 		// A pass answers its first file's failure, the poisoned file's
@@ -867,15 +866,15 @@ func TestRFC8A_OffloadSurvivesACrashInEachState(t *testing.T) {
 			f := offloadFixture(t)
 			_, id := f.File("a")
 			p := pattern(n, 60)
-			offWrite(t, f, id, 0, p)
+			write(t, f, id, 0, p)
 			ageOut(f)
 			leg.crash(t, f, id)
-			if got := offRead(t, f, id, 0, n); !bytes.Equal(got, p) {
+			if got := read(t, f, id, 0, int(n)); !bytes.Equal(got, p) {
 				t.Fatal("after the crash the file reads other than its bytes")
 			}
 			offPass(t, f)
 			evictMarked(t, f, id, n)
-			if got := offRead(t, f, id, 0, n); !bytes.Equal(got, p) {
+			if got := read(t, f, id, 0, int(n)); !bytes.Equal(got, p) {
 				t.Error("after the fresh pass and the evict the file reads other than its bytes")
 			}
 		})
@@ -1050,25 +1049,6 @@ func pattern(n int64, seed uint64) []byte {
 	return p
 }
 
-// offWrite, offRead and dropAsCorrupt are write, read and corrupt of the
-// engine_conformance rows: this file builds under its own tag, which sees
-// none of theirs.
-func offWrite(t *testing.T, f *enginetest.Fixture, id entity.FileID, off int64, p []byte) {
-	t.Helper()
-	if _, err := f.E.Write(t.Context(), f.Share.ID, id, off, p, engine.WriteOpts{Done: func() {}}); err != nil {
-		t.Fatalf("write %d bytes at %d: %v", len(p), off, err)
-	}
-}
-
-func offRead(t *testing.T, f *enginetest.Fixture, id entity.FileID, off, n int64) []byte {
-	t.Helper()
-	p := make([]byte, n)
-	if got, err := f.E.Read(t.Context(), f.Share.ID, id, off, p); err != nil || got != len(p) {
-		t.Fatalf("read %d bytes at %d: %d, %v", n, off, got, err)
-	}
-	return p
-}
-
 // offPass runs one pass over the fixture's share, failing the row on its error.
 func offPass(t *testing.T, f *enginetest.Fixture) {
 	t.Helper()
@@ -1146,43 +1126,6 @@ func covered(xs []entity.Extent, x entity.Extent) bool {
 		}
 	}
 	return false
-}
-
-// dropAsCorrupt flips a byte of p in the durable image of the journal file
-// holding it, so the next open drops that record as corrupt.
-func dropAsCorrupt(t *testing.T, f *enginetest.Fixture, p []byte) {
-	t.Helper()
-	names, err := f.Seam.List()
-	if err != nil {
-		t.Fatalf("list the journal's files: %v", err)
-	}
-	var errs []error
-	for _, name := range names {
-		image, err := f.Seam.Durable(name)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", name, err))
-			continue
-		}
-		at := bytes.Index(image, p)
-		if at < 0 {
-			continue
-		}
-		file, err := f.Seam.Open(name)
-		if err != nil {
-			t.Fatalf("open %s: %v", name, err)
-		}
-		if _, err := file.WriteAt([]byte{^image[at]}, int64(at)); err != nil {
-			t.Fatalf("corrupt %s: %v", name, err)
-		}
-		if err := file.Sync(); err != nil {
-			t.Fatalf("sync %s: %v", name, err)
-		}
-		if err := file.Close(); err != nil {
-			t.Fatalf("close %s: %v", name, err)
-		}
-		return
-	}
-	t.Fatalf("no durable journal file holds the bytes to corrupt; unread files: %v", errors.Join(errs...))
 }
 
 // refsFrom is the offsets of file id's ref records that start at or past off,

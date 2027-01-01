@@ -29,7 +29,7 @@ import (
 // Tags is the go vet tag list minus the tags that either change production
 // code or need a library the run job lacks. Keep it in sync with the go vet
 // list in test/suites.yaml minus those exclusions.
-const Tags = "e2e,integration,ad_dc,kerberos,portmap_system,stress,journal_conformance,journal_model,journal_soak,journal_bench,engine_conformance,engine_soak,engine_offload,engine_bench,vfs_load,adapter_conformance,wirediff,remote_service,nfs_hotpath,syncer_fairness"
+const Tags = "e2e,integration,ad_dc,kerberos,portmap_system,stress,journal_conformance,journal_model,journal_soak,journal_bench,engine_conformance,engine_soak,engine_bench,vfs_load,adapter_conformance,wirediff,remote_service,nfs_hotpath,syncer_fairness"
 
 // Version is the pinned x/tools/cmd/deadcode release.
 const Version = "v0.54.0"

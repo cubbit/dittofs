@@ -1,4 +1,4 @@
-//go:build engine_offload
+//go:build engine_conformance
 
 package conformance
 
@@ -94,7 +94,7 @@ func TestRFC8B_HealthPerDirection(t *testing.T) {
 	// it is a get.
 	_, cold := f.File("cold")
 	want := pattern(blockTarget, 11)
-	offWrite(t, f, cold, 0, want)
+	write(t, f, cold, 0, want)
 	ageOut(f)
 	offPass(t, f)
 	if err := f.Evict(cold); err != nil {
@@ -128,7 +128,7 @@ func TestRFC8B_HealthPerDirection(t *testing.T) {
 			return f.FlowHealth(remote.DirPut) != nil
 		})
 		_, dirty := f.File(fmt.Sprintf("dirty-%d", i))
-		offWrite(t, f, dirty, 0, pattern(healthFile, uint64(20+i)))
+		write(t, f, dirty, 0, pattern(healthFile, uint64(20+i)))
 		ageOut(f)
 
 		settled(t, leg.name+": offload_stalled raised with the put cause", func() bool {
@@ -167,7 +167,7 @@ func TestRFC8B_HealthPerDirection(t *testing.T) {
 		if err := f.FlowHealth(remote.DirGet); err != nil {
 			t.Errorf("%s: the flow reports the store get-unhealthy (%v) while gets succeed", leg.name, err)
 		}
-		if got := offRead(t, f, cold, 0, int64(len(want))); !bytes.Equal(got, want) {
+		if got := read(t, f, cold, 0, int(int64(len(want)))); !bytes.Equal(got, want) {
 			t.Errorf("%s: the Remote extent of the cold file reads other than its bytes", leg.name)
 		}
 
@@ -250,7 +250,7 @@ func TestRFC8B_JournalRangeUnreadableWhileServing(t *testing.T) {
 	_, id := f.File("a")
 
 	remoteHeld := pattern(healthFile, remoteSeed)
-	offWrite(t, f, id, remoteOff, remoteHeld)
+	write(t, f, id, remoteOff, remoteHeld)
 	ageOut(f)
 	offPass(t, f)
 	if got, want := f.Offloaded(id), []entity.Extent{{Offset: remoteOff, Length: healthFile}}; !slices.Equal(got, want) {
@@ -258,7 +258,7 @@ func TestRFC8B_JournalRangeUnreadableWhileServing(t *testing.T) {
 	}
 
 	journalOnly := pattern(healthFile, journalSeed)
-	offWrite(t, f, id, journalOff, journalOnly)
+	write(t, f, id, journalOff, journalOnly)
 	if _, _, err := f.E.Commit(t.Context(), f.Share.ID, id, journalOff, healthFile); err != nil {
 		t.Fatalf("Commit of the journal-only extent: %v", err)
 	}
@@ -295,7 +295,7 @@ func TestRFC8B_JournalRangeUnreadableWhileServing(t *testing.T) {
 	// record of a segment several share, so isolation rests on that order.
 	f.HealReads()
 	above := pattern(healthFile, aboveSeed)
-	offWrite(t, f, id, aboveOff, above)
+	write(t, f, id, aboveOff, above)
 	if _, err := f.Handle().Sync(t.Context(), journal.NewFileID(id)); err != nil {
 		t.Fatalf("journal Sync of the extent above applied: %v", err)
 	}
@@ -336,8 +336,8 @@ func TestRFC8B_StrandedExportFailed(t *testing.T) {
 	// Service continues while the export fails.
 	_, id := f.File("served")
 	p := pattern(healthFile, 41)
-	offWrite(t, f, id, 0, p)
-	if got := offRead(t, f, id, 0, healthFile); !bytes.Equal(got, p) {
+	write(t, f, id, 0, p)
+	if got := read(t, f, id, 0, int(healthFile)); !bytes.Equal(got, p) {
 		t.Error("the share reads other than what was written while the export fails")
 	}
 
@@ -425,8 +425,8 @@ func served(t *testing.T, f *enginetest.Fixture, when string) {
 	t.Helper()
 	_, id := f.File("served-" + when)
 	p := pattern(healthFile, 59)
-	offWrite(t, f, id, 0, p)
-	if got := offRead(t, f, id, 0, healthFile); !bytes.Equal(got, p) {
+	write(t, f, id, 0, p)
+	if got := read(t, f, id, 0, int(healthFile)); !bytes.Equal(got, p) {
 		t.Errorf("the share reads other than what was written while the export is %s", when)
 	}
 }
@@ -453,10 +453,10 @@ func TestRFC8B_DrainNamesItsBlocker(t *testing.T) {
 	// truncated file's bytes, or its reads would fail too.
 	_, truncated := f.File("truncated")
 	pt := pattern(mebi, 51)
-	offWrite(t, f, truncated, 0, pt)
+	write(t, f, truncated, 0, pt)
 	_, failing := f.File("failing")
 	pf := pattern(healthFile, 53)
-	offWrite(t, f, failing, 0, pf)
+	write(t, f, failing, 0, pf)
 	ageOut(f)
 
 	bad := f.SegmentHolding(pf)
@@ -546,7 +546,7 @@ func TestRFC8B_AStuckRun(t *testing.T) {
 		stuckRemoval(t, f, f.Share.ID, id)
 		settled(t, fmt.Sprintf("stuck run %d dispatched", i+1), func() bool { return running(one) == i+1 })
 	}
-	theirs := secondOf(t, f, "theirs")
+	theirs := secondFile(t, f, "theirs")
 	if _, err := f.E.Write(bounded(t), f.Second.ID, theirs, 0, pattern(healthFile, 70), engine.WriteOpts{Done: func() {}}); err != nil {
 		t.Fatalf("write the other tenant's file: %v", err)
 	}
@@ -576,7 +576,7 @@ func TestRFC8B_AStuckRun(t *testing.T) {
 	// The last slot held too, and one more removal due: every slot of a
 	// source with an entry due holds an overdue run.
 	f.BlockNextRun(removalSource, other)
-	again := secondOf(t, f, "again")
+	again := secondFile(t, f, "again")
 	stuckRemoval(t, f, f.Second.ID, again)
 	settled(t, "the last slot's run dispatched", func() bool { return running(other) == 1 })
 	_, due := f.File("due")
@@ -612,7 +612,7 @@ func TestRFC8B_JoinWaitsForAPassInAStalledPut(t *testing.T) {
 	f := offloadFixture(t)
 	_, id := f.File("a")
 	p := pattern(blockTarget, 81)
-	offWrite(t, f, id, 0, p)
+	write(t, f, id, 0, p)
 	ageOut(f)
 
 	entered, release := holdPuts(t, f.Remote())
@@ -656,7 +656,7 @@ func TestRFC8B_RemovalWedgeUndecodableRef(t *testing.T) {
 	files := map[string]entity.FileID{}
 	for _, name := range []string{"bad", "src", "dst", "good"} {
 		h, id := f.File(name)
-		offWrite(t, f, id, 0, bytes.Repeat([]byte(name[:1]), healthFile))
+		write(t, f, id, 0, bytes.Repeat([]byte(name[:1]), healthFile))
 		healthSettle(t, f, h)
 		files[name] = id
 	}
@@ -728,7 +728,7 @@ func TestRFC8B_RemovalWedgeUndecodableRef(t *testing.T) {
 			t.Errorf("the wedged %s: %v", what, err)
 		}
 	}
-	if got := offRead(t, f, dst, 0, healthFile); !bytes.Equal(got, bytes.Repeat([]byte("s"), healthFile)) {
+	if got := read(t, f, dst, 0, int(healthFile)); !bytes.Equal(got, bytes.Repeat([]byte("s"), healthFile)) {
 		t.Error("the clone's destination reads other than its source once the clone finished")
 	}
 }
