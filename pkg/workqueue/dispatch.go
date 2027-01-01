@@ -412,15 +412,35 @@ func (so *source) hasDue(now time.Duration) bool {
 // countWork sums the weights of so's tenants with work, and shows each tenant's
 // turn whether it has an entry due. The sum holds for a whole pass: an entry a
 // pass takes becomes a run, so no tenant gains or loses work inside it.
+//
+// It also limits how far a tenant held at its bound falls behind the floor, to
+// Concurrency full batches of the lightest tenant with work (RFC 8 §6.1.1). Once
+// freed, it gets back the turns it missed up to that limit, and loses the rest.
+//
+// decision: without a limit, a tenant that joins waits until those held before
+// have all their turns back, however long that was. With it, each of them goes
+// before the new one for at most Concurrency batches, times its weight over the
+// least, and one more. The cost is that a tenant held for longer loses the other
+// turns. Withdraw this if a tenant's work is shown passing its age bound for want
+// of the turns not given back.
 func (so *source) countWork(now time.Duration) {
 	so.working = 0
+	least := math.MaxInt
+
+	for _, t := range so.tenants {
+		if t.withWork(now) {
+			so.working += float64(t.conf.Weight)
+			least = min(least, t.conf.Weight)
+		}
+	}
+
+	// By the lightest weight and not the tenant's own, which would take turns from
+	// a heavy tenant that always has work.
+	limit := float64(so.limits.Concurrency) * float64(so.limits.Batch) / float64(least)
 
 	for _, t := range so.tenants {
 		t.turn.see(t.ready(now), so.floor)
-
-		if t.withWork(now) {
-			so.working += float64(t.conf.Weight)
-		}
+		t.turn.pass = max(t.turn.pass, so.floor-limit)
 	}
 }
 
