@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cubbit/dittofs/internal/node/content"
 	carverc "github.com/cubbit/dittofs/pkg/carver"
 	"github.com/cubbit/dittofs/pkg/carver/carve"
 	"github.com/cubbit/dittofs/pkg/engine"
@@ -219,6 +220,14 @@ func codecOver(t testing.TB, w *memory.Wrapper, ns entity.NamespaceID, c transfo
 		t.Fatalf("enginetest: codec: %v", err)
 	}
 	return cs
+}
+
+// OffloadOn turns offload on in d over sy, with the content wiring's carver,
+// chain and puts as zero values: for a row that reaches no pass, so nothing
+// calls them.
+func OffloadOn(d *engine.Deps, sy syncerc.Syncer) {
+	d.Offload, d.Syncer = true, sy
+	d.Carver, d.Chain, d.Puts = content.Carver{}, content.Chain{}, content.Puts{}
 }
 
 // Recorder is what the codec under a WithSyncer fixture's syncer recorded,

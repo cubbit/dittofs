@@ -8,22 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cubbit/dittofs/internal/node/content"
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
-	"github.com/cubbit/dittofs/pkg/syncer"
 )
 
 // The engine's Deps and Bind with offload on. Its rows run in the offload
 // suite, by name, so the default engine's suites grade as before.
-
-// withOffload turns offload on in d over sy, with the content wiring's
-// carver, chain and puts as zero values: the rows here reach no pass, so
-// nothing calls them.
-func withOffload(d *engine.Deps, sy syncer.Syncer) {
-	d.Offload, d.Syncer = true, sy
-	d.Carver, d.Chain, d.Puts = content.Carver{}, content.Chain{}, content.Puts{}
-}
 
 // New refuses each absent offload member by name with offload on, and builds
 // the engine with all four absent while it is off, as a default node's Deps
@@ -49,7 +39,7 @@ func TestWithOffloadNewRefusesAnAbsentMember(t *testing.T) {
 		{"Puts", func(d *engine.Deps) { d.Puts = nil }},
 	} {
 		on := d
-		withOffload(&on, sy)
+		enginetest.OffloadOn(&on, sy)
 		m.clear(&on)
 		if _, err := engine.New(on); err == nil || !strings.Contains(err.Error(), "Deps."+m.name+" is missing") {
 			t.Errorf("New with offload on and no %s = %v, want the refusal naming Deps.%s", m.name, err, m.name)
@@ -62,7 +52,7 @@ func TestWithOffloadNewRefusesAnAbsentMember(t *testing.T) {
 // by the engine's clock; a Bind that takes it at once records nothing.
 func TestWithOffloadBindRecordsTableWaits(t *testing.T) {
 	sy := enginetest.NewSyncer(t)
-	u := enginetest.NewUnit(t, enginetest.UnitOptions{Unbound: true, OpenState: true, Deps: []func(*engine.Deps){func(d *engine.Deps) { withOffload(d, sy) }}})
+	u := enginetest.NewUnit(t, enginetest.UnitOptions{Unbound: true, OpenState: true, Deps: []func(*engine.Deps){func(d *engine.Deps) { enginetest.OffloadOn(d, sy) }}})
 	ctx := t.Context()
 
 	// The share names no store the syncer knows, so each Bind is refused at
