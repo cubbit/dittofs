@@ -797,9 +797,9 @@ func TestRFC8C_Settings(t *testing.T) {
 
 // RFC 8 §7.5, a carved run of a share no flow is open on fails unavailable: a
 // run the store records as carved, with its chunk's location, fails the read
-// ErrUnavailable, never zeros or Lost, while the fixture opens no flow, as a
-// node that does not offload opens none. Its fetch is the unit tests' until
-// the fixture composes the syncer.
+// ErrUnavailable, never zeros or Lost, while the fixture, built without
+// WithSyncer, opens no flow, as a node that does not offload opens none. The
+// fetch over an open flow is the unit tests' and the remote rows'.
 func TestRFC8A_CarvedRunFailsUnavailable(t *testing.T) {
 	f := enginetest.New(t)
 	ctx := t.Context()

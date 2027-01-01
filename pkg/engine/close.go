@@ -419,8 +419,8 @@ func (e *Engine) lifecycleEnded() {
 
 // closeAll closes every share's flow, with offload on, then every handle,
 // newest binding first, and then every journal, newest first (RFC 8 §2.5
-// step 4). A removed binding's flow, which a Drop that failed after its
-// Forget left open, is closed with the rest. With offload off it closes no
+// step 4). A removed binding's flow, which a Drop whose Forget failed
+// left open, is closed with the rest. With offload off it closes no
 // flow, as it opened none. It runs once: stop sets final before it, and a later Close
 // answers that result without running the steps again.
 func (e *Engine) closeAll() error {

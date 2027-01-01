@@ -355,7 +355,7 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'RFC 8 section 11.4 drain names its blocker: WaitOffloaded, with one file whose offered reader fails every read and another truncated mid-drain, returns at its deadline naming the failing file and file_offload_failing, never the truncated one. Waits on the fixture composing the syncer with the offload pass (epic 16), and on WaitOffloaded (epic 20), which turns it green.'
+  reason: 'RFC 8 section 11.4 drain names its blocker: WaitOffloaded, with one file whose offered reader fails every read and another truncated mid-drain, returns at its deadline naming the failing file and file_offload_failing, never the truncated one. Waits on the offload pass (epic 16) and on file_offload_failing and WaitOffloaded (epic 20), which turn it green.'
   issue: '#6212'
 
 - test: TestRFC8B_AStuckRun

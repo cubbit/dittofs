@@ -261,10 +261,10 @@ func (e *Engine) Bind(ctx context.Context, s Share) error {
 		}
 
 		// decision: a served share's Store is not changed by a Bind, only
-		// logged: with offload off nothing reads it, and with it on the
-		// share's flow stays on the store it was attached with, so the next
-		// start binds the new one. Refuse the change once a Bind can tell a
-		// served share's new store from its old one's re-registration.
+		// logged: with offload off nothing but this check reads it, and with
+		// it on the share's flow stays on the store it was attached with, so
+		// the next start binds the new one. Refuse the change once a Bind can
+		// tell a served share's new store from its old one's re-registration.
 		if s.Store != b.share.Store {
 			e.d.Logger.Warn("store change applies only when the share is bound again", "share", s.ID)
 		}
@@ -531,9 +531,13 @@ func (e *Engine) attach(ctx context.Context, s Share, vl *versionLimit, raised b
 // before, the incarnation raises among them, which stay raised as at a failed
 // Bind; and a share on a device whose open is retried is checked only by the
 // retried open, which fails, and is retried, while its store stays refused.
-// Check every handed share's store before the first device opens if a raise
-// wasted on a refused start, or a retry that cannot succeed, is seen to
-// matter.
+// So a Bind naming a refused store for a share Start was handed, while its
+// device waits for the retried open, holds back every share of that device
+// and answers ErrDelay, not the refusal, until a Bind names a store the
+// syncer takes. Check every handed share's store before the first device
+// opens, and check a Bind's store before keeping its share for the retry, if
+// a raise wasted on a refused start, or a retry that cannot succeed, is seen
+// to matter.
 //
 // decision: OpenFlow runs outside the table's mutex, but while the share is
 // busy, the start holds every Bind off, or a retried open holds its device,

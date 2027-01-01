@@ -457,6 +457,11 @@ func TestRFC8B_DrainNamesItsBlocker(t *testing.T) {
 	_, failing := f.File("failing")
 	pf := pattern(healthFile, 53)
 	offWrite(t, f, failing, 0, pf)
+	// Sync to the journal first: the group commit runs in the background, and
+	// an unsynced write is in no durable segment.
+	if _, _, err := f.E.Commit(bounded(t), f.Share.ID, failing, 0, healthFile); err != nil {
+		t.Fatalf("Commit of the failing file: %v", err)
+	}
 	ageOut(f)
 
 	bad := f.SegmentHolding(pf)
