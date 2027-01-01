@@ -20,8 +20,9 @@ options; **epic 11's frozen surface**: `Settings.FillLowWater`, `ShareSettings`'
 speculation budget, the `Stats` fields `Fetches`, `FetchBytes`, `Fills`, `SpeculationBytes`,
 `SpeculationUsedBytes`, `Reresolves`, and the recorded declarations `Handle.Fill` and the flow's
 `Fetch` and `Prefetch`; **epic 16's T16.1**: the binding's `flow`, opened at attach as a demand flow, and
-every engine the fixture and the in-package tests build composing RFC 3's syncer over two in-memory
-stores, with `Remote()` and `RemoteOf` real, faulted with `memory` rules (`Fail`, `Lose`, `Hold`, `Cut`,
+the fixture composing RFC 3's syncer over an in-memory store when the row asks `WithSyncer`, which
+turns offload on (the in-package tests build their own and set the flow through `export_test.go`),
+with `Remote()` real (`RemoteOf` and the second store come with epic 16's T16.4), faulted with `memory` rules (`Fail`, `Lose`, `Hold`, `Cut`,
 `Flip`; epic 12's D2 amendment) (its D9, D10), which T17.2's tests stand in for with a flow they open
 themselves until it lands (the offload plan's §3.3); **epic 16's T16.6**, the gates' switch
 `Deps.Gates policy.Gates` (its D6), which `fill` reads from T17.9;
@@ -81,8 +82,8 @@ series and span of these paths; the fixture controls epic 12 proposed for these 
   pre-warm action is specified (the offload plan's §6.1 row on `PreWarm`).
 - Posting capacity pressure from the pacing path, and so cancelling speculation there: epic 18,
   which calls T17.7's entry point from `write.go` (its T18.7).
-- Opening a binding's flow at attach and closing it at `Drop`, composing the syncer in every
-  fixture, and the gates' switch itself: epic 16 (its T16.1, D6, D9).
+- Opening a binding's flow at attach and closing it at `Drop`, composing the syncer in a
+  fixture that asks `WithSyncer`, and the gates' switch itself: epic 16 (its T16.1, D6, D9).
 - Relocating a chunk (RFC 6 §7.3): RFC 9's, with GC; the relocation leg of "§7.7 re-resolution"
   waits on it (the offload plan's §6.1 row this pull request adds; D2).
 - A read's span linking to a joined fetch's span (RFC 8 §14): RFC 3's, once it reports a join
