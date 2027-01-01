@@ -449,8 +449,6 @@ func (e *Engine) closeAll() error {
 
 	var errs []error
 
-	// A read-only journal met at Close raises its device's condition, as
-	// any other call's does.
 	if e.d.Offload {
 		for _, b := range bs {
 			if err := closeFlow(b.share.ID, b.flow); err != nil {
@@ -459,6 +457,8 @@ func (e *Engine) closeAll() error {
 		}
 	}
 
+	// A read-only journal met at Close raises its device's condition, as
+	// any other call's does.
 	for _, b := range bs {
 		if b.h == nil {
 			continue
