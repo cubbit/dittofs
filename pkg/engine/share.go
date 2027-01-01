@@ -44,8 +44,10 @@ type binding struct {
 	files       []entity.FileID // the files Drop took off the lists and has not settled
 	seq         uint64          // the order bindings were made in, which Close undoes in reverse
 	refusals    refusalLimiter  // when a refused write of this share is logged
-	// flow is the share's syncer flow, which carved reads fetch through; nil
-	// while offload opens none, and then a carved run reads unavailable.
+	// flow is the share's syncer flow on its Store, opened at attach with
+	// Deps.Offload on, which carved reads fetch through; nil with it off, and
+	// then a carved run reads unavailable. A removed binding keeps it until
+	// its Drop closes it.
 	flow syncer.Flow
 	// fillBound is the bytes of the share's demanded fills in flight.
 	fillBound fillBound
@@ -150,7 +152,9 @@ func (e *Engine) table() bindings {
 // metadata reconcile is still owed at start answers ErrUnavailable, every
 // time, and so does one the journal match refused, at start or at a Bind,
 // until the next start, and one Start was not handed whose journal or store
-// holds what only a start applies (startOwed). A share its journal's work
+// holds what only a start applies (startOwed). With Deps.Offload on, a new
+// share whose Store the syncer refuses to open a flow on is refused with
+// ErrInvalid, naming it, and nothing is attached. A share its journal's work
 // queue refused is served all the same: Bind answers ErrUnavailable, and each
 // later Bind of it adds it where it is missing. The lifecycle mutex is held to
 // read and swap the table, and across the journal's Share that replaces a
@@ -163,7 +167,7 @@ func (e *Engine) Bind(ctx context.Context, s Share) error {
 	// Answered before deviceFor, which reads the store with per-device
 	// journals on; with them off it reads nothing, and the checks below
 	// answer in their order.
-	e.mu.Lock()
+	e.lockTable()
 	switch {
 	case e.closed.Load():
 		e.mu.Unlock()
@@ -189,7 +193,7 @@ func (e *Engine) Bind(ctx context.Context, s Share) error {
 
 	dir, placeErr := e.deviceFor(ctx, s.ID)
 
-	e.mu.Lock()
+	e.lockTable()
 	_, busy := e.busy[s.ID]
 	b := e.table()[s.ID]
 
@@ -257,9 +261,10 @@ func (e *Engine) Bind(ctx context.Context, s Share) error {
 		}
 
 		// decision: a served share's Store is not changed by a Bind, only
-		// logged, because no flow is opened on it yet and so nothing reads
-		// the binding's Store: the next start binds the new one. Refuse or
-		// apply the change once offload opens a flow on a share's Store.
+		// logged: with offload off nothing reads it, and with it on the
+		// share's flow stays on the store it was attached with, so the next
+		// start binds the new one. Refuse the change once a Bind can tell a
+		// served share's new store from its old one's re-registration.
 		if s.Store != b.share.Store {
 			e.d.Logger.Warn("store change applies only when the share is bound again", "share", s.ID)
 		}
@@ -425,12 +430,13 @@ func (e *Engine) endCall(id entity.ShareID) {
 	e.mu.Unlock()
 }
 
-// attach opens the share's handle on the journal above its floor, raises the
-// shard's incarnation, then writes the share's limit at the journal's,
-// publishes the binding (RFC 8 §2.5) and adds the share to its journal's work
-// queue. A failure before the publish closes the handle and publishes nothing,
-// and one of the add keeps the share served; the incarnation and the limit,
-// once raised, stay raised, as neither is ever lowered.
+// attach opens the share's flow on its Store, with offload on, and its handle
+// on the journal above its floor, raises the shard's incarnation, then writes
+// the share's limit at the journal's, publishes the binding (RFC 8 §2.5) and
+// adds the share to its journal's work queue. A failure before the publish
+// closes the handle and the flow and publishes nothing, and one of the add
+// keeps the share served; the incarnation and the limit, once raised, stay
+// raised, as neither is ever lowered.
 //
 // The incarnation is raised before the limit write, outside the journal's
 // raise lock, so a Bind waiting on the store for it never holds up another
@@ -449,23 +455,50 @@ func (e *Engine) endCall(id entity.ShareID) {
 // reused (RFC 16 §2.3.1). Overturned by a path that deletes a share record
 // while the share is still served.
 func (e *Engine) attach(ctx context.Context, s Share, vl *versionLimit, raised bool) error {
+	flow, err := e.openFlow(s)
+	if err != nil {
+		return err
+	}
+
+	b, err := e.attachOpened(ctx, s, vl, raised, flow)
+	if err != nil && flow != nil {
+		return errors.Join(err, closeFlow(s.ID, flow))
+	}
+
+	if err != nil {
+		return err
+	}
+
+	// decision: the share is published before it is added to its journal's
+	// work queue, so an add that fails leaves it served, its writes safe in
+	// the journal, and a repeated Bind makes the add. The caller's ctx does
+	// not end the add, only Close does, as a share served by then must have
+	// its files offered. Publish after the add if the filesystem ever admits
+	// calls into a share whose Bind failed.
+	return e.addShare(b)
+}
+
+// attachOpened is attach's steps after the flow is open, up to the publish:
+// it answers the binding published, holding flow, or the failure, having
+// closed the handle it opened and published nothing.
+func (e *Engine) attachOpened(ctx context.Context, s Share, vl *versionLimit, raised bool, flow syncer.Flow) (*binding, error) {
 	ids := []entity.ShareID{s.ID}
 
 	floor, err := e.d.Content.VersionFloor(ctx, ids)
 	if err != nil {
-		return storeErr(err)
+		return nil, storeErr(err)
 	}
 
 	limits, err := e.d.Lifecycle.VersionLimits(ctx, ids)
 	if err != nil {
-		return storeErr(err)
+		return nil, storeErr(err)
 	}
 
 	floor = entity.MaxVersion(floor, limits[s.ID])
 
 	h, err := vl.j.Share(s.Tag, s.Limit, journal.VersionFromBytes(floor))
 	if err != nil {
-		return e.journalErr(vl.open.dir, err)
+		return nil, e.journalErr(vl.open.dir, err)
 	}
 
 	var (
@@ -483,7 +516,7 @@ func (e *Engine) attach(ctx context.Context, s Share, vl *versionLimit, raised b
 	}
 
 	if err == nil {
-		b, err = e.limitAndPublish(ctx, s, vl, h, inc)
+		b, err = e.limitAndPublish(ctx, s, vl, h, inc, flow)
 	}
 
 	if err != nil {
@@ -495,19 +528,58 @@ func (e *Engine) attach(ctx context.Context, s Share, vl *versionLimit, raised b
 		}
 
 		if cerr := h.Close(); cerr != nil {
-			return errors.Join(err, e.journalErr(vl.open.dir, cerr))
+			return nil, errors.Join(err, e.journalErr(vl.open.dir, cerr))
 		}
 
-		return err
+		return nil, err
 	}
 
-	// decision: the share is published before it is added to its journal's
-	// work queue, so an add that fails leaves it served, its writes safe in
-	// the journal, and a repeated Bind makes the add. The caller's ctx does
-	// not end the add, only Close does, as a share served by then must have
-	// its files offered. Publish after the add if the filesystem ever admits
-	// calls into a share whose Bind failed.
-	return e.addShare(b)
+	return b, nil
+}
+
+// openFlow opens share s's flow on its Store, as a demand flow, since the
+// engine's fetches are demand reads (RFC 3 §1.3). With offload off it opens
+// none and answers nil. A store the syncer refuses, a zero one among them,
+// refuses the share, naming it and wrapping the syncer's refusal.
+func (e *Engine) openFlow(s Share) (syncer.Flow, error) {
+	if !e.d.Offload {
+		return nil, nil
+	}
+
+	f, err := e.d.Syncer.OpenFlow(s.Store, false)
+	if err != nil {
+		return nil, fmt.Errorf("engine: share %v: open its flow on store %d: %w: %w", s.ID, s.Store, err, vfserr.ErrInvalid)
+	}
+
+	return f, nil
+}
+
+// closeFlow closes share id's flow f, a nil f being none.
+func closeFlow(id entity.ShareID, f syncer.Flow) error {
+	if f == nil {
+		return nil
+	}
+
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("engine: share %v: close its flow: %w", id, err)
+	}
+
+	return nil
+}
+
+// lockTable takes the lifecycle mutex, under which Bind reads and swaps the
+// share table.
+//
+// decision: a wait for it is recorded in the share_table series only with
+// offload on, so a default node takes the mutex as it did before the series,
+// and its Stats carry none. Record it always once offload is on by default.
+func (e *Engine) lockTable() {
+	if !e.d.Offload {
+		e.mu.Lock()
+		return
+	}
+
+	e.tableWaits.lock(&e.mu, e.d.Clock)
 }
 
 // startOwed is why share s, whose handle on device dir is h, cannot be attached
@@ -605,6 +677,7 @@ func (e *Engine) limitAndPublish(
 	vl *versionLimit,
 	h Handle,
 	inc uint64,
+	flow syncer.Flow,
 ) (*binding, error) {
 	if err := vl.acquire(ctx); err != nil {
 		return nil, err
@@ -625,6 +698,7 @@ func (e *Engine) limitAndPublish(
 		incarnation: inc,
 		gc:          e.groupCommitFor(vl.j, vl.open),
 		seq:         e.opened.Add(1),
+		flow:        flow,
 	}
 	b.state.Store(uint32(s.State))
 	b.settings.Store(&s.Settings)

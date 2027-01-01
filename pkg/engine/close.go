@@ -417,9 +417,10 @@ func (e *Engine) lifecycleEnded() {
 	e.ended = make(chan struct{})
 }
 
-// closeAll closes every handle, newest binding first, and then every
-// journal, newest first: the reverse of the order they were opened in (RFC 8
-// §2.5 step 4). It runs once: stop sets final before it, and a later Close
+// closeAll closes every share's flow, then every handle, newest binding
+// first, and then every journal, newest first: the reverse of the order they
+// were opened in (RFC 8 §2.5 step 4). A removed binding's flow, which a Drop
+// that failed after its Forget left open, is closed with the rest. It runs once: stop sets final before it, and a later Close
 // answers that result without running the steps again.
 func (e *Engine) closeAll() error {
 	e.mu.Lock()
@@ -429,7 +430,7 @@ func (e *Engine) closeAll() error {
 	var bs []*binding
 
 	for _, b := range e.table() {
-		if b.h != nil {
+		if b.h != nil || b.flow != nil {
 			bs = append(bs, b)
 		}
 	}
@@ -450,6 +451,16 @@ func (e *Engine) closeAll() error {
 	// A read-only journal met at Close raises its device's condition, as
 	// any other call's does.
 	for _, b := range bs {
+		if err := closeFlow(b.share.ID, b.flow); err != nil {
+			errs = append(errs, fmt.Errorf("engine: close: %w", err))
+		}
+	}
+
+	for _, b := range bs {
+		if b.h == nil {
+			continue
+		}
+
 		// A handle a failed Drop closed answers ErrClosed: it is closed.
 		if err := b.h.Close(); err != nil && !errors.Is(err, journal.ErrClosed) {
 			errs = append(errs, fmt.Errorf("engine: close: handle of share %v: %w",
