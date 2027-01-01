@@ -22,7 +22,7 @@ func (c component) String() string {
 // builtComponents is every component the fixture can compose. Only this file
 // names what is composed: the epic that composes a component adds it here and
 // builds it in the same change.
-func builtComponents() []component { return []component{carver, chain, refs} }
+func builtComponents() []component { return []component{carver, chain, syncer, refs} }
 
 // WithCarver asks for the carver and the assembler, as the node's content
 // wiring builds them. Every start composes them, through the content
@@ -35,9 +35,12 @@ func WithCarver() Option { return asking(carver) }
 func WithChain() Option { return asking(chain) }
 
 // WithSyncer asks for the syncer over an in-memory remote store, through the
-// codec's store, under the store's fault wrapper; New refuses it by name until
-// the fixture composes it. The fixture's syncer runs no pass on its own: a row
-// drives every pass through RunPass or RunPassUpTo.
+// codec's store, under the store's fault wrapper, and runs the engine with
+// offload on: every start composes the syncer, each fixture share names the
+// store, and the engine opens each share's flow at attach. Without it the
+// engine runs with offload off, as a default node does. The fixture's syncer
+// runs no pass on its own: a row drives every pass through RunPass or
+// RunPassUpTo.
 func WithSyncer() Option { return asking(syncer) }
 
 // WithRefs asks for the block reference records over the fixture's store,
@@ -60,9 +63,8 @@ const NoReadaheadBytes = 1
 // journal either.
 //
 // decision: one cap turns off both the window and the fill of a continuing
-// read, as the engine has no switch for read-ahead alone. The fixture sets
-// no flow, so until offload's attach composes one the option changes no
-// read. Withdrawn if a row comparing read-ahead on and off must keep a
+// read, as the engine has no switch for read-ahead alone. Without WithSyncer
+// the engine opens no flow, so the option changes no read. Withdrawn if a row comparing read-ahead on and off must keep a
 // continuing read's fill: that needs an engine switch for read-ahead alone.
 func WithoutReadahead() Option { return func(f *Fixture) { f.noReadahead = true } }
 

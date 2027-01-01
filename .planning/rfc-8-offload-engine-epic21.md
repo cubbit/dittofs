@@ -26,9 +26,10 @@ below are paths there.
 **Track:** the team.
 **Epic 21 estimate: 12 subtasks, 38.75 man-days.**
 **Depends on:** sync point **S4**, offload complete in the fixture (epics 13 to 20): `content.Compose`
-composes `Deps.Carver`, `Deps.Chain`, `Deps.Puts` (epic 16's T16.1), `pool.New` over the stores it is given,
-each registered with its probe key, `Share.Store` and the share's refusal at `Bind` (epic 16),
-`Deps.Watch` (epic 14) and `Deps.Destroyed` (epic 18); epic 20's `Salvage` and `MaterialInUse` in the
+composes `Deps.Watch` (epic 14) and `Deps.Destroyed` (epic 18); epic 16's T16.1 adds to the engine
+`Deps.Offload`, `Deps.Syncer`, `Deps.Carver`, `Deps.Chain`, `Deps.Puts` and the refusal at attach of a
+share with no registered store, all behind the switch, and leaves the switch's setting to T21.1
+and their composition in the node to T21.4 (D1); epic 20's `Salvage` and `MaterialInUse` in the
 content wiring, and the engine's `Stats` carrying every offload condition, `material_destroyed` among
 them; **S5's second half**, the RFC 4 plan's **R4-S3** (its epics 3 to 6): the S3 store with
 `NewClient(ClientConfig, Deps)` and the checked `Open`, `codec.Store` with `MaxHeaderLen`, LocalStack
@@ -106,7 +107,8 @@ suite run; the with-and-without-transforms rows; the system scenarios and the re
 - The census refresher and its collector: the RFC 5 plan's epic 10, planned after S7; it joins
   T21.5's order when it lands.
 - The engine's `Deps.Carver`, `Chain`, `Puts`, `Syncer`, `Watch`, `Destroyed` and `Share.Store`:
-  epics 14, 15, 16 and 18, which add each with its first caller. This epic changes only where the
+  epics 14, 15, 16 and 18, which add each with its first caller. The offload flag is T21.1's, and
+  the node's composition of the offload members and each `Share.Store` under it T21.4's; otherwise this epic changes only where the
   stores and the providers they compose come from (D1).
 - "§2.1 remote required" as written first: the RFC 23 plan's epic 3. T21.5 runs it again on a node
   whose stores are real.
@@ -165,7 +167,7 @@ epic's code must honour them.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R1 | A share whose configuration names no remote block store is refused, naming the share, and no binding is created, on a node whose stores are real; there is no local-only path | MUST | RFC 8 §2.1, §13 RFC 8 E5, §15.1 ("§2.1 remote required") | T21.5 |
+| R1 | A share whose configuration names no remote block store is refused, naming the share, and no binding is created, on a node whose stores are real; there is no local-only path (with the offload flag on; a default node, flag off, binds a share with no store: T21.1) | MUST | RFC 8 §2.1, §13 RFC 8 E5, §15.1 ("§2.1 remote required") | T21.5 |
 | R2 | Composition happens at construction: no capability is wired onto a serving engine by a setter, and a changed store configuration reaches a share only as a replaced binding | MUST, MUST NOT | RFC 8 §2.1 | T21.2, T21.3 |
 | R3 | No production path builds the in-memory remote store: a fixture supplies it whole, production never does (#4276) | MUST NOT | RFC 8 §2.1 (a production constructor accepting what tests omit); RFC 29 §4.11 | T21.2 |
 | R4 | The syncer's `Store` for each store is RFC 4's `codec.Store`, the block codec with the store's transform chain over the store, registered with the syncer under its `ProbeKey`, one non-zero key for every store opened from one store configuration (RFC 4 §4.10); no error is mapped between them | MUST | RFC 8 §2.1's table; the offload plan's D5; RFC 4 §4.10 | T21.4 |
@@ -232,13 +234,25 @@ epic's code must honour them.
 ## 4. Decisions this epic takes
 
 - **D1, the plan's expected content is narrowed to what no earlier epic or component plan builds.**
-  Epics 14 to 18 put `Deps.Watch`, `Deps.Carver`, `Chain`, `Puts`, `Destroyed`, `pool.New` over the
-  stores `content.Compose` is given, each store's probe-key registration and `Share.Store` in the
-  content wiring with their first callers; epic 20 builds `Salvage` and `MaterialInUse` there; the
+  Epics 14 and 18 put `Deps.Watch` and `Destroyed` in the content wiring with their first
+  callers. The offload members are the exception: offload stays behind the flag, off by default,
+  and the node has no offload setting before T21.1, so epic 16 adds `Deps.Syncer`, `Carver`, `Chain`
+  and `Puts` to the engine behind `Deps.Offload` and composes none of them in the node. T21.1 sets
+  the switch from the flag, and T21.4, which builds the stores' `codec.Store`s and the pool's
+  `Config`, composes them under it: `pool.New` over the stores `content.Compose` is given, each store
+  registered with its probe key, as `Deps.Syncer`; each `Share.Store` from
+  that registration; and the node's refusal of a share whose configuration names no store (T21.5
+  keeps the stop order). Epic 20 builds `Salvage` and `MaterialInUse`
+  in the content wiring; the
   RFC 3, 4 and 5 plans build their sections, collectors and health sources there. This epic changes
-  where the stores and providers come from, passes what is built, and registers the rest. The
+  where the stores and providers come from, sets the offload switch (T21.1) and composes the offload members (T21.4), passes what is
+  built, and registers the rest. The
   plan's "`Deps.Carver`, `Syncer`, `Refs`, `Watchdog` from the root" and "the syncer built once" are
-  met when it starts, and are checked here by T21.5's order. No marker. Prior art: the first part's
+  met by T21.4 and checked by T21.5's order. Every row from T21.5 on that reads the syncer or a
+  store runs with the offload flag on. T21.2's binding-replacement test and T21.3's offload legs
+  (D10's offload, D12's registration and binding, the read-back after eviction) need T21.4's
+  composition: before T21.2 starts, they move to T21.4's pull request or the composition moves
+  ahead of them. No marker. Prior art: the first part's
   epic 10, which composed nothing new and proved what its epics built (read the document).
 - **D2, `node.Config` gains `Remote`, the opener from a store configuration to a client; the host
   passes S3's.** RFC 23 §2.1's `Config` already takes the KV for the same reason: "the in-memory one,
@@ -351,11 +365,12 @@ epic's code must honour them.
   the recovery is asserted here, in T21.3, and only here. A `decision:` at the retry.
   Rejected: opening the store at the next start only, which turns a key server's outage into a
   restart. Prior art: RFC 8 §2.5's retried open (read the RFC).
-- **D11, `enginetest.WithSyncer` is deleted.** Epic 16's D9 composes the syncer for every engine and
-  keeps the option, accepted and composing nothing, for this epic to decide. It has no effect, so it
-  goes with its call sites, a mechanical change in T21.4. No marker. Prior art: none needed.
+- **D11, `enginetest.WithSyncer` stays while offload is behind the flag.** As built in epic 16's
+  T16.1, it is the fixture's offload switch, as the flag is the node's: it composes the syncer and
+  turns `Deps.Offload` on, and every other engine runs offload off, as a default node does. It goes,
+  with its call sites, once offload is on by default. No marker. Prior art: none needed.
 - **D12, a share whose store is not open binds to that store's registration, which answers
-  unavailable until the store opens.** Epic 16's `Bind` refuses a share whose `Store` the syncer
+  unavailable until the store opens.** Epic 16's `Bind` refuses, with offload on, a share whose `Store` the syncer
   does not know, so D10's shares, which attach and serve from the journal while their provider is
   retried, need a `StoreID` before the store opens. The content wiring registers every namespace's
   `codec.Store` with the syncer at start under its configuration's `ProbeKey`, whatever its open
@@ -399,10 +414,11 @@ internal/node/content/
   provider.go                    T21.3   the provider and chain per store configuration; Destroyed; KeysObjects; the retry (D10)
   provider_test.go               T21.3   the key-record suite over kvstore (R17)
   codecstore.go                  T21.4   NewCodecStore; NewSyncer and the fixed inputs (D6); the token (D5)
+  content.go                     T21.1   Deps.Offload from the flag; T21.4 NewSyncer's syncer as Deps.Syncer, each Share.Store, the refusal
   scenarios_test.go              T21.10  R30, the filesystem over the composed engine, tag integration
   syncer_s3_test.go              T21.8   syncertest Group A and lifecycle over S3, tag integration
 pkg/engine/types.go              T21.6   ShareStats.Flow (D8)
-pkg/engine/enginetest/           T21.4   WithSyncer deleted (D11)
+pkg/engine/enginetest/
   offload_on.go, offload_off.go  T21.9   engine_offload || engine_ungated, and its negation: offloadDefaults
 test/e2e/                        T21.11  the system scenarios; T21.12 the outage rows
 test/suites.yaml                 T21.8   the integration cell's package list gains internal/node/content
@@ -420,9 +436,9 @@ docs/internals/rfcs/rfc-0-data-lifecycle.md  T21.4's pull request: §10.2's rest
 
 **Subtask T21.1 estimate: 3.5 man-days.**
 
-- **Track:** the team. **Depends on:** S4. Also the RFC 3 plan's epic 8, the RFC 4 plan's epic 7 and
-  the RFC 2 plan's epic 3, whose sections it registers, but the RFC 4 plan's, which are registered
-  already.
+- **Track:** the team. **Depends on:** S4, and epic 16's T16.1, whose `Deps.Offload` it sets. Also the RFC 3
+  plan's epic 8, the RFC 4 plan's epic 7 and the RFC 2 plan's epic 3, whose sections it registers,
+  but the RFC 4 plan's, which are registered already.
 - **Covers:** R13, R14, R15.
 - **Deliverables:**
   - `newTable` gains the sections the component plans build, but the remote store's and the
@@ -457,11 +473,11 @@ docs/internals/rfcs/rfc-0-data-lifecycle.md  T21.4's pull request: §10.2's rest
   - The syncer's two counts registered only under the offload flag, off by default (user decision
     2026-12-10: users run v1.0-rc only until the flag), withdrawing the `decision:` at `SyncerSections`
     and `TestAppendixBSyncerSections`' check that `newTable` holds neither key.
-  - `engine.Deps.Offload` (epic 16's T16.1) set from the same offload flag: with it on,
-    `content.Compose` composes `Carver`, `Chain` and `Puts` into `engine.Deps`; with it off, none,
-    and `New` refuses an absent member only with it on. Its test has two rows: a default node, the
-    flag off, starts with the members absent; with the flag on, the node composes them and `New`
-    accepts them. The refusal by name stays T16.1's unit test.
+  - `engine.Deps.Offload` (epic 16's T16.1) set from the same offload flag. What it composes under
+    the flag needs the stores and the pool's `Config`, so T21.4 composes it; until T21.4 lands, the
+    flag on makes `New` refuse the node, naming the absent syncer, with a `decision:` at the flag
+    saying so. With the flag off nothing is composed and a share with a zero `Store` binds. The
+    engine's refusals by name stay T16.1's unit tests.
   - The guide work the RFC 3 plan's epic 8 deferred here (the RFC 3 plan's §6 row "Epic 8's guide
     work"): a `docs/guide/configuration.md` section on `upload_workers` and `fetch_workers`, each
     setting, its default, that it takes effect at the next start, and the memory per worker,
@@ -475,8 +491,10 @@ docs/internals/rfcs/rfc-0-data-lifecycle.md  T21.4's pull request: §10.2's rest
   - A live engine key changed in the records reaches `engine.Apply` within one reconcile; a
     restart-only key changed while serving changes nothing until the next start.
   - The node passes no constant to `Apply` or to a share's `Bind`.
+  - A default node, the offload flag off, binds and serves a share with a zero `Store`.
 - **Tests:** at `engine.Apply` and `Bind`, which the node calls, over `nodetest` with the in-memory KV
-  and the test clock: a record setting `offload.max_age` reaches the share's binding (catches a
+  and the test clock: a default node binding a share with a zero `Store` and reading back a write
+  (catches the store refusal run with the flag off); a record setting `offload.max_age` reaches the share's binding (catches a
   section decoded but never handed on, R15); `upload_workers` changed at runtime leaves the pass bound
   and the pools unchanged until a restart, which takes it (catches a restart key applied live, R13).
   The Appendix B check (R14) already exists and gains the sections; it is a verification, not a new
@@ -594,19 +612,24 @@ docs/internals/rfcs/rfc-0-data-lifecycle.md  T21.4's pull request: §10.2's rest
 **Subtask T21.4 estimate: 4.5 man-days.**
 
 - **Track:** the team. **Depends on:** T21.3.
-- **Covers:** R4, R5 (the codec's half), R10, R11, R12 (the check), R18, R19, R20.
+- **Covers:** R4, R5 (the codec's half), R10, R11, R12 (the check), R18, R19, R20, and epic 16's R3
+  (the root's refusal, under the offload flag).
 - **Deliverables:**
   - `content/codecstore.go`: `NewCodecStore`, `codec.New` over each store from T21.2 with the store's
     chain, the format version from the remote section and the token (a get takes the block's census
     from its caller, so the codec has no census lookup); `NewSyncer`, D6's fixed inputs
-    into `pool.Config`; both handed to `content.Compose` as the stores epic 16's `pool.New` registers
-    under each `ProbeKey`. No error mapped.
+    into `pool.Config`, over which `NewSyncer` builds `pool.New` and registers each store under its
+    `ProbeKey`. No error mapped.
+  - The composition under T21.1's offload flag: with it on, `content.Compose` takes `NewSyncer`'s
+    syncer as `Deps.Syncer`, with
+    `Carver`, `Chain` and `Puts`, into `engine.Deps`; the share build sets each `Share.Store` from
+    that registration and refuses a share whose configuration names no store, naming it (epic 16's
+    R3, the root's half), withdrawing T21.1's `decision:` at the flag.
   - D6's check refusing to open a namespace with a larger figure, its restart-pending entry and its
     condition, with RFC 25 §3.9's row and the RFC 0 §10.2 exception in this subtask's pull request
     and a `decision:` at the check.
   - D5's token, `tokens(n)` applied once at `New`, with RFC 24 §6.2's four markers; passed to every
     `codec.Store`'s encode and to no decode.
-  - D11: `enginetest.WithSyncer` and its call sites deleted.
   Consumed by T21.5, T21.8, T21.9, and the RFC 3 plan's epic 9 (B5).
 - **Acceptance criteria:**
   - A put through a composed node reaches the store encoded by that store's chain, and the census
@@ -618,7 +641,12 @@ docs/internals/rfcs/rfc-0-data-lifecycle.md  T21.4's pull request: §10.2's rest
   - The token count is three quarters of the processor count read at start, at least one; a read
     completes while every token is held.
   - Two namespaces opened from one store configuration register under one non-zero `ProbeKey` (R4).
-- **Tests:** at the syncer's registrations: two namespaces on one store configuration share one
+  - With the offload flag on, the node composes all four offload members, `New` accepts them, and a
+    share naming no store is refused naming it.
+- **Tests:** over `nodetest` with the flag on: a share naming no store refused with the root's own
+  error, matched exactly, which the engine never returns (catches the root's refusal dropped: the
+  engine's own refusal then answers instead, and the test fails on the error), and a share naming a registered store bound (catches the composition skipped; the
+  real-store rerun is T21.5's). At the syncer's registrations: two namespaces on one store configuration share one
   non-zero `ProbeKey` (catches a zero key, or one per namespace, which RFC 4 §4.10's two probe slots
   do not cover, R4). At `pool.Config` and the evaluator, which the node reads: two namespaces at start with
   `Max` 1 MiB and 4 MiB, the per-worker figure equal to the 4 MiB one (catches the first or the
@@ -642,17 +670,18 @@ docs/internals/rfcs/rfc-0-data-lifecycle.md  T21.4's pull request: §10.2's rest
 - **Track:** the team. **Depends on:** T21.4.
 - **Covers:** R1, R6, R8.
 - **Deliverables:** the node's start and stop with the stores and the syncer in RFC 23 §2.1's order;
-  `salvage.path` read from the bootstrap file and epic 20's `Salvage` and `MaterialInUse` passed to
+  `salvage.path` read from the bootstrap file and, with the offload flag on, epic 20's `Salvage` and `MaterialInUse` passed to
   the engine; `order_test.go`. Consumed by T21.6 to T21.12, which run the composed node.
 - **Acceptance criteria:**
   - `Stop` closes the engine, then open state, then the syncer, then the stores, then the metadata
     store; a failed start closes what it opened in reverse.
-  - A share whose namespace names no store is refused naming the share on a node with real stores.
+  - With the offload flag on, a share whose namespace names no store is refused naming the share
+    on a node with real stores.
 - **Tests:** at `Node.Stop`, over `nodetest`: each component's close observed through the in-memory
   store's open count and the syncer's open flows at each stop step, read from their `Stats` (catches
   the syncer closed under a live flow, or a store under a live syncer, R6, R8); a start failing at the
   engine leaving no store or client open, under `prof.Watch` (catches a leak); "§2.1 remote required"
-  over the composed node (R1).
+  over the composed node with the offload flag on (R1).
 - **Rules:** rule 4, the stop test under `prof.Watch`.
 
 ### T21.6 Series and health on the node
@@ -748,8 +777,8 @@ docs/internals/rfcs/rfc-0-data-lifecycle.md  T21.4's pull request: §10.2's rest
 - **Deliverables:**
   - The tag switch: a file pair in `pkg/engine/enginetest`, `offload_on.go` under
     `//go:build engine_offload || engine_ungated` and `offload_off.go` under its negation, each
-    declaring `offloadDefaults`: the carver, the chain and the refs under the tags (epic 16's D9 and
-    this epic's D11 compose the syncer on every engine already), and
+    declaring `offloadDefaults`: the syncer (`WithSyncer`, D11), the carver, the chain and the refs
+    under the tags, and
     nothing without them. `New` applies it with epic 16's `ungatedDefaults` before a test's own
     options; `offloadDefaults` never sets `Gates`, so applied after `ungatedDefaults` it cannot undo
     `WithoutGates()`. No v1.0-rc file or build tag changes, and the `engine-conformance` cell runs as it

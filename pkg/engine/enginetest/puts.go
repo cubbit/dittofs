@@ -18,7 +18,6 @@ import (
 	"github.com/cubbit/dittofs/pkg/remote/codec"
 	"github.com/cubbit/dittofs/pkg/remote/memory"
 	syncerc "github.com/cubbit/dittofs/pkg/syncer"
-	"github.com/cubbit/dittofs/pkg/syncer/pool"
 	"github.com/cubbit/dittofs/pkg/transform"
 	chainc "github.com/cubbit/dittofs/pkg/transform/chain"
 	"github.com/cubbit/dittofs/pkg/transform/keys"
@@ -174,37 +173,8 @@ func NewPuts(t testing.TB, st *metadata.Store, ns entity.NamespaceID, o PutsOpti
 		return c
 	}
 	ownChain, otherChain := newChain(own, p.Keys), newChain(nil, otherKeys)
-	newCodec := func(w *memory.Wrapper, c transform.Chain) *codec.Store {
-		cs, err := codec.New(w, codec.Config{
-			Namespace: ns, Chain: c,
-			ChunkID: func(b []byte) [32]byte { return carve.ChunkID(p.settings, b) },
-			Name: func(nonce [16]byte, chainID [32]byte, ids [][32]byte) remote.Name {
-				h := make([]entity.ChunkHash, len(ids))
-				for i, id := range ids {
-					h[i] = id
-				}
-				return remote.Name(carve.BlockName(ns, nonce, chainID, h))
-			},
-			MaxChunk: p.settings.Max(), Version: putsFormat,
-		}, codec.Deps{Logger: discard, Recorder: noRecorder{}, CPU: freeCPU{}})
-		if err != nil {
-			t.Fatalf("puts: codec: %v", err)
-		}
-		return cs
-	}
-	hdr, ok := codec.WriteHeaderLen(putsFormat)
-	if !ok {
-		t.Fatalf("puts: WriteHeaderLen(%d): unknown version", putsFormat)
-	}
-	sy, err := pool.New(pool.Config{
-		UploadWorkers: 1, FetchWorkers: 1,
-		Max: int64(p.settings.Max()), MaxDecodeLen: int64(max(ownChain.MaxDecodeLen(p.settings.Max()), otherChain.MaxDecodeLen(p.settings.Max()))), HeaderCap: int64(hdr),
-		BlockTarget: carverc.MaxBlockTarget, MaxChunks: blockChunks,
-		Clock: hostClock{time.Now()}, Logger: discard,
-	})
-	if err != nil {
-		t.Fatalf("puts: syncer: %v", err)
-	}
+	hdr := headerCap(t)
+	sy := newSyncer(t, int64(p.settings.Max()), int64(max(ownChain.MaxDecodeLen(p.settings.Max()), otherChain.MaxDecodeLen(p.settings.Max()))))
 	t.Cleanup(func() {
 		if err := sy.Close(); err != nil {
 			t.Errorf("puts: syncer Close: %v", err)
@@ -213,7 +183,8 @@ func NewPuts(t testing.TB, st *metadata.Store, ns entity.NamespaceID, o PutsOpti
 
 	p.Remote = memory.Wrap(memory.New(time.Now, remote.ChecksumCRC32C))
 	p.OtherSide = memory.Wrap(memory.New(time.Now, remote.ChecksumCRC32C))
-	ownCodec, otherCodec := newCodec(p.Remote, ownChain), newCodec(p.OtherSide, otherChain)
+	ownCodec := codecOver(t, p.Remote, ns, ownChain, p.settings, noRecorder{})
+	otherCodec := codecOver(t, p.OtherSide, ns, otherChain, p.settings, noRecorder{})
 	probes := syncerc.Probes{PutProbe: true, GetProbe: true}
 	if p.store, err = sy.Register("own", ownCodec, syncerc.ProbeKey{}, probes); err != nil {
 		t.Fatalf("puts: register the namespace's store: %v", err)
@@ -248,7 +219,7 @@ func NewPuts(t testing.TB, st *metadata.Store, ns entity.NamespaceID, o PutsOpti
 	if err != nil {
 		t.Fatalf("puts: offload wiring: %v", err)
 	}
-	p.Chain, p.material, p.puts, p.header = w.Chain, w.Material, w.Puts, int64(hdr)
+	p.Chain, p.material, p.puts, p.header = w.Chain, w.Material, w.Puts, hdr
 	return p
 }
 

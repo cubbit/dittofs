@@ -19,9 +19,10 @@ import (
 	"github.com/cubbit/dittofs/pkg/workqueue"
 )
 
-// SetFlowForTest opens carved reads of share s on flow f, as offload's attach
-// will once it opens the share's flow. It sets the binding in place, so call
-// it after the share's last Bind and before its reads: a rebind drops it.
+// SetFlowForTest opens carved reads of share s on flow f, as attach does with
+// offload on. It sets the binding in place, so call it after the share's last
+// Bind and before its reads: a rebind drops it. With offload off the engine
+// never closes f.
 func (e *Engine) SetFlowForTest(s entity.ShareID, f syncer.Flow) {
 	e.table()[s].flow = f
 }
@@ -346,6 +347,17 @@ func (e *Engine) AddPending(f entity.FileID, off, n int64) (drop func()) {
 
 // FileStateWaiting is the callers waiting for an entry lock now.
 func (e *Engine) FileStateWaiting() int64 { return e.files.waits.waiting.Load() }
+
+// HoldTable takes the lifecycle mutex, under which Bind swaps the share
+// table, as a Bind holding it would, until release is called.
+func (e *Engine) HoldTable() (release func()) {
+	e.mu.Lock()
+	return e.mu.Unlock
+}
+
+// TableWaiting is the Binds waiting now for the lifecycle mutex whose wait
+// the share_table series records.
+func (e *Engine) TableWaiting() int64 { return e.tableWaits.waiting.Load() }
 
 // PendingOpType is the pending operation's type, for a check of its fields.
 type PendingOpType = pendingOp

@@ -14,21 +14,31 @@ import (
 // composes it: RFC 4's in-memory store under its fault wrapper, so a row
 // injects a rule and an effect (Fail, Lose, Cut, Flip, Hold) on a put or a
 // get by name, deletes through the store's own Delete, and reads what it
-// holds through List and Get. It refuses by name until the fixture composes
-// the remote store.
+// holds through List and Get. It refuses by name in a fixture that did not
+// ask for the syncer.
 func (f *Fixture) Remote() *memory.Wrapper {
 	f.t.Helper()
-	f.t.Fatal(refuse("the remote store"))
-	return nil
+	if f.remote.w == nil {
+		f.t.Fatal(refuse("the remote store"))
+	}
+	return f.remote.w
 }
 
 // FlowHealth is the share's syncer flow's Health(d) (RFC 3 §2.8), the store's
 // own state in direction d as the engine reads it: nil while healthy, else
-// the cause. It refuses by name until the fixture composes the syncer.
+// the cause. It refuses by name in a fixture that did not ask for the
+// syncer, and fails the test while the running engine holds no flow on the
+// share's store.
 func (f *Fixture) FlowHealth(d remote.Direction) error {
 	f.t.Helper()
-	f.t.Fatal(refuse("the share's syncer flow"))
-	return nil
+	if f.remote.sy == nil {
+		f.t.Fatal(refuse("the share's syncer flow"))
+	}
+	fl := f.remote.flow()
+	if fl == nil {
+		f.t.Fatalf("fixture: the running engine opened no flow on store %d", f.Share.Store)
+	}
+	return fl.Health(d)
 }
 
 // BlockRecords reports whether the store holds a put intent for block name in

@@ -263,6 +263,17 @@ func (e *Engine) openJournal(
 			continue
 		}
 
+		// A share whose store the syncer refuses refuses the whole start,
+		// unlike one refused for its settings (RFC 8 §12.1).
+		flow, err := e.openFlow(s)
+		if err != nil {
+			return opened{}, err
+		}
+
+		if flow != nil {
+			u.push(func() error { return closeFlow(s.ID, flow) })
+		}
+
 		// The journal's floor is at least the share's floor and limit.
 		h, err := j.Share(s.Tag, s.Limit, floor)
 		if err != nil {
@@ -278,6 +289,7 @@ func (e *Engine) openJournal(
 			vl:    vl,
 			h:     h,
 			seq:   e.opened.Add(1),
+			flow:  flow,
 		}
 		b.state.Store(uint32(s.State))
 		b.settings.Store(&s.Settings)

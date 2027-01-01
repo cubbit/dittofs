@@ -9,21 +9,23 @@ import (
 	"github.com/cubbit/dittofs/pkg/engine/offload"
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/syncer"
 	"github.com/cubbit/dittofs/pkg/workqueue"
 )
 
 // Deps is what the composition root hands New. Each interface holds exactly
 // the methods the engine calls on that component, and the root passes the
 // component's own type as it. Every member but VersionBlock, FreeSpace,
-// Salvage and SalvageCheck is required: New refuses a missing one by name, so
-// a fixture supplies stubs of the whole interface, never nil.
+// Salvage, SalvageCheck and the offload members is required: New refuses a
+// missing one by name, so a fixture supplies stubs of the whole interface,
+// never nil.
 //
-// decision: Deps holds no carver, chain, puts or material yet, and New
-// refuses none, though the pipeline cuts through its Carver port: offload is
-// off by default, so a refusal at New would make every default node compose
-// keys for a path it never runs. Each joins Deps with the binding's offload
-// source, its first caller in the engine, refused nil by name at New only
-// where offload is on.
+// decision: Syncer, Carver, Chain and Puts are required only with Offload
+// on, and New refuses an absent one by name only then: offload is off by
+// default, so a refusal at New would make every default node compose a
+// syncer and keys for a path it never runs. With Offload off the engine
+// reads none of them, opens no flow and refuses no share for its Store.
+// Require them always once offload is on by default.
 type Deps struct {
 	// Node is this node's identity, from its bootstrap; JournalID looks up its
 	// devices under it.
@@ -70,11 +72,29 @@ type Deps struct {
 	// root leaves it zero and only a check of the raise sets it.
 	VersionBlock uint64
 
+	// Offload turns the offload path on: each binding opens its flow on its
+	// share's Store through Syncer at attach, and a share the syncer refuses
+	// is not attached. Off, the default, the engine runs without a remote
+	// store, as the journal-only engine does.
+	Offload bool
+	// Syncer opens each share's flow, one per share at attach (RFC 3 §1.3).
+	Syncer Syncer
+	// Carver, Chain and Puts are the offload pass's ports of the same names.
+	Carver offload.Carver
+	Chain  offload.Chain
+	Puts   offload.Puts
+
 	// FreeSpace is the free space, in bytes, of the filesystem holding the
 	// journal directory dir, which journal_full's clear after a full device
 	// reads (RFC 8 §11.1). Nil asks the filesystem; only a check sets it, to
 	// give a device it filled room again.
 	FreeSpace func(dir string) (int64, error)
+}
+
+// Syncer is the process's syncer, as the engine calls it: one flow per share,
+// opened at attach (RFC 3 §1.3).
+type Syncer interface {
+	OpenFlow(store syncer.StoreID, background bool) (syncer.Flow, error)
 }
 
 // Loop is one loop the node's watchdog watches: what a work scheduler

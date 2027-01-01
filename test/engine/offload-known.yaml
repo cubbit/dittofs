@@ -1,13 +1,13 @@
 # The engine's offload rows that fail today, one entry per test, never a pattern, each naming
-# the epic expected to turn it green. Most rows compose the carver, the chain and the syncer;
-# the fixture does not compose the syncer yet, so those fail at its refusal of the syncer, and
-# the others at the message their entry gives. The entry keys on the test's name, so a shared
-# refusal describes only that test.
+# the epic expected to turn it green. Most rows compose the carver, the chain and the syncer,
+# which runs the engine with offload on, and fail at the first refusal they meet now, most at
+# the fixture's refusal of the offload pass; each fails at the message its entry gives. The
+# entry keys on the test's name, so a shared refusal describes only that test.
 # A test whose legs are subtests has an entry per subtest and none of its own: the grader
 # counts a parent failing only through known subtests as known.
 # A test that starts to pass fails the run: remove its entry in the change that turned it green.
 - test: TestRFC8A_PerBlockReporting
-  message: 'fixture: the syncer is not composed'
+  message: 'the pass stored 0 blocks, want three'
   status: fail
   fix: planned
   category: feature
@@ -15,7 +15,7 @@
   issue: '#6280'
 
 - test: TestRFC8A_GuardAcrossARemoval
-  message: 'fixture: the syncer is not composed'
+  message: 'offload pass: fixture: the offload pass is not built'
   status: fail
   fix: planned
   category: feature
@@ -23,7 +23,7 @@
   issue: '#6280'
 
 - test: TestRFC8A_GuardIsNotAFence
-  message: 'fixture: the syncer is not composed'
+  message: 'fixture: the second primary is not built'
   status: fail
   fix: planned
   category: feature
@@ -31,7 +31,7 @@
   issue: '#6580'
 
 - test: TestRFC8A_MintedNamesAndIntents
-  message: 'fixture: the syncer is not composed'
+  message: 'the put whose reply is lost: never happened within 1m0s'
   status: fail
   fix: planned
   category: feature
@@ -39,7 +39,7 @@
   issue: '#6280'
 
 - test: TestRFC8A_Widening
-  message: 'fixture: the syncer is not composed'
+  message: 'offload pass: fixture: the offload pass is not built'
   status: fail
   fix: planned
   category: feature
@@ -47,7 +47,7 @@
   issue: '#6280'
 
 - test: TestRFC8A_StretchEnds
-  message: 'fixture: the syncer is not composed'
+  message: 'offload pass: fixture: the offload pass is not built'
   status: fail
   fix: planned
   category: feature
@@ -55,7 +55,7 @@
   issue: '#6280'
 
 - test: TestRFC8A_TransferSurvivesARemoval/truncate
-  message: 'fixture: the syncer is not composed'
+  message: 'offload pass: fixture: the offload pass is not built'
   status: fail
   fix: planned
   category: feature
@@ -63,7 +63,7 @@
   issue: '#6280'
 
 - test: TestRFC8A_TransferSurvivesARemoval/deallocate
-  message: 'fixture: the syncer is not composed'
+  message: 'offload pass: fixture: the offload pass is not built'
   status: fail
   fix: planned
   category: feature
@@ -71,7 +71,7 @@
   issue: '#6280'
 
 - test: TestRFC8A_TransferSurvivesARemoval/release
-  message: 'fixture: the syncer is not composed'
+  message: 'offload pass: fixture: the offload pass is not built'
   status: fail
   fix: planned
   category: feature
@@ -79,7 +79,7 @@
   issue: '#6280'
 
 - test: TestRFC8A_TransferSurvivesARemoval/clone
-  message: 'fixture: the syncer is not composed'
+  message: 'offload pass: fixture: the offload pass is not built'
   status: fail
   fix: planned
   category: feature
@@ -87,7 +87,7 @@
   issue: '#6280'
 
 - test: TestRFC8A_OverwriteOfAnOffloadedExtentWaitsForExistence
-  message: 'fixture: the syncer is not composed'
+  message: 'offload pass: fixture: the offload pass is not built'
   status: fail
   fix: planned
   category: feature
@@ -95,7 +95,7 @@
   issue: '#6280'
 
 - test: TestRFC8A_DurableCommits
-  message: 'fixture: the syncer is not composed'
+  message: 'offload pass: fixture: the offload pass is not built'
   status: fail
   fix: planned
   category: feature
@@ -103,7 +103,7 @@
   issue: '#6315'
 
 - test: TestRFC8A_RestartReoffer
-  message: 'fixture: the syncer is not composed'
+  message: 'a''s block commit: never happened within 1m0s'
   status: fail
   fix: planned
   category: feature
@@ -111,7 +111,7 @@
   issue: '#6315'
 
 - test: TestRFC8A_StaleRef
-  message: 'fixture: the syncer is not composed'
+  message: 'offload pass: fixture: the offload pass is not built'
   status: fail
   fix: planned
   category: feature
@@ -119,7 +119,7 @@
   issue: '#6459'
 
 - test: TestRFC8A_TheOrderOfAReadsSteps
-  message: 'fixture: the syncer is not composed'
+  message: 'fixture: the hold between a read''s steps is not built'
   status: fail
   fix: planned
   category: feature
@@ -127,7 +127,7 @@
   issue: '#6459'
 
 - test: TestRFC8A_StreamingVerified
-  message: 'fixture: the syncer is not composed'
+  message: 'offload pass: fixture: the offload pass is not built'
   status: fail
   fix: planned
   category: feature
@@ -135,7 +135,7 @@
   issue: '#6459'
 
 - test: TestRFC8A_FillCannotFailARead
-  message: 'fixture: the syncer is not composed'
+  message: 'offload pass: fixture: the offload pass is not built'
   status: fail
   fix: planned
   category: feature
@@ -143,7 +143,7 @@
   issue: '#6459'
 
 - test: TestRFC8A_FillLosesToAWrite
-  message: 'fixture: the syncer is not composed'
+  message: 'offload pass: fixture: the offload pass is not built'
   status: fail
   fix: planned
   category: feature
@@ -151,7 +151,7 @@
   issue: '#6459'
 
 - test: TestRFC8A_Reresolution
-  message: 'fixture: the syncer is not composed'
+  message: 'offload pass: fixture: the offload pass is not built'
   status: fail
   fix: planned
   category: feature
@@ -159,7 +159,7 @@
   issue: '#6459'
 
 - test: TestRFC8A_ZeroRefUnderAnOverwrite
-  message: 'fixture: the syncer is not composed'
+  message: 'offload pass: fixture: the offload pass is not built'
   status: fail
   fix: planned
   category: feature
@@ -167,7 +167,7 @@
   issue: '#6459'
 
 - test: TestRFC8A_CloneKeepsWritesOutsideItsExtentOffloaded
-  message: 'fixture: the syncer is not composed'
+  message: 'offload pass: fixture: the offload pass is not built'
   status: fail
   fix: planned
   category: feature
@@ -175,7 +175,7 @@
   issue: '#6459'
 
 - test: TestRFC8A_NoPreCloneFill
-  message: 'fixture: the syncer is not composed'
+  message: 'offload pass: fixture: the offload pass is not built'
   status: fail
   fix: planned
   category: feature
@@ -183,7 +183,7 @@
   issue: '#6459'
 
 - test: TestRFC8A_LostSourceRunCarried
-  message: 'fixture: the syncer is not composed'
+  message: 'offload pass: fixture: the offload pass is not built'
   status: fail
   fix: planned
   category: feature
@@ -191,7 +191,7 @@
   issue: '#6459'
 
 - test: TestRFC8A_OneSourceState/batches
-  message: 'fixture: the syncer is not composed'
+  message: 'offload pass: fixture: the offload pass is not built'
   status: fail
   fix: planned
   category: feature
@@ -199,7 +199,7 @@
   issue: '#6459'
 
 - test: TestRFC8A_OneSourceState/self-clone
-  message: 'fixture: the syncer is not composed'
+  message: 'offload pass: fixture: the offload pass is not built'
   status: fail
   fix: planned
   category: feature
@@ -207,7 +207,7 @@
   issue: '#6459'
 
 - test: TestRFC8A_OneSourceState/unlink-and-close
-  message: 'fixture: the syncer is not composed'
+  message: 'offload pass: fixture: the offload pass is not built'
   status: fail
   fix: planned
   category: feature
@@ -215,7 +215,7 @@
   issue: '#6459'
 
 - test: TestRFC8A_OneSourceState/stalled-release
-  message: 'fixture: the syncer is not composed'
+  message: 'offload pass: fixture: the offload pass is not built'
   status: fail
   fix: planned
   category: feature
@@ -223,7 +223,7 @@
   issue: '#6468'
 
 - test: TestRFC8A_CloneResumedAtAFullLimitWithTheRemoteDown
-  message: 'fixture: the syncer is not composed'
+  message: 'filling the share with the remote down: engine: the share limit has nothing left to free: vfs: no space without operator action, want only the capacity delay'
   status: fail
   fix: planned
   category: feature
@@ -231,7 +231,7 @@
   issue: '#6194'
 
 - test: TestRFC8A_RetryLaterAtTheStore/reachable
-  message: 'fixture: the syncer is not composed'
+  message: 'the write into a journal full of dirty bytes = engine: the journal limit has nothing left to free: vfs: no space without operator action, want'
   status: fail
   fix: planned
   category: feature
@@ -239,7 +239,7 @@
   issue: '#6194'
 
 - test: TestRFC8A_RetryLaterAtTheStore/unreachable
-  message: 'fixture: the syncer is not composed'
+  message: 'the write into a full journal with the remote down = engine: the journal limit has nothing left to free: vfs: no space without operator action, want'
   status: fail
   fix: planned
   category: feature
@@ -247,7 +247,7 @@
   issue: '#6194'
 
 - test: TestRFC8A_RetryLaterAtTheStore/quota
-  message: 'fixture: the syncer is not composed'
+  message: 'the pass whose puts the store refused for quota = fixture: the offload pass is not built, want ErrDenied of cause quota, not ErrInvalid'
   status: fail
   fix: planned
   category: feature
@@ -255,7 +255,7 @@
   issue: '#6194'
 
 - test: TestRFC8A_RetryLaterAtTheStore/size
-  message: 'fixture: the syncer is not composed'
+  message: 'the pass whose puts the store refused for size = fixture: the offload pass is not built, want ErrDenied of cause size, not ErrInvalid'
   status: fail
   fix: planned
   category: feature
@@ -263,7 +263,7 @@
   issue: '#6194'
 
 - test: TestRFC8A_RetryLaterAtTheStore/access
-  message: 'fixture: the syncer is not composed'
+  message: 'the pass whose puts the store refused for access = fixture: the offload pass is not built, want ErrDenied of cause access, not ErrInvalid'
   status: fail
   fix: planned
   category: feature
@@ -271,7 +271,7 @@
   issue: '#6194'
 
 - test: TestRFC8A_DestroyedMaterial/data-key
-  message: 'fixture: the syncer is not composed'
+  message: 'offload pass: fixture: the offload pass is not built'
   status: fail
   fix: planned
   category: feature
@@ -279,7 +279,7 @@
   issue: '#6194'
 
 - test: TestRFC8A_DestroyedMaterial/master-key
-  message: 'fixture: the syncer is not composed'
+  message: 'fixture: the hold between an attempt''s pin and its commit is not built'
   status: fail
   fix: planned
   category: feature
@@ -287,7 +287,7 @@
   issue: '#6194'
 
 - test: TestRFC8A_DestroyedMaterial/record-marked
-  message: 'fixture: the syncer is not composed'
+  message: 'fixture: the hold between an attempt''s pin and its commit is not built'
   status: fail
   fix: planned
   category: feature
@@ -295,7 +295,7 @@
   issue: '#6194'
 
 - test: TestRFC8A_DestroyedMaterial/commit-to-mark
-  message: 'fixture: the syncer is not composed'
+  message: 'fixture: the hold of a destroy notice''s unmark is not built'
   status: fail
   fix: planned
   category: feature
@@ -303,7 +303,7 @@
   issue: '#6194'
 
 - test: TestRFC8A_DestroyedMaterial/no-current
-  message: 'fixture: the syncer is not composed'
+  message: 'fixture: the destruction of the current material is not built'
   status: fail
   fix: planned
   category: feature
@@ -311,7 +311,7 @@
   issue: '#6194'
 
 - test: TestRFC8A_DestroyedMaterialCrashBeforeUnmark
-  message: 'fixture: the syncer is not composed'
+  message: 'offload pass: fixture: the offload pass is not built'
   status: fail
   fix: planned
   category: feature
@@ -327,7 +327,7 @@
   issue: '#6280'
 
 - test: TestRFC8B_HealthPerDirection
-  message: 'fixture: the syncer is not composed'
+  message: 'offload pass: fixture: the offload pass is not built'
   status: fail
   fix: planned
   category: feature
@@ -335,7 +335,7 @@
   issue: '#6212'
 
 - test: TestRFC8B_OffloadHealth
-  message: 'fixture: the syncer is not composed'
+  message: 'before offload_stalled: vfs: retry shortly: capacity'
   status: fail
   fix: planned
   category: feature
@@ -343,7 +343,7 @@
   issue: '#6212'
 
 - test: TestRFC8B_JournalRangeUnreadableWhileServing
-  message: 'fixture: the syncer is not composed'
+  message: 'offload pass: fixture: the offload pass is not built'
   status: fail
   fix: planned
   category: feature
@@ -351,11 +351,11 @@
   issue: '#6459'
 
 - test: TestRFC8B_DrainNamesItsBlocker
-  message: 'fixture: the syncer is not composed'
+  message: 'file_offload_failing raised naming the failing file: not within 1m0s'
   status: fail
   fix: planned
   category: feature
-  reason: 'RFC 8 section 11.4 drain names its blocker: WaitOffloaded, with one file whose offered reader fails every read and another truncated mid-drain, returns at its deadline naming the failing file and file_offload_failing, never the truncated one. Waits on the fixture composing the syncer with the offload pass (epic 16), and on WaitOffloaded (epic 20), which turns it green.'
+  reason: 'RFC 8 section 11.4 drain names its blocker: WaitOffloaded, with one file whose offered reader fails every read and another truncated mid-drain, returns at its deadline naming the failing file and file_offload_failing, never the truncated one. Waits on the offload pass (epic 16) and on file_offload_failing and WaitOffloaded (epic 20), which turn it green.'
   issue: '#6212'
 
 - test: TestRFC8B_AStuckRun
@@ -367,7 +367,7 @@
   issue: '#6212'
 
 - test: TestRFC8B_JoinWaitsForAPassInAStalledPut
-  message: 'fixture: the syncer is not composed'
+  message: 'the pass''s put held: never happened within 1m0s'
   status: fail
   fix: planned
   category: feature
@@ -375,7 +375,7 @@
   issue: '#6280'
 
 - test: TestRFC8A_VerifierUnchangedByAnOffloadedLoss
-  message: 'fixture: the syncer is not composed'
+  message: 'offload pass: fixture: the offload pass is not built'
   status: fail
   fix: planned
   category: feature
@@ -415,7 +415,7 @@
   issue: '#6315'
 
 - test: TestRFC8A_MetadataReconcile/pieces_below_their_version
-  message: 'fixture: the syncer is not composed'
+  message: 'offload pass: fixture: the offload pass is not built'
   status: fail
   fix: planned
   category: feature
@@ -423,7 +423,7 @@
   issue: '#6315'
 
 - test: TestRFC8A_MetadataReconcile/a_deleted_file_with_held_content
-  message: 'fixture: the syncer is not composed'
+  message: 'the release''s prune: never happened within 1m0s'
   status: fail
   fix: planned
   category: feature
@@ -431,7 +431,7 @@
   issue: '#6315'
 
 - test: TestRFC8A_MetadataReconcile/operations_visit_first
-  message: 'fixture: the syncer is not composed'
+  message: 'offload pass: fixture: the offload pass is not built'
   status: fail
   fix: planned
   category: feature
@@ -439,7 +439,7 @@
   issue: '#6315'
 
 - test: TestRFC8A_MetadataReconcile/a_group_commit_during_the_reconcile
-  message: 'fixture: the syncer is not composed'
+  message: 'fixture: the hold of a file''s visit is not built'
   status: fail
   fix: planned
   category: feature
@@ -447,7 +447,7 @@
   issue: '#6315'
 
 - test: TestRFC8A_MetadataReconcile/a_clone_left_before_its_phase_1
-  message: 'fixture: the syncer is not composed'
+  message: 'fixture: the hold of a file''s visit is not built'
   status: fail
   fix: planned
   category: feature
@@ -455,7 +455,7 @@
   issue: '#6315'
 
 - test: TestRFC8A_MetadataReconcile/a_failed_metadata_read
-  message: 'fixture: the syncer is not composed'
+  message: 'fixture: a journal owing a reconcile is not built'
   status: fail
   fix: planned
   category: feature
@@ -463,7 +463,7 @@
   issue: '#6315'
 
 - test: TestRFC8A_MetadataReconcile/a_refused_DropOlder
-  message: 'fixture: the syncer is not composed'
+  message: 'offload pass: fixture: the offload pass is not built'
   status: fail
   fix: planned
   category: feature
@@ -471,15 +471,15 @@
   issue: '#6315'
 
 - test: TestRFC8A_MetadataReconcile/a_crash_with_a_share_unattached
-  message: 'fixture: the syncer is not composed'
+  message: 'the tag is zero: vfs: arguments cannot be honoured as given), and Bind does not attach'
   status: fail
   fix: planned
   category: feature
-  reason: 'RFC 8 section 2.5 metadata reconcile, single node, the leg where a crash with a share unattached after every attached share is visited appends no Reconciled, so the next open owes the reconcile again. Waits on the fixture composing the syncer over the in-memory remote store with the offload pass (epic 16), the block reference records and a journal reopened owing the reconcile (epic 19), which turns it green.'
+  reason: 'RFC 8 section 2.5 metadata reconcile, single node, the leg where a crash with a share unattached after every attached share is visited appends no Reconciled, so the next open owes the reconcile again. Waits on the fixture composing the syncer over the in-memory remote store with the offload pass (epic 16), the block reference records and a journal reopened owing the reconcile (epic 19), which turns it green. Past the syncer it now fails at its own setup: it binds the second share, which its Start refused for a zero tag, and Bind never attaches a share Start refused, so the issue''s fix must also correct the row''s setup.'
   issue: '#6315'
 
 - test: TestRFC8A_MetadataReconcile/read-only_mid-reconcile
-  message: 'fixture: the syncer is not composed'
+  message: 'fixture: the hold of a file''s visit is not built'
   status: fail
   fix: planned
   category: feature
@@ -487,7 +487,7 @@
   issue: '#6315'
 
 - test: TestRFC8A_MetadataReconcile/a_drop_the_journal_did_not_record
-  message: 'fixture: the syncer is not composed'
+  message: 'offload pass: fixture: the offload pass is not built'
   status: fail
   fix: planned
   category: feature
@@ -591,7 +591,7 @@
   issue: '#6322'
 
 - test: TestRFC8A_ReseedGatesOfferAndEviction/an_unsynced_commit_record_with_the_journal_full
-  message: 'fixture: the syncer is not composed'
+  message: 'offload pass: fixture: the offload pass is not built'
   status: fail
   fix: planned
   category: feature
@@ -599,7 +599,7 @@
   issue: '#6315'
 
 - test: TestRFC8A_ReseedGatesOfferAndEviction/a_bit_whose_ref_was_deleted
-  message: 'fixture: the syncer is not composed'
+  message: 'offload pass: fixture: the offload pass is not built'
   status: fail
   fix: planned
   category: feature
@@ -607,7 +607,7 @@
   issue: '#6315'
 
 - test: TestRFC8B_OccupancyTriggersEviction
-  message: 'fixture: the syncer is not composed'
+  message: 'write 4194304 bytes at 0: vfs: retry shortly: capacity'
   status: fail
   fix: planned
   category: feature
@@ -615,7 +615,7 @@
   issue: '#6194'
 
 - test: TestRFC8B_RefusalLoop/offloaded_content_over_every_segment
-  message: 'fixture: the syncer is not composed'
+  message: 'offload pass: fixture: the offload pass is not built'
   status: fail
   fix: planned
   category: feature
@@ -623,7 +623,7 @@
   issue: '#6194'
 
 - test: TestRFC8B_RefusalLoop/dirty_content_with_the_remote_available
-  message: 'fixture: the syncer is not composed'
+  message: 'offload pass: fixture: the offload pass is not built'
   status: fail
   fix: planned
   category: feature
@@ -631,7 +631,7 @@
   issue: '#6194'
 
 - test: TestRFC8B_RepackReserveOverReleasedSegments
-  message: 'fixture: the syncer is not composed'
+  message: 'filling the second share with the remote down: engine: the share limit has nothing left to free: vfs: no space without operator action, want it refused retry-later at its limit'
   status: fail
   fix: planned
   category: feature
@@ -639,7 +639,7 @@
   issue: '#6194'
 
 - test: TestRFC8B_PacingLaw
-  message: 'fixture: the syncer is not composed'
+  message: 'fixture: the measured drain rate is not built'
   status: fail
   fix: planned
   category: feature
@@ -655,7 +655,7 @@
   issue: '#6315'
 
 - test: TestRFC8B_NoCrossShareSlowdownColdReads
-  message: 'fixture: the syncer is not composed'
+  message: 'offload the loaded share: fixture: the offload pass is not built'
   status: fail
   fix: planned
   category: feature
@@ -663,7 +663,7 @@
   issue: '#6459'
 
 - test: TestRFC8C_Reseed
-  message: 'fixture: the syncer is not composed'
+  message: 'write 4194304 bytes at 0: vfs: retry shortly: capacity'
   status: fail
   fix: planned
   category: feature
@@ -671,7 +671,7 @@
   issue: '#6315'
 
 - test: TestRFC8C_SettingsPoolHalf
-  message: 'fixture: the syncer is not composed'
+  message: 'offload pass: fixture: the offload pass is not built'
   status: fail
   fix: planned
   category: feature
@@ -679,7 +679,7 @@
   issue: '#6280'
 
 - test: TestRFC14_L9
-  message: 'fixture: the syncer is not composed'
+  message: 'write 4194304 bytes at 0: vfs: retry shortly: capacity'
   status: fail
   fix: planned
   category: feature
@@ -687,7 +687,7 @@
   issue: '#6194'
 
 - test: TestV20OffloadHalf/dirty_bytes_are_a_delay_until_offload_frees_them
-  message: 'fixture: the syncer is not composed'
+  message: 'offload pass: fixture: the offload pass is not built'
   status: fail
   fix: planned
   category: feature
@@ -695,7 +695,7 @@
   issue: '#6194'
 
 - test: TestV20OffloadHalf/an_unreachable_store_past_the_deadline_is_still_a_delay
-  message: 'fixture: the syncer is not composed'
+  message: 'pass 0 with the store unreachable = fixture: the offload pass is not built, want it failing as transient'
   status: fail
   fix: planned
   category: feature
@@ -703,35 +703,35 @@
   issue: '#6194'
 
 - test: TestV20OffloadHalf/a_store_denying_puts_is_no_space_at_once
-  message: 'fixture: the syncer is not composed'
+  message: 'the pass with the store denying puts = fixture: the offload pass is not built, want it failing as denied'
   status: fail
   fix: planned
   category: feature
   reason: 'RFC 17 V20, the offload half, the leg where the write with the store denying puts answers ErrNoSpace at once. Waits on the fixture composing the syncer over the in-memory remote store with the offload pass (epic 16), and on local space and eviction (epic 18), which turns it green.'
   issue: '#6194'
 - test: TestRFC8A_OffloadSurvivesACrashInEachState/before-pass
-  message: 'fixture: the syncer is not composed'
+  message: 'read 4194304 bytes at 0: 0, <nil>'
   status: fail
   fix: planned
   category: feature
   reason: 'RFC 8 section 6.3 O1 crash leg, the leg crashing before any pass: over the real journal and the metadata store, every extent stays offloaded or Dirty and readable after the restart, and a fresh pass offloads every byte. Waits on the fixture composing the syncer over the in-memory remote store with the offload pass (epic 16), which turns it green.'
   issue: '#6280'
 - test: TestRFC8A_OffloadSurvivesACrashInEachState/commit
-  message: 'fixture: the syncer is not composed'
+  message: 'the dead pass''s commit: never happened within 1m0s'
   status: fail
   fix: planned
   category: feature
   reason: 'RFC 8 section 6.3 O1 crash leg, the leg crashing with the pass''s commit held: over the real journal and the metadata store, every extent stays offloaded or Dirty and readable after the restart, and a fresh pass offloads every byte. Waits on the fixture composing the syncer over the in-memory remote store with the offload pass (epic 16), which turns it green.'
   issue: '#6280'
 - test: TestRFC8A_OffloadSurvivesACrashInEachState/mark
-  message: 'fixture: the syncer is not composed'
+  message: 'offload pass: fixture: the offload pass is not built'
   status: fail
   fix: planned
   category: feature
   reason: 'RFC 8 section 6.3 O1 crash leg, the leg crashing after the pass with its report never synced: over the real journal and the metadata store, every extent stays offloaded or Dirty and readable after the restart, and a fresh pass offloads every byte. Waits on the fixture composing the syncer over the in-memory remote store with the offload pass (epic 16), which turns it green.'
   issue: '#6280'
 - test: TestRFC8A_PoisonFileIsBackedOffAlone
-  message: 'fixture: the syncer is not composed'
+  message: 'offload pass: fixture: the offload pass is not built'
   status: fail
   fix: planned
   category: feature

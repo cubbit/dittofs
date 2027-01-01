@@ -186,6 +186,9 @@ type Engine struct {
 	// work_queue), as each waits for its scheduler's lock, and the waits for
 	// the lock of its removal lists.
 	queueWaits lockWaits
+	// tableWaits times Bind's waits for the lifecycle mutex, under which the
+	// share table is swapped (area share_table), with offload on.
+	tableWaits lockWaits
 
 	// workTotals, when set, is the total of each source of the work queues
 	// built after, so a test can fill one with few files. Zero is the
@@ -218,7 +221,7 @@ type Engine struct {
 
 // New checks d and builds the engine. It takes no settings, opens nothing and
 // starts no goroutine. A missing member of d is refused with an error naming
-// it.
+// it; the offload members only with Offload on.
 func New(d Deps) (*Engine, error) {
 	for _, m := range []struct {
 		name    string
@@ -235,6 +238,10 @@ func New(d Deps) (*Engine, error) {
 		{"Watch", d.Watch == nil},
 		{"Logger", d.Logger == nil},
 		{"Tracer", d.Tracer == nil},
+		{"Syncer", d.Offload && d.Syncer == nil},
+		{"Carver", d.Offload && d.Carver == nil},
+		{"Chain", d.Offload && d.Chain == nil},
+		{"Puts", d.Offload && d.Puts == nil},
 	} {
 		if m.missing {
 			return nil, fmt.Errorf("engine: Deps.%s is missing", m.name)
@@ -839,6 +846,7 @@ func (e *Engine) counters(s *Stats, table bindings) {
 
 	s.FileStateLockWaits = e.files.waits.series()
 	s.WorkQueueLockWaits = e.queueWaits.series()
+	s.ShareTableLockWaits = e.tableWaits.series()
 	for id, b := range table {
 		if b.holdsNoJournal() || b.flow == nil {
 			continue

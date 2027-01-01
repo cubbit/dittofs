@@ -139,6 +139,7 @@ type Fixture struct {
 	// whatever a row asks.
 	Offload *content.Offload
 	wiring  wiring
+	remote  remoteSide // the remote store and its syncer, under WithSyncer
 
 	t      *testing.T
 	logger *slog.Logger
@@ -1437,6 +1438,7 @@ func (f *Fixture) startOrErr() error {
 	}
 	f.Opens = opens
 	f.composeOffload(ctx)
+	f.composeSyncer(ctx, &d)
 	d.VersionBlock = f.block
 	d.FreeSpace = f.free
 	f.salvageDeps(&d)
@@ -1533,6 +1535,14 @@ func (f *Fixture) startOrErr() error {
 	if f.compose != nil {
 		f.svc = f.compose(f, e)
 		sink, order = f.svc, f.svc.Admission
+		// The compose reads a share back from the store, which records no
+		// remote store: it names the fixture's again. A row that wants a
+		// share with no store under a compose sets it after the start.
+		for _, s := range []*engine.Share{&f.Share, &f.Second} {
+			if s.Store == 0 {
+				s.Store = f.remote.store
+			}
+		}
 	}
 	applied := Settings
 	if f.engine != nil {
@@ -1644,6 +1654,7 @@ func (f *Fixture) stop(clean bool) {
 		f.Opens.Stop()
 		f.Opens = nil
 	}
+	f.closeSyncer()
 }
 
 // memKV is a fresh in-memory kv.KV, closed when the test ends.

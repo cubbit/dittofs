@@ -63,8 +63,8 @@ var rigVersion = entity.VersionOf(1)
 
 // remoteRig is a unit whose share fetches through RFC 3's syncer over the
 // codec over RFC 4's in-memory store under its fault wrapper, as production
-// composes them. The flow is set on the share per instance, as offload's
-// attach will set it.
+// composes them. The flow is set on the share per instance, as attach sets
+// it with offload on.
 type remoteRig struct {
 	*unit
 	w     *memory.Wrapper

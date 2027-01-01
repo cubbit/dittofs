@@ -3,11 +3,13 @@ package content
 import (
 	"context"
 	"fmt"
+	"io"
 	"iter"
 	"log/slog"
 	"sync"
 
 	"github.com/cubbit/dittofs/pkg/carver"
+	"github.com/cubbit/dittofs/pkg/carver/assembler"
 	"github.com/cubbit/dittofs/pkg/carver/carve"
 	"github.com/cubbit/dittofs/pkg/engine/offload"
 	"github.com/cubbit/dittofs/pkg/metadata"
@@ -188,6 +190,29 @@ func (c Carver) Settings(ctx context.Context, ns entity.NamespaceID) (carver.Set
 	return carve.NewSettings(c.target, v.encrypts, chunking, idKey)
 }
 
+// Cut is carve.Cut, the carver's cut of one stretch (RFC 2 §3).
+func (Carver) Cut(r io.Reader, base int64, s carver.Settings, buf []byte, realEnd bool,
+	emit func(carver.Chunk, []byte) error) (int64, error) {
+	return carve.Cut(r, base, s, buf, realEnd, emit)
+}
+
+// ChunkID is carve.ChunkID, a chunk's ID under s.
+func (Carver) ChunkID(s carver.Settings, p []byte) entity.ChunkHash { return carve.ChunkID(s, p) }
+
+// BlockName is carve.BlockName, a block's name minted from its put attempt.
+func (Carver) BlockName(scope entity.NamespaceID, nonce [16]byte, chain [32]byte, ids []entity.ChunkHash) entity.BlockName {
+	return carve.BlockName(scope, nonce, chain, ids)
+}
+
+// NewFold is the block assembler's fold for one pass (RFC 2 §5).
+func (Carver) NewFold(c carver.AssemblerConfig) (offload.Fold, error) {
+	f, err := assembler.New(c)
+	if err != nil {
+		return nil, err
+	}
+	return f, nil
+}
+
 // key is the content of the current material of kind for ns at p.
 func key(ctx context.Context, p keys.Provider, ns entity.NamespaceID, kind string) ([keyLen]byte, error) {
 	id, err := p.Current(ctx, ns, kind)
@@ -236,6 +261,7 @@ type Puts struct{ r *resolver }
 
 // The wiring's values are the ports an offload pass runs over.
 var (
+	_ offload.Carver   = Carver{}
 	_ offload.Chain    = Chain{}
 	_ offload.Material = Material{}
 	_ offload.Puts     = Puts{}

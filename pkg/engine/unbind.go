@@ -111,8 +111,8 @@ func (e *Engine) beginLifecycle(id entity.ShareID, wants func(*binding) bool) (*
 
 // Drop ends the share's journal tag (RFC 8 §2.3): its entries in the
 // journal's work scheduler, the removal work left with them, its files in the
-// group commit, its handle, then the whole-tag Forget of tag, and the writes
-// that Forget dropped get their Done once, charging nothing. tag is the
+// group commit, its handle, then the whole-tag Forget of tag, then its flow,
+// and the writes that Forget dropped get their Done once, charging nothing. tag is the
 // share's tag as the store records it, forgotten whether or not this engine
 // ever attached the share: a share the node refused at its start still has
 // records of its tag in the journal. The share must be unbound: its calls and
@@ -163,6 +163,23 @@ func (e *Engine) Drop(ctx context.Context, id entity.ShareID, tag journal.ShareT
 		return err
 	}
 
+	// After the Forget, so a Drop retried after a failed Forget still holds
+	// the flow, and closes it once.
+	//
+	// decision: a flow whose Close fails is let go all the same, and the Drop
+	// fails, so the node retries it, and the retry closes no flow again: the
+	// syncer refuses a Close only of a flow already closed, or once it is
+	// closed itself, and a retried Close would fail every time. Keep the flow
+	// for the retry if a syncer can fail a Close that a retry would pass.
+	if e.d.Offload && b.flow != nil {
+		err := closeFlow(id, b.flow)
+		b.flow = nil
+
+		if err != nil {
+			return err
+		}
+	}
+
 	runAll(e.discard(b))
 
 	return nil
@@ -193,8 +210,9 @@ func (e *Engine) endShareWork(ctx context.Context, b *binding) error {
 }
 
 // swapRemoved replaces b in the share table by a removed binding that holds
-// the share's ID and tag, the files its Drop has still to settle, and no
-// handle, so Close never closes the handle again.
+// the share's ID and tag, the files its Drop has still to settle, its flow,
+// which the Drop closes after its Forget, and no handle, so Close never closes
+// the handle again.
 func (e *Engine) swapRemoved(b *binding) *binding {
 	rb := &binding{
 		share:   Share{ID: b.share.ID, Tag: b.share.Tag},
@@ -202,6 +220,7 @@ func (e *Engine) swapRemoved(b *binding) *binding {
 		removed: true,
 		seq:     b.seq,
 		files:   b.files,
+		flow:    b.flow,
 	}
 
 	e.mu.Lock()

@@ -71,8 +71,9 @@ committed and reported offloaded, end to end: S3.
 
 ### 1.1 In scope
 
-`Deps.Syncer`; a binding's flow at `Start`, `Bind`, `Drop` and `Close`; the node's shares naming
-their store; the offload source's `Run`; the pass registry and the removal prune's in-flight floor;
+`Deps.Syncer`; a binding's flow at `Start`, `Bind`, `Drop` and `Close`; the engine's refusal of a
+share naming no store, or one the syncer does not know, with offload on (the node's refusal of a share whose configuration names
+none is epic 21's T21.4, under T21.1's flag); the offload source's `Run`; the pass registry and the removal prune's in-flight floor;
 the commit's clip of a straddler and the abort of a wholly removed pass; the overwrite prune on the
 removal source; the put-unhealthy pause, the put-healthy test under pressure and the one writer of a
 shard's offload tenant; `Unbind`'s and `Drop`'s joins of the offload source; the chunking settings at
@@ -152,8 +153,8 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
 | --- | --- | --- | --- | --- |
 | R1 | A binding holds the syncer flow to its share's remote block store; the engine opens one flow per share, at attach, through `OpenFlow` | MUST | RFC 8 §2.3, §2.1 (the syncer's row), §11.1; RFC 3 §1.3 | T16.1 |
 | R2 | `Bind` opens the share's flow before it publishes the binding; a failure publishes nothing and undoes in reverse what it opened | MUST | RFC 8 §2.5 (`Bind` attaches a share above its floor) | T16.1 |
-| R3 | Every share has a remote block store: the root refuses to add a share whose configuration names none, with an error naming the share, and a share whose store the syncer does not know is refused at `OpenFlow` and not attached; there is no local-only path | MUST | RFC 8 §2.1; RFC 3 §1.3 | T16.1 |
-| R4 | The syncer is a capability held by a declared interface, and an absent one fails construction with an error naming it | MUST | RFC 8 §2.1, §2.6 | T16.1 |
+| R3 | Every share has a remote block store: the root refuses to add a share whose configuration names none, with an error naming the share, and a share whose store the syncer does not know is refused at `OpenFlow` and not attached; there is no local-only path (as built, with offload on; with it off a share with no store binds) | MUST | RFC 8 §2.1; RFC 3 §1.3 | T16.1 (the engine's refusal); epic 21's T21.4 (the root's, under T21.1's flag) |
+| R4 | The syncer is a capability held by a declared interface, and an absent one fails construction with an error naming it (as built, only with offload on) | MUST | RFC 8 §2.1, §2.6 | T16.1 |
 | R5 | `Drop` closes the share's flow after it cancels the share's shards, closes its handle and runs the tag's `Forget`; `Close` closes every share's flow, then the handles, then the journals, in the reverse of their opening, only after every join; the engine closes only the flows it opened | MUST | RFC 8 §2.3, §2.5 (Stop, step 4), §2.6 | T16.1, T16.5 |
 | R6 | No background work outlives a component it uses: no pass runs past the close of its flow or its handle | invariant | RFC 8 §13 E13; §2.5 (Stop, step 4) | T16.5 |
 | R7 | A join that does not complete within its bound leaves the components it depends on open and reports the failure | MUST | RFC 8 §2.5 (Stop, step 5) | T16.5 |
@@ -334,7 +335,7 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
   `New` and per instance from `export_test.go`, never a package variable. The key reaches the engine only once the integration
   epic loads it; a `ponytail:` at the field names the integration epic's `Settings` field as the
   upgrade, at no migration since nothing persists it. Prior art: none found.
-- **D9, the fixture composes the syncer for every engine, over two stores.** `Deps.Syncer` is
+- **D9, the fixture composes the syncer for every engine, over two stores (superseded as built, below).** `Deps.Syncer` is
   refused nil at `New` (R4), so every engine the fixture, the unit fixture and the in-package tests
   build has RFC 3's syncer over RFC 4's in-memory stores, two registered so a row can fault one
   store and not the other; every fixture share names the first unless it asks for the second.
@@ -343,7 +344,11 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
   D2 amendment). `WithSyncer`
   stays, accepted and composing nothing more, since 41 rows call it and the integration epic decides
   the options' fate (epic 12 §9). No marker. Prior art: the first part's fixture, which composes every
-  member of `Deps`.
+  member of `Deps`. **As built (T16.1):** offload stays off by default, so only a fixture that asks
+  `WithSyncer` composes the syncer, over one store, and turns offload on; every other engine runs
+  offload off, as a default node does. `WithSyncer` stays as the fixture's offload switch until
+  offload is on by default (epic 21's D11). `RemoteOf` and the second store come with T16.4's
+  starvation leg, the first row that faults a second store.
 - **D10, the engine opens its flows as demand flows.** `OpenFlow(store, false)`: RFC 3 §1.3 runs a
   background flow's fetches in the background class, relocation's and copying's, and the engine's
   fetches are demand reads (RFC 8 §6.1). No marker. Prior art: none found.
@@ -402,23 +407,23 @@ pkg/engine/
   removals.go             T16.2  the prune reads the floor; T16.8 the prune kind's run (epic 14's files)
   health.go               T16.1  the binding table's lock waits; T16.3 offload.Stats copied into Stats
   internal/policy/        T16.6  Gates, Ungated (D6)
-  enginetest/components.go  T16.1  WithSyncer composing nothing more (D9); Recorder
+  enginetest/components.go  T16.1  WithSyncer turning offload on (D9, as built); Recorder
   enginetest/material.go  T16.6  WithoutGates made real
-  enginetest/remote.go    T16.1  Remote made real and RemoteOf added, over RFC 4's fault wrapper, two stores; FlowHealth made real
+  enginetest/remote.go    T16.1  Remote made real over RFC 4's fault wrapper, one store; FlowHealth made real; T16.4 RemoteOf and the second store
   enginetest/offload.go   T16.3  RunPass made real; T16.10 PrimaryPair made real
   enginetest/work.go      T16.3  BlockNextRun("offload") made real
   enginetest/ungated_on.go, ungated_off.go  T16.6  engine_ungated and !engine_ungated: ungatedDefaults, WithoutGates() under the tag
   conformance/ungated_canary_test.go  T16.6  engine_conformance && engine_ungated: TestRFC8A_DefaultFixtureIsUngated
-  enginetest/fixture.go, unit.go  T16.1  the syncer and its stores on every engine; T16.9 the settings table with Target's section
+  enginetest/fixture.go, unit.go  T16.1  the syncer and its store on an engine that asks WithSyncer; T16.9 the settings table with Target's section
   conformance/rfc8_*_test.go  T16.6  every TestRFC8A_* row of an engine_offload file a function of the fixture's options, rerun under the §3.2 row; T16.10 the rows' legs corrected; engine_conformance files unchanged
   flow_test.go, pass_test.go, pause_test.go, prune_test.go, settings_test.go  T16.1 to T16.9  the unit tests
   export_test.go          T16.1 to T16.8  the registry's, the tenants' and the flows' accessors
 pkg/metadata/kvstore/
   offload_removal_test.go T16.7  the straddler's clip over the memory KV and Badger (D4)
 internal/node/
-  node.go                 T16.1  every share's Store from the wiring's registration
   arch_test.go            T16.6  enginetest refused in production code
-  content/content.go      T16.1  the syncer built over the stores (pool.New, Register); T16.9 Params.Settings, Settings(ns) compares the recorded Target
+  content/offload.go      T16.1  the Carver's ChunkID, BlockName, NewFold and Cut (as built)
+  content/content.go      T21.4  the syncer and each share's Store (moved, as built); T16.9 Params.Settings, Settings(ns) compares the recorded Target
   content/content_test.go T16.9  the comparison's table
 test/engine/ungated-known.yaml  T16.6  #5757's three Group A rows, for engine-offload/ungated
 test/suites.yaml          T16.6  engine-offload's option ungated; engine_ungated in lint-go's vet list
@@ -434,7 +439,7 @@ test/engine/offload-known.yaml  T16.1, T16.3, T16.6, T16.9, T16.10  messages rew
 
 - **Track:** B. **Depends on:** S2. Also S5's first half and epic 15's T15.5 (the node's stores; D2 superseded
   by its T15.5 and T15.6 as-built notes).
-- **Covers:** R1, R2, R3, R4, R5 (`Drop`'s and a failed `Bind`'s close), R40 (the store), R48 (the
+- **Covers:** R1, R2, R3 (the engine's refusal), R4, R5 (`Drop`'s and a failed `Bind`'s close), R40 (the store), R48 (the
   lock waits).
 - **Deliverables:**
   - In `deps.go`, as epic 11's T11.5 records it (its D7):
@@ -454,14 +459,13 @@ test/engine/offload-known.yaml  T16.1, T16.3, T16.6, T16.9, T16.10  messages rew
     retried `Drop` closes a flow still held, and `Close` closes every removed binding's flow with the
     rest. A flow's `Close` error fails the `Drop` before the `rm` row advances, so it is retried.
   - `ShareTableLockWaits` recorded at the binding table's lock (epic 11's field).
-  - In `internal/node`: `content.Compose` builds `pool.New` over the stores epic 15 composes, each
-    registered with its probe key, and passes it as `Deps.Syncer`; the node's share build sets each
-    `Share.Store` from that registration, and refuses a share whose configuration names no store,
-    naming it (R3); the wiring closes the syncer after the engine. Epic 11's acceptance "a share with
-    a zero `Store` binds" no longer holds and its test is rewritten to the refusal.
-  - In `enginetest`: every engine composes the syncer (D9); `Remote()` made real, the share's store
-    under RFC 4's fault wrapper, and `RemoteOf(store string) *memory.Wrapper` added for the second
-    store (epic 12's D2 amendment). In-package tests that build `Deps` by hand get one from
+  - In `internal/node`: only `content/offload.go`'s `Carver` methods (as built, below). The node's composition, `pool.New` over the stores as `Deps.Syncer`,
+    each `Share.Store` and the refusal of a share naming no store, moved to epic 21: T21.1 sets
+    `Deps.Offload` from the offload flag and T21.4 composes under it (as built, below). The engine's refusal of a share with
+    a zero or unregistered `Store` lands here, with offload on.
+  - In `enginetest`: an engine that asks `WithSyncer` composes the syncer over one store and turns
+    offload on (D9, as built); `Remote()` made real, the share's store under RFC 4's fault wrapper;
+    `RemoteOf` and the second store are T16.4's. In-package tests that build `Deps` by hand get one from
     `export_test.go`. Every `offload-known.yaml` entry whose message is `fixture: the syncer is not composed`
     rewritten, in the same change, to the first refusal its row meets now: `PrimaryPair`'s for
     a row that calls it before its first pass; otherwise the first unbuilt control it calls,
@@ -477,8 +481,8 @@ test/engine/offload-known.yaml  T16.1, T16.3, T16.6, T16.9, T16.10  messages rew
   Consumed by T16.3 (the flow a pass puts through), T16.4 (`Healthy`), T16.5 (the close order),
   epic 17 (`Fetch`, `Prefetch`).
 - **Acceptance criteria:**
-  - `New` with no syncer is refused naming it.
-  - A `Bind` of a share whose `Store` is zero or unregistered is refused naming the share, opens no
+  - With offload on, `New` with no syncer is refused naming it.
+  - With offload on, a `Bind` of a share whose `Store` is zero or unregistered is refused naming the share, opens no
     handle, and the engine serves what it served; a `Start` with one such share attaches nothing.
   - A `Bind` failing after its flow opened leaves no flow open.
   - `Drop` closes the share's flow only after `Forget` returned, and a `Drop` retried after a
@@ -491,7 +495,7 @@ test/engine/offload-known.yaml  T16.1, T16.3, T16.6, T16.9, T16.10  messages rew
     and T15.6 as-built notes). The content wiring's `Carver` gains `Cut` over `carve.Cut`.
     The work came from T15.5, whose estimate stood; this subtask's is re-judged when it starts.
 - **Tests:** at `Bind`, `Start` and `Drop`, which the node calls, reading open flows from the
-  syncer's `Stats` (RFC 3's suite covers the count): a zero and an unknown store refused at `Bind`,
+  syncer's `Stats` (RFC 3's suite covers the count), with offload on: a zero and an unknown store refused at `Bind`,
   and at `Start` beside a valid share, neither attached (catches a share attached with no store, R3,
   R40); a `Bind` whose limit write fails leaving no open flow (catches the missing undo, R2); `Drop`
   with a `Forget` fault leaving the flow open and a retried `Drop` closing it once (catches a flow
@@ -502,6 +506,33 @@ test/engine/offload-known.yaml  T16.1, T16.3, T16.6, T16.9, T16.10  messages rew
   a read through the codec's verification failing on a corrupted object, then `Recorder`
   naming that failure (catches a recorder that records nothing). Doubles: RFC 4's in-memory store (kind 2, RFC 4's suite) under its fault wrapper (kind 3).
 - **Rules:** rule 6, the rewrite; rule 7, `pool` imported by the wiring and tests only.
+- **As built (2027-01-01):** offload stays off by default for v1.0, so `Deps.Offload` gates
+  everything this subtask adds: with it off, `New` refuses no offload member, `attach` and `Start`
+  open no flow and refuse no share for its `Store`, `Drop` and `Close` close no flow, and Bind's
+  wait for the share table records nothing (with it on, only Bind's waits are recorded). This change adds `Deps.Syncer`, `Deps.Carver`, `Deps.Chain`
+  and `Deps.Puts`, all under the switch (epic 15's T15.5 and T15.6 as-built notes); the engine
+  reads only `Deps.Syncer` so far, and the pass's subtasks read the other three. The node has no offload
+  setting until epic 21's T21.1, so the node's composition is unchanged, only the content wiring's
+  `Carver` gaining methods: it leaves `Deps.Offload` off and composes no syncer (epic 21's T21.1 and T21.4, its D1). Epic 11's "a share with a zero `Store` binds" still holds with
+  offload off; the refusal is tested with it on. D9 holds only for a fixture that asks
+  `WithSyncer`, which turns offload on; every other engine the fixture builds runs offload off, as
+  a default node does. One store is registered, not two, and `RemoteOf` is not added: no row
+  faults a second store yet, so both land with the first that does (rule 12). The content wiring's
+  `Carver` gains `ChunkID`, `BlockName` and `NewFold` with `Cut`, since `Deps.Carver` is
+  `offload.Carver`. The new tests run in `engine-offload`: the fixture's rows under its build tag,
+  and the engine's and the fixture's own rows by name, `^TestWithOffload`, in a third command.
+  A flow whose `Close` fails is let go
+  all the same and the `Drop` fails: the pool refuses a `Close` only of a flow or a syncer already
+  closed, so a retry that closed it again would fail every time. At Start a share's store is
+  checked as its device's shares attach, not for every handed share before the first device
+  opens, so a refusal leaves the earlier devices' incarnation raises raised, as a failed Bind
+  does. `OpenFlow` runs while the share is busy, the start holds every Bind off, or a retried
+  open holds its device, so one that waited would delay them and Close; RFC 3's pool answers at
+  once. The flow let go at `Drop`, the store checked per device and the open's wait each carry a
+  `decision:` marker. The leg of `TestV20OffloadHalf` where the store
+  denies puts now checks that its pass fails as denied, so it stays red until the pass lands. The
+  table-wait row holds one Bind against the held table, not two Binds. With offload on, `New` is
+  refused naming each absent member of four: `Syncer`, `Carver`, `Chain` and `Puts`.
 
 ### T16.2 The pass registry and the in-flight floor
 
@@ -608,7 +639,8 @@ test/engine/offload-known.yaml  T16.1, T16.3, T16.6, T16.9, T16.10  messages rew
 
 - **Track:** B. **Depends on:** T16.3.
 - **Covers:** R13 (the skip), R21, R22, R23, R24, R25, R26, R27, R29 (no tenant added back).
-- **Deliverables:** in `pause.go`, `retune(b)` (D13), under the binding's lock, computing each of the
+- **Deliverables:** `enginetest`'s second registered store and `RemoteOf(store string)
+  *memory.Wrapper` over it, for the starvation leg (D9, as built in T16.1). In `pause.go`, `retune(b)` (D13), under the binding's lock, computing each of the
   share's shards' offload `Tenant` from the kept put health and the journal's pressure, never
   calling `SetTenant` for a dropped binding or a shard whose add is not recorded, and recording a
   `Tenant` as applied only once `SetTenant` returned nil; epic 14's pressure cap routed through it, its D8 answer
@@ -738,7 +770,8 @@ test/engine/offload-known.yaml  T16.1, T16.3, T16.6, T16.9, T16.10  messages rew
   R41); the node's import walk refusing a planted `enginetest` import (catches the route to the
   switch, R41); the rerun of both halves (R42). The canary `TestRFC8A_DefaultFixtureIsUngated`,
   in an `engine_conformance && engine_ungated` file of `pkg/engine/conformance` so the option's
-  `-run` selects it, builds the default fixture with no option over a put-unhealthy store and
+  `-run` selects it, builds the fixture with `WithSyncer` alone, since offload is off
+  without it (D9, as built), over a put-unhealthy store and
   asserts the tenant is not paused; with the `WithoutGates()` default removed from
   `ungated_on.go` it fails on that assertion.
 - **Rules:** rule 6, the rerun's entries; rule 7, the internal package; rule 9, D6's marker.
@@ -917,7 +950,7 @@ A suggestion only: one pull request per subtask works as well.
   does: rebuild the pool, hold the raise until restart, or size the pool at the format's largest
   target (about twelve times the memory at the defaults), which overturns the `decision:` above
   `LargestBlock` that its figure is not the put limit. The owner names two tests over the `Config`
-  the node builds for each `pool.New`: two stores at different targets, both above the 4 MiB
+  the node builds for each `pool.New` (epic 21's T21.4 builds the `Config` and `pool.New`): two stores at different targets, both above the 4 MiB
   default, in both orders, failing when the `Config`'s `BlockTarget` is below the larger; and a
   target raised after start above the pool's starting `BlockTarget`, then a pass run, failing when
   no pass runs or when its target is above the `BlockTarget` of the pool serving it. If the pool is
@@ -934,7 +967,7 @@ A suggestion only: one pull request per subtask works as well.
   reports its offload condition; T16.4 asserts the pause and the counts they are derived from.
 - **`Stats.Carver` (epic 15 D14) and `Deps.Gates` (D6)** are additive to epic 11's frozen surface,
   which the S1 reviewers did not see; epic 11's acceptance "a share with a zero `Store` binds" is
-  replaced by T16.1's refusal.
+  replaced, with offload on, by T16.1's refusal.
 - **RFC 2's Target sweep (its epic 6, #5991) counts passes from `Stats`, not the registry.** The
   registry holds only passes in flight and is unexported; the count is `engine_offload_passes_total`,
   `Stats.OffloadPasses` summed over its results, which T16.3 fills. RFC 2's T6.3 names that field.

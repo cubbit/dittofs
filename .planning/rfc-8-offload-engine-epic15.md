@@ -719,7 +719,7 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
     returns; it records the namespace and the pass's carver settings (D8). Before the first
     block's Intent the pass calls `Pass.Removed()` once and, when it answers true, returns `Done`
     for each file with nothing put (RFC 8 §8.3's abort, epic 16's D3).
-  - Epic 11's "a share with a zero `Store` binds" is replaced by epic 16's refusal (its T16.1);
+  - Epic 11's "a share with a zero `Store` binds" is replaced, with offload on, by epic 16's refusal (its T16.1);
     `Puts` resolves a store only when a put is built, so no first-part row meets that refusal
     here.
   - The engine: `Deps.Carver offload.Carver`, `Deps.Chain offload.Chain`, `Deps.Puts offload.Puts`

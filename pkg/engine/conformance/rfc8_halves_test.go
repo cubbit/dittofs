@@ -59,13 +59,19 @@ func boundedWrite(t *testing.T, f *enginetest.Fixture, s entity.ShareID, id enti
 	return err
 }
 
+// fillCap is the most a fill writes: twice the row journal's maximum, so a
+// row on the fixture's default journal, whose maximum no fill reaches, fails
+// by name rather than writing until the suite's timeout.
+const fillCap = 2 * rowJournalMax
+
 // fillUntilRefused writes file id of share s a page at a time from off until a
 // write is refused, and answers that refusal and the offset it was refused
-// at; the row fails if nothing refuses within twice the journal's maximum.
+// at; the row fails if nothing refuses within twice the journal's maximum,
+// capped at fillCap.
 func fillUntilRefused(t *testing.T, f *enginetest.Fixture, s entity.ShareID, id entity.FileID, off int64) (int64, error) {
 	t.Helper()
 	p := pattern(pageSize, 80)
-	limit := 2 * journalMax(t, f)
+	limit := min(2*journalMax(t, f), fillCap)
 	for ; off < limit; off += pageSize {
 		if err := boundedWrite(t, f, s, id, off, p); err != nil {
 			return off, err
@@ -182,7 +188,7 @@ func TestRFC8A_RetryLaterAtTheStore(t *testing.T) {
 	// The journal full of dirty bytes with the remote reachable: ErrDelay,
 	// never ErrNoSpace, and success once offload and repack free space.
 	t.Run("reachable", func(t *testing.T) {
-		f := offloadFixture(t)
+		f := offloadFixture(t, atRowMax())
 		_, id := f.File("a")
 		at, err := fillUntilRefused(t, f, f.Share.ID, id, 0)
 		if !delayed(err, vfserr.DelayCapacity) || errors.Is(err, vfserr.ErrNoSpace) {
@@ -198,7 +204,7 @@ func TestRFC8A_RetryLaterAtTheStore(t *testing.T) {
 	// The remote unreachable past the caller's deadline: ErrDelay throughout,
 	// never ErrNoSpace, and success once it returns.
 	t.Run("unreachable", func(t *testing.T) {
-		f := offloadFixture(t)
+		f := offloadFixture(t, atRowMax())
 		up := remoteDown(t, f.Remote())
 		_, id := f.File("a")
 		at, err := fillUntilRefused(t, f, f.Share.ID, id, 0)
@@ -248,7 +254,7 @@ func TestRFC8A_RetryLaterAtTheStore(t *testing.T) {
 		{"access", remote.CauseAccess, "AccessDenied", true},
 	} {
 		t.Run(leg.name, func(t *testing.T) {
-			f := offloadFixture(t)
+			f := offloadFixture(t, atRowMax())
 			lift := f.Remote().Inject(memory.Rule{Op: "put"}, memory.Fail(&remote.DeniedError{Cause: leg.cause, Code: leg.code}))
 			t.Cleanup(lift)
 			_, id := f.File("a")

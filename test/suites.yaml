@@ -525,12 +525,15 @@ suites:
   # The engine's offload rows (RFC 8 §15), behind their own tag so they never join
   # engine-conformance: each fails at the fixture's refusal of a component not composed yet,
   # until the epic its known entry names turns it green. The filesystem service's offload rows
-  # run in a second command, picked by name, so its untagged tests run only in unit.
+  # run in a second command, picked by name, so its untagged tests run only in unit, and the
+  # engine's own rows with offload on in a third, picked by name too: a tagged test in
+  # pkg/engine or its fixture runs only if its name starts TestWithOffload.
   engine-offload:
     format: go-json
     cmd:
       - go test -race -tags=engine_offload -timeout=30m ./pkg/engine/conformance/...
       - go test -race -tags=engine_offload -run=^TestV20OffloadHalf$ -timeout=30m ./internal/vfs/integration/...
+      - go test -race -tags=engine_offload -run=^TestWithOffload -timeout=30m ./pkg/engine/ ./pkg/engine/enginetest/
     known: test/engine/offload-known.yaml
     tier: pr
   # The syncer's fairness rows that fail today, behind their own tag so unit stays green: each

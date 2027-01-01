@@ -55,6 +55,9 @@ func TestNewRefusesEachMissingMemberByName(t *testing.T) {
 		if name == "VersionBlock" || name == "FreeSpace" || name == "SalvagePath" || name == "JournalPerDevice" || name == "Salvage" || name == "SalvageCheck" { // optional: zero is the default
 			continue
 		}
+		if name == "Offload" || name == "Syncer" || name == "Carver" || name == "Chain" || name == "Puts" { // offload off, as here, needs none; the offload suite refuses each with it on
+			continue
+		}
 		t.Run(name, func(t *testing.T) {
 			d := fullDeps()
 			reflect.ValueOf(&d).Elem().Field(i).SetZero()
