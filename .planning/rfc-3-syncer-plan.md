@@ -1,6 +1,6 @@
 # RFC 3 — syncer v2: implementation plan
 
-**Scope.** [RFC 3, the syncer](../docs/internals/rfcs/rfc-3-syncer.md), as v1.1 calls it:
+**Scope.** [RFC 3, the syncer](../docs/internals/rfcs/rfc-3-syncer.md), as v1.0 calls it:
 - the interface;
 - both halves;
 - the fair scheduler;
@@ -11,7 +11,7 @@
 - the two settings.
 
 RFC 3's status is `draft`, not `deferred`, so the whole RFC is planned (Step 0 #11). What has no
-caller in v1.1 lands with its first caller, as the user decided for #5488's plans. RFC 3 §1.3 is
+caller in v1.0 lands with its first caller, as the user decided for #5488's plans. RFC 3 §1.3 is
 amended in this pull request to name those callers ("What lands with its first caller"), and §6.1
 holds one row for each.
 
@@ -35,7 +35,7 @@ Related RFCs, with how far each is in scope:
 **Tracks.** A, B and C, with no owner (§3.4).
 
 **Programme.** The umbrella issue #5488, "offload: RFC 2–5 and the engine's offload part", release
-v1.1. Roadmap epic: #3619. The work builds on the journal-only engine
+v1.0. Roadmap epic: #3619. The work builds on the journal-only engine
 (`.planning/rfc-8-journal-only-engine-plan.md`). #4276's syncer half, composing the syncer in the
 node, is RFC 8 offload plan epic 21's, which closes #4276's row; this plan builds what it composes. The
 synchronisation points shared across #5488 are the RFC 8 offload plan's, and this plan cites them
@@ -332,7 +332,7 @@ entries, so it binds nothing here.
 
 | # | Epic | Content | Subtasks | Man-days | Track | Blocks |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 | **Interfaces** ⛔ | RFC 3 §1.3's surface for v1.1 in `pkg/remote`'s types, `Stats`, the configuration, `Clock`, the transitive import test | 4 | 5 | team | **everything** |
+| 1 | **Interfaces** ⛔ | RFC 3 §1.3's surface for v1.0 in `pkg/remote`'s types, `Stats`, the configuration, `Clock`, the transitive import test | 4 | 5 | team | **everything** |
 | 2 | **Test foundations** ⛔ | per-call faults on RFC 4's fault wrapper, the Group A suite's frame | 3 | 8.5 | team | **all testing** in 3 to 7 and 9 |
 | 3 | **Registration, flows and the fair scheduler** ⛔ | registry, flows, lifecycle, two pools, classes, two-level DRR, caps, queues, the waiter bound, the reference model; a minimal single-attempt `Upload`, `Fetch` and `Prefetch` | 11 | 35 | A | 4, 5, 6 |
 | 4 | **Termination, retries and the uploader** ⛔ | both halves' attempt loop, the wire-byte meter, the retry budget, throttling, the floor, the first-byte bound, slow tail, unknown outcomes; `Upload` complete | 7 | 23 | B | 5, 6, 7 |
@@ -654,13 +654,13 @@ the same three methods as the engine's `Clock`, declared beside its `Deps`.**
 
 **Epic 1 estimate: 4 subtasks, 5 man-days.**
 
-Epic 1 delivers the surface of `pkg/syncer` and `pkg/syncer/pool` for v1.1 (D1), with stub bodies, agreed at S1.
+Epic 1 delivers the surface of `pkg/syncer` and `pkg/syncer/pool` for v1.0 (D1), with stub bodies, agreed at S1.
 
-**Owns:** RFC 3 §1.3's declarations for v1.1; §1.1's absences on the surface; §1.4's dependency
+**Owns:** RFC 3 §1.3's declarations for v1.0; §1.1's absences on the surface; §1.4's dependency
 set.
 
 **Done when:**
-- the packages build with every v1.1 symbol of RFC 3 §1.3, and a field for each RFC 3 §2.12 series;
+- the packages build with every v1.0 symbol of RFC 3 §1.3, and a field for each RFC 3 §2.12 series;
 - RFC 3 §7.2's "§1.3 RFC 4's errors, as they are" row passes: its import half as the transitive
   import test, its table half once epic 4 classifies;
 - the S1 review has agreed the signatures.
@@ -774,7 +774,7 @@ completes `Upload`.
 Epic 5 delivers each store's put health and get health, under one re-admission backoff. An
 unhealthy direction refuses work at admission.
 
-**Owns:** RFC 3 §2.8 for v1.1, including its logging table (drift lands with its first caller);
+**Owns:** RFC 3 §2.8 for v1.0, including its logging table (drift lands with its first caller);
 §1.3's `Flow.Healthy` and `Flow.Health`; RFC 25 §3.9's `store_put_unhealthy` and
 `store_get_unhealthy` conditions. Their alert rules (RFC 25 §7) are RFC 8 offload plan epic 21's.
 
@@ -894,7 +894,7 @@ Appendix B's `upload_workers` and `fetch_workers` row; RFC 25 §2.1's collector 
 - The collector (D4).
 - Deferred with the guide work (§6's row "Epic 8's guide work", owner RFC 8 offload plan epic 21):
   a `docs/guide/faq.md` line: don't change versioning, object lock or lifecycle rules on a live
-  bucket, since v1.1 sees such a change only at the store's next open; until then a lifecycle rule
+  bucket, since v1.0 sees such a change only at the store's next open; until then a lifecycle rule
   can expire referenced blocks, and versioning can keep versions of deleted data that nothing
   deletes (§6.1's drift row).
 - No error mapping: RFC 3 §1.3's table reads RFC 4's errors as they are (D9), and epics 4 and 5
@@ -967,11 +967,11 @@ What this plan knowingly does not build. Each row names the section that defers 
 
 | Deferred | Why | Owner | Trigger |
 | --- | --- | --- | --- |
-| `FetchRaw`, `UploadRaw`, `FetchVersion`; the staging budget and its spill; RFC 3 §7.2's "§1.3 raw transfer" and "§2.2 copy staging" rows, and S24; how a caller reaches the staging budget, this plan's former Q2 (header) | no caller in v1.1; amended RFC 3 §1.3 | RFC 26 plan; RFC 9 plan for relocation; RFC 27 plan for re-home | that RFC's plan starts, or its first caller lands |
-| `Small`, its two fixed values in RFC 3 §2.10 (the small-call bound and the small-body cap) and RFC 3 §7.2's "§1.3 small-body cap" row (header, epic 3) | no caller in v1.1 | RFC 26 plan; RFC 9 plan for `Recheck` | as above |
+| `FetchRaw`, `UploadRaw`, `FetchVersion`; the staging budget and its spill; RFC 3 §7.2's "§1.3 raw transfer" and "§2.2 copy staging" rows, and S24; how a caller reaches the staging budget, this plan's former Q2 (header) | no caller in v1.0; amended RFC 3 §1.3 | RFC 26 plan; RFC 9 plan for relocation; RFC 27 plan for re-home | that RFC's plan starts, or its first caller lands |
+| `Small`, its two fixed values in RFC 3 §2.10 (the small-call bound and the small-body cap) and RFC 3 §7.2's "§1.3 small-body cap" row (header, epic 3) | no caller in v1.0 | RFC 26 plan; RFC 9 plan for `Recheck` | as above |
 | `SetDrift`, `ErrDrift`, RFC 3 §7.2's "§2.8 drift condition" row and the drift case of "§2.8 cause per direction"; until then a bucket setting changed after the store opened is seen only at its next open (RFC 4 §4.11), and a put into the drifted store may be expired or kept as a version nothing deletes (RFC 3 §2.8); the FAQ line saying so is deferred with epic 8's guide work to RFC 8 offload plan epic 21 (§6's row "Epic 8's guide work") (epic 5) | its one caller is GC's `Recheck` | RFC 9 plan | RFC 9's plan starts |
 | A registration with `PutProbe` or `GetProbe` false, and RFC 3 §7.2's "§2.8 no put probe" row, S25 (epics 1, 5) | its caller is an immutable backup location | RFC 26 plan | RFC 26's plan starts |
-| The pool sizing tool (RFC 3 §2.11) | no operator needs it in v1.1; the defaults of RFC 3 §2.10 hold, not reduced to the transfers pool while D6's row stands | unowned | an operator needs pool sizes past the defaults, or epic 9's T9.5 starts, since its reference-box run replaces no target without the tool's put and get curve (the RFC index, "The reference box"; epic 9's R24) |
+| The pool sizing tool (RFC 3 §2.11) | no operator needs it in v1.0; the defaults of RFC 3 §2.10 hold, not reduced to the transfers pool while D6's row stands | unowned | an operator needs pool sizes past the defaults, or epic 9's T9.5 starts, since its reference-box run replaces no target without the tool's put and get curve (the RFC index, "The reference box"; epic 9's R24) |
 | Building a `codec.Store` per store and registering it, computing D7's fixed bound and not opening a namespace opened after start with a larger `Max` until restart, and the health condition naming it and both figures meanwhile, `ProbeKey`, spreading connections across addresses, the CPU token, the root's syncer, registering epic 8's series and settings and epic 5's conditions, the per-flow queue gauges by share (D4), and RFC 3 §8.1's real-backend checks run over `codec.Store` on the S3 store behind a fault proxy (§1.1, D2), all in `internal/node/content`, the node's content wiring | composition | RFC 8 offload plan, epic 21 | RFC 8 offload plan epic 21 lands |
 | Re-homing a share into a namespace with a larger `Max` than the process started with (RFC 27 §2.7): RFC 3 §2.2 does not open such a namespace until the next start, so the re-home waits for a restart, under the health condition RFC 8 offload plan epic 21 raises | the pools are sized once, at start (RFC 3 §2.2) | RFC 27 plan | RFC 27's plan starts |
 | `codec.Store` with `NewPut` (its `attempt` dropping its chunk buffers once its `ctx` ends, RFC 3 §1.3), `remote.Chunk`, `ChunkRange`, `Meter` and `ErrMalformed`, and the in-memory store's load record (D8, D9, D10, D2) | RFC 4's contract and codec | RFC 4 plan, epics 1, 2 and 6 | the RFC 4 plan's follow-up amendment lands |
@@ -980,11 +980,11 @@ What this plan knowingly does not build. Each row names the section that defers 
 | RFC 25 §3.9's severity per cause on `store_put_unhealthy` and `store_get_unhealthy` (epic 5) | `health.Condition` carries no severity; the `ponytail:` on `pkg/health`'s `Evaluator` names RFC 25's plan as its upgrade | unowned | a plan takes RFC 25's registry, or `pkg/health` gains severity |
 | RFC 0 §1.4's single-node checks (§1.4): the composition root building and stopping the syncer in order | they run on the composed node | RFC 8 offload plan, epic 21 | RFC 8 offload plan epic 21 lands |
 | RFC 24's transfers size passed to the syncer (D6) | `pkg/resources` has no `Split` | unowned | a plan takes RFC 24 §7, or the root sizes its pools |
-| RFC 25 §2.4's cap on entity label values: at most 64 `store` values per syncer metric, the rest summed into `_other`, and `metrics_label_capped` raised (epic 8) | one rule for every collector the node exports, which none builds yet; v1.1 registers far fewer than 64 stores | unowned | a plan takes RFC 25's registry, or a node registers more than 64 stores |
+| RFC 25 §2.4's cap on entity label values: at most 64 `store` values per syncer metric, the rest summed into `_other`, and `metrics_label_capped` raised (epic 8) | one rule for every collector the node exports, which none builds yet; v1.0 registers far fewer than 64 stores | unowned | a plan takes RFC 25's registry, or a node registers more than 64 stores |
 | Counting the node's series at RFC 25 §12's reference workload against §2.5's 50,000; the syncer's collector checks only its own metrics against 10,000 each (epic 8) | a count over the whole node, every component's collector registered | unowned | a plan takes RFC 25 §12, or RFC 8 offload plan epic 21 registers every collector |
 | Hedged cold reads (RFC 3 §9, "Deferred") | not measured | unowned | a cold-read latency measurement asks for it |
 | A bandwidth cap per direction (RFC 3 §9, "Deferred") | not measured | unowned | a measurement shows the pool cannot bound the link |
-| Limiting a demand's eviction past its own full queue to flows under their waiter share, so one flow cannot fill the fetch half's waiter bound and starve other flows' background fetches (epic 3's D8) | narrows RFC 3 §4.4; the user kept §4.4 as written for v1.1 (2026-11-26) | unowned | benchmarks show other flows' background fetches starved: `waiters_full` refusals while one flow's `syncer_waiters` holds most of the bound |
+| Limiting a demand's eviction past its own full queue to flows under their waiter share, so one flow cannot fill the fetch half's waiter bound and starve other flows' background fetches (epic 3's D8) | narrows RFC 3 §4.4; the user kept §4.4 as written for v1.0 (2026-11-26) | unowned | benchmarks show other flows' background fetches starved: `waiters_full` refusals while one flow's `syncer_waiters` holds most of the bound |
 | A hierarchical debt wheel in the syncer's scheduler, so one `Next` never re-parks flows whose debt passes the 63-round cap (epic 3's D3 `ponytail:`) | such debts come only from a slot held minutes past its charge, and then every flow of the class is in debt | unowned | a profile of `Next` with debts over 63 rounds shows the re-parks |
 | Weighted flows (RFC 3 §2.9) | no operator needs it | unowned | an operator names a workload that needs one flow weighted |
 | A fixed value of RFC 3 §2.10 becoming a setting | RFC 3 §2.10 forbids it until measured | unowned | epic 9's measurement shows a value wrong for a named workload |
@@ -993,7 +993,7 @@ What this plan knowingly does not build. Each row names the section that defers 
 | Running epic 9's benchmarks in RFC 29 §4.10's after-merge step (epic 9's D5) | a run there means something only beside a baseline, which epic 9's T9.5 records | unowned | T9.5's reference-box baseline is recorded |
 | §4.3's slow-tail `ponytail:` upgrade | simple is enough until profiled | unowned | the marker's trigger |
 | Skipping a direction's probe while its transfers succeed (§4.3's probe-cost `ponytail:`, RFC 3 §2.8) | one rule fewer; probes cost about half a million requests a month per key and direction | unowned | a service's request bill or rate limit shows the probes |
-| Epic 8's guide work for `upload_workers` and `fetch_workers`: the `docs/guide/configuration.md` section on the two pools with D9's memory per worker, the `docs/guide/faq.md` line of R20 on bucket settings, and the test reading the guide's text | users run v1.0 only until the offload flag (user decision 2026-12-10); the sections stay out of the node's settings table, so no user can set either count | RFC 8 offload plan, epic 21 | the syncer sections join the node's settings table |
+| Epic 8's guide work for `upload_workers` and `fetch_workers`: the `docs/guide/configuration.md` section on the two pools with D9's memory per worker, the `docs/guide/faq.md` line of R20 on bucket settings, and the test reading the guide's text | users run v1.0-rc only until the offload flag (user decision 2026-12-10); the sections stay out of the node's settings table, so no user can set either count | RFC 8 offload plan, epic 21 | the syncer sections join the node's settings table |
 | Telling two refused prefixes under one key from a key-wide outage: the check probe of D2 runs on one member, so when it is refused too its failure counts for the whole group, and a third member is turned under the checked store's cause, or held unhealthy with its own if a shared turn left it so, while both refusals last (epic 5's D2; the `decision:` on `round` in `pkg/syncer/pool/probe.go`) | D2 promises a key is not held by one store's prefix, not by two; checking the next sound member before a failed check counts costs a probe more per round (user decision 2026-12-21) | unowned | keys sharing a probe are seen with more than one prefix refused |
 | Nested fetches hold the outer worker: a `Fetch` or `Prefetch` started in another fetch's loop body waits for a worker its store may use, its ctx's end or a close, and the outer loop and any `Close` wait with it (epic 3's T3.6 `ponytail:`) | RFC 3 forbids nesting only on the same block; lending the worker back while a body runs costs a hand-off per chunk no caller needs yet | unowned | a caller nests fetches on a pool no larger than its nesting depth |
 

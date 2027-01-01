@@ -44,7 +44,7 @@ T19.12.
 
 **Offload rows' known file (epic 12's D9):** epic 12's rows run in the `engine-offload` suite under
 the `engine_offload` build tag, and their entries live in `test/engine/offload-known.yaml`, not
-`test/engine/known.yaml`, which keeps v1.0's entries. Where this document rewrites or removes the
+`test/engine/known.yaml`, which keeps v1.0-rc's entries. Where this document rewrites or removes the
 `known.yaml` entry of an epic 12 row, read `offload-known.yaml`.
 
 ---
@@ -345,7 +345,7 @@ rows' own assertions are RFC 8 §15's text; a row's requirement here names the l
   rewrite also resets the primary's join incarnation is open (RFC 16 §3.2). `ShareJournals(ctx, share)` on
   `Lifecycle` reads the same identities for the one share `Bind` attaches (T19.6), matched as `Start`
   matches them. A `decision:` at
-  the match: one share's shards on two journals are refused, since v1.1 places a share on one device.
+  the match: one share's shards on two journals are refused, since v1.0 places a share on one device.
   One caller records a device at a time (the initialisation step or a recovery import); a run whose
   device's index changed since it read it fails as a conflict and leaves the shards it renamed naming
   its identity, which a rerun of the run that committed first does not rename back, so a second concurrent caller
@@ -405,12 +405,12 @@ rows' own assertions are RFC 8 §15's text; a row's requirement here names the l
 - **D9, the unread-range acknowledgement waits for its trigger (the user's decision, 2026-11-26).** RFC 8
   §2.5 has a refused open's retry run `AcknowledgeUnreadable` once an operator acknowledges the range,
   and RFC 23 §3.3's `acknowledge-unreadable` is that trigger, which the RFC 23 plan gives RFC 28's
-  plan. With no caller in v1.1, `Deps.AcknowledgeUnreadable`, its run and the row's
+  plan. With no caller in v1.0, `Deps.AcknowledgeUnreadable`, its run and the row's
   "acknowledging the range instead" leg go to RFC 28's plan, a §6.1 row this pull request adds; the
   leg becomes a subtest of its own, its entry naming that row's issue, and epic 12's proposed `AcknowledgeRange`
   control stays refusing by name. The other option, a store record
   of acknowledged ranges written by the fixture as D6's is, builds a resumable operation nothing in
-  v1.1 starts. Prior art: the cross-plan contract's "pieces with no caller in v1.1 are deferred".
+  v1.0 starts. Prior art: the cross-plan contract's "pieces with no caller in v1.0 are deferred".
 - **D10, intents are abandoned per shard, before dispatch, in batches within `K`.** `kvstore`'s
   `AbandonShardIntents` abandons every shard-domain intent of a namespace in one scan and one
   transaction, whatever shard wrote it, which at a late attach would abandon the intents another

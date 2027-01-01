@@ -384,7 +384,7 @@ reference and RFC 22 both refuse it. Not drawable:
 - SMB `noperm` and `multiuser`: `multiuser` implies `noperm`, and the fixed set relies on
   every `EACCES` coming from the server.
 - `sec`, `cifsacl`, `serverino`, `nosharesock`, `soft`: fixed by the fixture, the profile, or
-  the inode and hung-server rules (§9.4, §9.5). NFS `sec` waits for Kerberos (v1.1). NFS
+  the inode and hung-server rules (§9.4, §9.5). NFS `sec` waits for Kerberos (v1.0). NFS
   `vers` is drawn from generator 6 with 3 as the default and 4.0/4.1 as deviations, from
   generator 9 also 4.2, and generator 10 widens the NFS value domains and adds operations; the matrix value is the
   base version, and a generator 6+ run requires

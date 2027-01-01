@@ -1,7 +1,7 @@
 # RFC 4 — the remote tier v2: implementation plan
 
 **Scope:** [RFC 4, the remote block store: block format and store contract](../docs/internals/rfcs/rfc-4-remote-tier.md),
-whole (its status is `draft`, not `deferred`), less what has no caller in v1.1: the block codec,
+whole (its status is `draft`, not `deferred`), less what has no caller in v1.0: the block codec,
 the store contract, the in-memory store, the S3-compatible store with its capability check, the
 fault transport, and the tests and benchmarks of §7. What waits for its first caller (a backup
 location's calls and the `immutable` mode, for RFC 26; the `Recheck` calls, for RFC 9) is
@@ -42,7 +42,7 @@ time:
 
 **Tracks:** A, B and C (§3.4).
 **Programme:** [#5488](https://github.com/cubbit/dittofs/issues/5488), "offload: RFC 2–5 and
-the engine's offload part", release v1.1, roadmap epic
+the engine's offload part", release v1.0, roadmap epic
 [#5485](https://github.com/cubbit/dittofs/issues/5485). It builds on the journal-only engine,
 stage 3 of #3119 ([`rfc-8-journal-only-engine-plan.md`](rfc-8-journal-only-engine-plan.md)).
 The five offload plans share one contract: the synchronisation points are the RFC 8 offload
@@ -129,7 +129,7 @@ production services, the rows only a real bucket can show, and the benchmarks.
 ### 1.3 What epic 1 must deliver
 
 - **`pkg/remote`**: the types, constants, interface methods and errors of RFC 4 §4.1 that have a
-  caller in v1.1, with `Cause` and `DeniedError`, and the syncer's seam: `Chunk`, `ChunkRange`,
+  caller in v1.0, with `Cause` and `DeniedError`, and the syncer's seam: `Chunk`, `ChunkRange`,
   `Meter` and `ErrMalformed`; behaviour per method is §4.2 to §4.13's, not epic 1's. The calls
   RFC 4 §4.1 now says land with their first caller are not declared (§6.1). Nothing else goes
   in the root: it is a pure contract (rule 7).
@@ -350,7 +350,7 @@ fault transport is epic 3's.
 
 | # | Epic | Content | Subtasks | Man-days | Track | Blocks |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 | **Interfaces** ⛔ | `pkg/remote`'s contract for v1.1's callers, the syncer's seam included; the codec's surface and `codec.Store`'s; the import walk | 4 | 6 | team | **everything** |
+| 1 | **Interfaces** ⛔ | `pkg/remote`'s contract for v1.0's callers, the syncer's seam included; the codec's surface and `codec.Store`'s; the import walk | 4 | 6 | team | **everything** |
 | 2 | **Conformance suite and test foundations** ⛔ | `remotetest`, the in-memory store with its load record, and its read-only wrapper | 6 | 8 | team | **all testing** |
 | 3 | **Fault transport and LocalStack** ⛔ | `s3fault` around the real transport, real bucket settings on fresh buckets, LocalStack over HTTPS in `integration` | 5 | 8.5 | C | 4, 5 |
 | 4 | **S3 data path, errors and client** ⛔ | the client and constructor, put, get, delete, list, control objects, the total error table, `remote_` metrics | 7 | 15.5 | B | 5, 6 (last subtask) |
@@ -363,7 +363,7 @@ fault transport is epic 3's.
 
 **Plan estimate: 48 subtasks, 85 man-days, not counting epic 8.**
 
-RFC 4 was 2,117 lines when this plan was cut, which gives N = 5. Its cohesive areas in v1.1 are four: the codec (§3),
+RFC 4 was 2,117 lines when this plan was cut, which gives N = 5. Its cohesive areas in v1.0 are four: the codec (§3),
 the data path (§4.2 to §4.6, §4.8, §4.9, §4.13), the open (§4.7, §4.11), and the fault
 transport (§7.2), which the data path and the open consume and the RFC 3 and RFC 8 offload
 plans' tests reuse. The fifth and sixth, the backup location's calls and its admission (§4.14,
@@ -494,7 +494,7 @@ same numbers for other points.
 ### 4.1 Directory layout
 
 ```text
-pkg/remote/                            E1: RFC 4 §4.1's contract for v1.1, pure: types, Store, errors,
+pkg/remote/                            E1: RFC 4 §4.1's contract for v1.0, pure: types, Store, errors,
                                        Cause, Chunk, ChunkRange, Meter, ErrMalformed
   imports_test.go                      E1: the import walk (rule 7)
 pkg/remote/remotetest/                 E2: the conformance suite (§7.1's shared rows), leak checks
@@ -575,7 +575,7 @@ test/suites.yaml                       E3: service:localstack in integration; E6
   hidden limit §4.10 names. A case asserts every reply's `ProtoMajor` is 1. The function deriving that
   limit from the callers' concurrency (RFC 4 §4.10) lands with its consumer, the one client per
   store configuration that RFC 8 offload plan epic 21 holds. Until epic 8 lands, the limit
-  epic 21 passes is RFC 4 §4.10's sum over the callers v1.1 has: `upload_workers +
+  epic 21 passes is RFC 4 §4.10's sum over the callers v1.0 has: `upload_workers +
   fetch_workers + 2` (one probe per direction; GC's bound joins with RFC 9), so no cap sits
   below the callers. The client's constructor refuses a limit of 0 or less with `ErrInvalid`.
   Prior art: rclone sizes its HTTP transport from `--transfers` and `--checkers` (from
@@ -662,11 +662,11 @@ test/suites.yaml                       E3: service:localstack in integration; E6
 **Epic 1 estimate: 4 subtasks, 6 man-days.**
 
 The frozen surface of `pkg/remote` and the codec, with stub bodies. **Owns:** RFC 4 §1.2, §2,
-§4.1's types, interface and errors for v1.1's callers. **Done when:** S1 is reached; the import
+§4.1's types, interface and errors for v1.0's callers. **Done when:** S1 is reached; the import
 walk passes.
 
 **Expected content:**
-- `pkg/remote`'s types, constants, `Store` and errors for v1.1's callers, each method's doc
+- `pkg/remote`'s types, constants, `Store` and errors for v1.0's callers, each method's doc
   naming the section that states its obligations, with `Chunk`, `ChunkRange`, `Meter` and
   `ErrMalformed`; the root a pure contract.
 - The codec's surface (D3), `codec.Store` and `Put` among it, agreed at S1.
@@ -908,7 +908,7 @@ recorded by hand; the codec's and the `Content-Range` reader's fuzz targets runn
    encryption clause needs and which CI's LocalStack, started with `SERVICES: s3`, may not hold.
    Epic 3 measures both; a §7.1 row on a setting it cannot hold runs against a real
    bucket in epic 9, never against a pretended reply.
-3. **Bucket-setting drift is undetected in v1.1.** With the `Recheck` calls deferred to GC
+3. **Bucket-setting drift is undetected until GC lands.** With the `Recheck` calls deferred to GC
    (§6.1), a setting that changes after a store opened (versioning turned on, a lifecycle rule
    added) is seen only at the store's next open. RFC 4 §4.1, §1's promise and its versioning
    scenario, as amended here, say so. The worst case is an expiry rule added after open: the
@@ -932,26 +932,26 @@ recorded by hand; the codec's and the `Content-Range` reader's fuzz targets runn
 
 | Deferred | Why | Owner | Trigger |
 | --- | --- | --- | --- |
-| A backup location's calls and the `immutable` mode: §4.14's calls, `codec.Store.GetVersion` over them (RFC 3's `FetchVersion` calls it), generations and the location health object, §4.15's versioned objects, §4.14's admission and its provocations against a real bucket, §7.4's object-lock lab rows per service and their release check, their §7.1 rows and the `PutObject` clauses of §7.1's §4.8 size row, R18, R20 and R12's immutable half (§1.3, D11; RFC 4 §4.1 as amended) | no caller in v1.1 | RFC 26 | RFC 26's plan starts, or its copier lands |
+| A backup location's calls and the `immutable` mode: §4.14's calls, `codec.Store.GetVersion` over them (RFC 3's `FetchVersion` calls it), generations and the location health object, §4.15's versioned objects, §4.14's admission and its provocations against a real bucket, §7.4's object-lock lab rows per service and their release check, their §7.1 rows and the `PutObject` clauses of §7.1's §4.8 size row, R18, R20 and R12's immutable half (§1.3, D11; RFC 4 §4.1 as amended) | no caller in v1.0 | RFC 26 | RFC 26's plan starts, or its copier lands |
 | Versions in the in-memory store (§4.3's `ponytail:`, D4) | no consumer reads one | RFC 26 | its first unit test needs an immutable store without LocalStack |
 | Reading retain-untils from a listing instead of per extension | an optimisation of a deferred call; needs an RFC 4 amendment | RFC 26 | its extensions show in a service's throttling |
-| `Settings`, `RecheckSetting`, `VersionsPage`, `DeleteVersions`, the repair proof's acceptance, and the `Recheck` pass itself: its caller, its retries through `Small`, two missed periods, drift raised through `SetDrift`, no delete on drift; the `Recheck` pass's read-back of the `keys` object (RFC 5 Appendix B.2; each writer's own read-back is the RFC 5 plan's epic 8); §7.1's `Recheck` rows, the `Recheck` halves of its archive-class row and of the C.3 row's encryption clause, and its 10⁶-version walk; R17 (§6 point 3; RFC 4 §4.1 as amended) | no caller in v1.1: GC runs it. Until it lands a setting changed after open goes unseen until the next open, and an expiry rule added then deletes blocks a running node notices only when a read returns `ErrNotFound` | RFC 9 | RFC 9's plan starts |
-| The decoder's CPU token for a background read, GC's verification (RFC 24 §6.2; epic 1's D5 keeps the token on the put path) | no caller in v1.1 makes a background read, and `codec.Store.Get` carries no per-call input saying a read is one | RFC 9 | RFC 9's plan starts |
+| `Settings`, `RecheckSetting`, `VersionsPage`, `DeleteVersions`, the repair proof's acceptance, and the `Recheck` pass itself: its caller, its retries through `Small`, two missed periods, drift raised through `SetDrift`, no delete on drift; the `Recheck` pass's read-back of the `keys` object (RFC 5 Appendix B.2; each writer's own read-back is the RFC 5 plan's epic 8); §7.1's `Recheck` rows, the `Recheck` halves of its archive-class row and of the C.3 row's encryption clause, and its 10⁶-version walk; R17 (§6 point 3; RFC 4 §4.1 as amended) | no caller until GC lands: GC runs it. Until it lands a setting changed after open goes unseen until the next open, and an expiry rule added then deletes blocks a running node notices only when a read returns `ErrNotFound` | RFC 9 | RFC 9's plan starts |
+| The decoder's CPU token for a background read, GC's verification (RFC 24 §6.2; epic 1's D5 keeps the token on the put path) | no caller makes a background read until GC lands, and `codec.Store.Get` carries no per-call input saying a read is one | RFC 9 | RFC 9's plan starts |
 | A parallel delete on a service without batch delete (§4.3's `ponytail:`) | concurrency is the caller's | RFC 9 | GC's delete rate on such a service shows in its backlog |
-| GC's term in the client limit (RFC 4 §4.10): epic 8 passes a GC bound of 0, and RFC 9 settles what its delete and list bound is and passes it | no GC in v1.1, so nothing of GC calls a store | RFC 9 | RFC 9's plan starts |
-| The client limit derived from the worker counts the syncer runs with after RFC 24 §7.2's reduction, rather than the counts it is built with (epic 8's D3) | nothing passes the syncer its transfers pool's size in v1.1, so nothing reduces the counts (RFC 3 §1.3) | unowned | a caller passes the syncer its transfers pool's size |
+| GC's term in the client limit (RFC 4 §4.10): epic 8 passes a GC bound of 0, and RFC 9 settles what its delete and list bound is and passes it | no GC until RFC 9 lands, so nothing of GC calls a store | RFC 9 | RFC 9's plan starts |
+| The client limit derived from the worker counts the syncer runs with after RFC 24 §7.2's reduction, rather than the counts it is built with (epic 8's D3) | nothing passes the syncer its transfers pool's size in v1.0, so nothing reduces the counts (RFC 3 §1.3) | unowned | a caller passes the syncer its transfers pool's size |
 | The syncer's single re-get of a corrupt ranged chunk (§7.1's §4.4 row) | the syncer's behaviour | RFC 3 plan epic 6 | that epic starts |
 | A namespace's store opened in the node; the in-memory store refused outside tests (#4276); the engine's read and write tests with and without transforms (RFC 4 §7.3) | the node's and the engine's composition | RFC 8 offload plan epic 21 | that epic starts |
 | What is done with the namespace claim the open reads and returns (epic 5) | GC's `Claim` decides | RFC 9's plan (D4, E10: `Claim` gate and first claim) | RFC 9's E10 lands |
 | §7.1's §3.2 census row, its recovery half: a header census entry naming material no key record holds is malformed at recovery import | recovery import is a restore's (RFC 26 §2.3) | RFC 26 | RFC 26's plan starts |
-| RFC 13 §9's "§5.4 format version" row, its two-node half (epic 7 takes the single-node part); and RFC 13 §5.4's refusal to start or join while a namespace writes a block format version the node cannot read, which the RFC 13 plan's ledger deferred to this plan once it declared the key (epic 7, §1.2) | v1.1 runs one node, and with one block format version, which epic 7's gate holds, no namespace can write one the node cannot read | RFC 15, as the RFC 13 plan's ledger has it | a second node, or a second block format version |
+| RFC 13 §9's "§5.4 format version" row, its two-node half (epic 7 takes the single-node part); and RFC 13 §5.4's refusal to start or join while a namespace writes a block format version the node cannot read, which the RFC 13 plan's ledger deferred to this plan once it declared the key (epic 7, §1.2) | v1.0 runs one node, and with one block format version, which epic 7's gate holds, no namespace can write one the node cannot read | RFC 15, as the RFC 13 plan's ledger has it | a second node, or a second block format version |
 | A remote store's credential set through the API running the capability check, and its proven endpoint (the RFC 13 plan's D9 row); with them the refused open as the API's field error, and the no-content half of RFC 13 §9's "§5.1 bound" row for `remote.bucket` and `remote.prefix`, which the store-location gate refuses until then (epic 7, D13) | API wiring of the check epic 5 builds; the gate is withdrawn only with RFC 27's claim too (the RFC 13 plan's row on store-location changes), and for `remote.prefix` only once the API's `contentIn` answers per namespace | RFC 23 | epic 5 lands, RFC 27's claim is built, and `contentIn` answers per namespace |
 | RFC 25 §2.4's cap of 64 values per entity label on the `remote_` and `codec_` series, with their `_other` series and `metrics_label_capped` (epic 7, §1.2) | `pkg/metrics` caps no label yet (its `ponytail:` on `Spec`); the recorders take whatever value they are handed | unowned | `pkg/metrics` implements RFC 25 §2.4's cap |
 | The nightly service row and §7.5's daily run against a service, in CI rather than by hand (§6 point 1), and RFC 13 §9's lock rows that run in that row | CI holds no service credentials | unowned | a credential per service allowed to create and delete buckets, or a pool of fresh buckets, exists as CI secrets (§6 point 1) |
 | §7.1's T rows on a bucket setting LocalStack cannot hold (§6 point 2: the archive storage class, the archive tiering rule and a KMS or customer-key default encryption, as measured in epic 3), run in CI rather than by hand against a real bucket (RFC 4 §7.2 and §7.4 as amended; D7) | CI holds no service credentials, and the transport never pretends a setting | unowned | a credential per service allowed to create and delete buckets, or a pool of fresh buckets, exists as CI secrets (§6 point 1), or a LocalStack release holds the setting |
 | §7.1's real-bucket rows on a setting neither Cubbit DS3 nor Scaleway holds (epic 9's D7: an archive tiering rule, an archive class, a default encryption breaking the ETag; the runs of 2026-12-14 and 2026-12-15 found neither holding an archive tiering rule or a KMS default encryption, and applied no archive class, RFC 4 Appendix B) | no measured service holds the setting, so the row skips on every run | unowned | a measured service holds the setting, or AWS S3 or MinIO is measured |
 | `TestProveIntegrityAllocatesFlat` on a production service in a region the SDK does not know, as Scaleway's `fr-par` (RFC 4 Appendix B) | the SDK compiled its partition regular expressions on every request for such a region, which the row's allocation bound counts; the store's client now resolves its endpoint without them (#8220), measured only on a local server | unowned | the next Scaleway run |
-| Measuring AWS S3 and MinIO, whose Appendix B columns are marked not measured (epic 9, §9 point 3) | the two services v1.1 measures are Cubbit DS3 and Scaleway | unowned | the user decides to support either |
+| Measuring AWS S3 and MinIO, whose Appendix B columns are marked not measured (epic 9, §9 point 3) | the two services v1.0 measures are Cubbit DS3 and Scaleway | unowned | the user decides to support either |
 | Replacing §7.5's proposed targets with measured values (RFC index, "A proposed target is replaced once, by measurement") | epic 9's runs are on LocalStack and a hand run, never on the reference box | unowned | the first `remote-bench` run on the reference box |
 
 ## 7. RFC coverage

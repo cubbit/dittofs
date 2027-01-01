@@ -28,7 +28,7 @@ The rows only a real mount shows: a share admits nobody until granted, an API ro
 on files, a `none` grant blocks while a group's grant admits once it is gone, and the CLI works as
 an OS user who cannot read the host. Around them, the e2e driver epic 1 deleted is rebuilt on the
 new client, the harness's fixture serves NFS, and the cells the `feat/storage-v2` filter switched
-off come back on as the data path they need exists. SMB ships in v1.1, so the epic's SMB parts are
+off come back on as the data path they need exists. SMB ships in v1.0, so the epic's SMB parts are
 deferred (§1.2).
 
 **At the end of the epic:**
@@ -45,13 +45,13 @@ deferred (§1.2).
 ### 1.1 In scope
 
 The e2e helpers; `§7 CLI`'s second-user form; the fixture's refusals of NFS, of fixture users and,
-in v1.1, of the S3 profile withdrawn; the mount rows of RFC 23 §12 over NFS, `AUTH_SYS` and Kerberos;
+in v1.0, of the S3 profile withdrawn; the mount rows of RFC 23 §12 over NFS, `AUTH_SYS` and Kerberos;
 `test/suites.yaml`'s e2e paths and the planner's test; the setup scripts D9 names that still
 exist; the filter entries D2 gives this epic.
 
 ### 1.2 Out of scope
 
-- The epic's SMB parts, since SMB ships in v1.1, two rows of [the deferral ledger](rfc-23-control-plane-plan.md#61-deferral-ledger):
+- The epic's SMB parts, since SMB ships in v1.0, two rows of [the deferral ledger](rfc-23-control-plane-plan.md#61-deferral-ledger):
   - **the SMB rows**: T8.7, and T8.8's and T8.1's SMB parts;
   - **the SMB fixture and `clients`**: T8.5's and T8.9's SMB parts.
 
@@ -426,7 +426,7 @@ test/posix/known.yaml                     T8.9  rewritten for v2
 - **Track:** none. **Depends on:** none.
 - **Covers:** nothing in this epic.
 - **Deliverables:** none. The whole subtask, the three rows over `mount -t cifs` with NTLM and the
-  bootstrap administrator's own SMB mount, moved to v1.1 as part of the SMB rows (§1.2); the id is
+  bootstrap administrator's own SMB mount, moved to v1.0 as part of the SMB rows (§1.2); the id is
   kept so the work mapped to it can still be found.
 
 ### T8.8 The Kerberos flavours, and `e2e/kerberos` back on
@@ -479,7 +479,7 @@ test/posix/known.yaml                     T8.9  rewritten for v2
 
 **Subtask T8.10 estimate: 1 man-days.**
 
-- **Release:** v1.1, with RFC 8's second part.
+- **Release:** v1.0, with RFC 8's second part.
 - **Track:** the team. **Depends on:** T8.5, T8.6a, T8.6b, T8.9; RFC 8's second part, the offload
   plan's epic 21 (the node composes offload, and the remote store's settings section that `store
   create` writes through the API).
@@ -520,8 +520,8 @@ flowchart TD
 
 T8.1, T8.3 and T8.4 can be done now (5.5 man-days), T8.2 once E7's T7.4 lands. T8.5, T8.6a,
 T8.6b, T8.8 and T8.9 wait for S3 for NFS, T8.6b for NFSv4.1 on top of NFSv3, T8.8 for NFS
-Kerberos. T8.10 waits for RFC 8's second part and ships in v1.1. T8.7 holds no work here and is
-not drawn: it moved to v1.1 (§1.2).
+Kerberos. T8.10 waits for RFC 8's second part and ships in v1.0. T8.7 holds no work here and is
+not drawn: it moved to v1.0 (§1.2).
 
 ## 8. Suggested pull requests
 
@@ -533,7 +533,7 @@ not drawn: it moved to v1.1 (§1.2).
 | 4 | T8.6b | 1 | PR 3, S3 for NFSv4.1 | the same rows over the second NFS version |
 | 5 | T8.8 | 3 | PR 3, S3 for Kerberos | the server's NFS principal, the NFS Kerberos flavours and their cell |
 | 6 | T8.9 | 1.5 | PR 3, S3 | the data-path cells, burned down as their data path lands |
-| 7 | T8.10 | 1 | PRs 3, 4 and 6, RFC 8 offload's epic 21 | the same cells on `badger-s3`, in v1.1 |
+| 7 | T8.10 | 1 | PRs 3, 4 and 6, RFC 8 offload's epic 21 | the same cells on `badger-s3`, in v1.0 |
 
 PRs 1 and 2 can be open together, now. T8.7, at 0 man-days, needs no pull request here (§1.2).
 A suggestion only: one pull request per subtask works as well.
@@ -570,20 +570,20 @@ A suggestion only: one pull request per subtask works as well.
 - **`fio-verify` moves from T8.9 to T8.10 (2026-12-01).** Its one fixture is `badger-s3` over
   NFSv4.1, so no `badger` cell of it exists for T8.9 to turn on. T8.9 turns on `pjdfstest` on
   `badger` over NFSv3, the one version the node serves, and `bench-smoke`. No estimate moves.
-- **The `badger-s3` profile moves to v1.1 (2026-11-30).** RFC 8's second part, which a remote store
-  seeded through the API needs, ships in v1.1, while T8.5's, T8.6a's, T8.6b's and T8.9's NFS rows
-  are v1.0's.
+- **The `badger-s3` profile moves to v1.0 (2026-11-30).** RFC 8's second part, which a remote store
+  seeded through the API needs, ships in v1.0, while T8.5's, T8.6a's, T8.6b's and T8.9's NFS rows
+  are v1.0-rc's.
   So T8.5 and T8.9 run on `badger` alone, which drops their dependency on RFC 8's second part, and
-  T8.10 runs the same scenarios on `badger-s3` in v1.1; 1 man-day moved from T8.5 and T8.9 to it,
+  T8.10 runs the same scenarios on `badger-s3` in v1.0; 1 man-day moved from T8.5 and T8.9 to it,
   the epic's total unchanged. RFC 21's plan's epic 16, written on T8.5's fixture, no longer waits
-  on anything in v1.1 through it.
+  on anything in v1.0 through it.
 - **T8.6 is split by NFS version (the user's decision, 2026-12-01).** T8.6a holds the rows over
   NFSv3 and T8.6b the same rows over NFSv4.1, so the NFSv3 rows, the helpers and `e2e`'s own cell
   land without waiting for RFC 21's NFSv4 epics. Work mapped to T8.6 covers both; the 2.5
   man-days are 1.5 and 1, the epic's total unchanged.
 - T8.4 cannot be run end to end until `dt stack` serves a v2 node or `system` comes back on; until
   then only `shellcheck` and the `rg` check hold it.
-- **SMB ships in v1.1 (the user's decision, 2026-11-25).** T8.7's work, and the SMB parts of T8.1,
+- **SMB ships in v1.0 (the user's decision, 2026-11-25).** T8.7's work, and the SMB parts of T8.1,
   T8.5, T8.8 and T8.9, moved to RFC 22's plan's epics 15 and 16 through two rows of the deferral
   ledger (§1.2). T8.7 keeps its id at 0 man-days, and T8.8 no longer waits on it; the epic went
   from 19.75 to 15.5 man-days. RFC 22's plan's epics 15 and 16 do not name this work yet; the two
@@ -592,5 +592,5 @@ A suggestion only: one pull request per subtask works as well.
   expected content (D1, the second-user form) and its dropped `§2.2 order` clause (D4); D9's list of
   who removes each filter entry (D2); the §3.3 and §5 text on what epic 8 waits for; the deferral
   ledger's rows for the protocol e2e tests, the shares file's options and the scenarios' commands
-  with no v2 command; and for SMB in v1.1, the §2 row and §5 epic 8's figure, D9's `clients`, the
+  with no v2 command; and for SMB in v1.0, the §2 row and §5 epic 8's figure, D9's `clients`, the
   ledger's two SMB rows and §7's qualifiers.

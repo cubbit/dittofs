@@ -284,8 +284,8 @@ Known: practices-1 is #5259 (point 5).
   core's `FuzzConnection` and `FuzzReader` are unlisted too. Weekly only for `FuzzRecord`, or
   nightly as well, and who chooses which targets get the nightly budget?
 - **The priorities**: `docs/internals/priorities.md` names SMB (FSLogix) as the first use case,
-  while the v1.0 milestone (#4053) ships NFS. The priorities proposed in §7 follow the file's
-  text, which puts E3 at Testing P1; if v1.0's first use case is NFS, E3 is Testing P2. Which
+  while the v1.0-rc milestone (#4053) ships NFS. The priorities proposed in §7 follow the file's
+  text, which puts E3 at Testing P1; if v1.0-rc's first use case is NFS, E3 is Testing P2. Which
   holds, and should the file follow the milestone?
 - **The docs, E5**: rewrite `smb-protocol.md`'s v1 sections now, or give the doc a design banner
   until the RFC 22 epics resume? And its priority: `priorities.md`'s User documentation covers

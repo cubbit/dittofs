@@ -56,7 +56,7 @@ D9); epic 22, which burns the rows down over the real journal once S6 lands.
 
 **Offload rows' known file (epic 12's D9):** epic 12's rows run in the `engine-offload` suite under
 the `engine_offload` build tag, and their entries live in `test/engine/offload-known.yaml`, not
-`test/engine/known.yaml`, which keeps v1.0's entries. Where this document rewrites or removes the
+`test/engine/known.yaml`, which keeps v1.0-rc's entries. Where this document rewrites or removes the
 `known.yaml` entry of an epic 12 row, read `offload-known.yaml`.
 
 ---
@@ -335,7 +335,7 @@ R13 by epic 15's Mark-after-commit check (T15.9), since only Mark sets the bit e
   limit it does not know: a wrong retry costs a wait, a wrong no-space a client failure. A share
   bound with no flow, which only the first part's rows build, counts as put-healthy, as epic 14's D8
   does for pressure. A `decision:` at the cause's mapping. Prior art: the first part's `unknownRow`.
-- **D8, the drift cause is mapped and never raised in v1.1.** `ErrDrift` lands with RFC 9's
+- **D8, the drift cause is mapped and never raised in v1.0.** `ErrDrift` lands with RFC 9's
   `Recheck` (the RFC 3 plan defers it), so the mapping names it in a comment and maps it to
   `ErrNoSpace` once the value exists. `evict` carries a `decision:` that it trusts the offloaded bit
   while bucket-setting drift goes undetected, so a drift that lost a committed body loses the held
@@ -1038,8 +1038,8 @@ test/journal/known.yaml   T18.1  the real journal's Release and Unmark legs, red
     (the rule every other mention points to): this subtask proves them with offload composed by
     fixture option, in a test of its own in an `engine_offload` file, run in `engine-offload`, which
     drives each row's scenario with the carver, chain, syncer and refs options and passes. The four
-    v1.0 tests are not changed, and their entries stay in `test/engine/known.yaml` until the two
-    suites fold after v1.0, since `engine-conformance` never composes offload. #5757 closes in epic
+    v1.0-rc tests are not changed, and their entries stay in `test/engine/known.yaml` until the two
+    suites fold once v1.0.0-rc1 is cut, since `engine-conformance` never composes offload. #5757 closes in epic
     21: T21.9's `engine-offload/v1rows` option names the four, runs them over the fixture its tag
     switch composes, and its pull request carries `Closes #5757`;
   - a table over `settled`: each cause; a denied store with unreclaimed bytes left; offloaded bytes

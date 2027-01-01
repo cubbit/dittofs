@@ -21,7 +21,7 @@ RFCs, with how far each is in scope:
 
 **Tracks:** A and B (§3.4).
 **Programme:** [#5488](https://github.com/cubbit/dittofs/issues/5488), "offload: RFC 2–5 and the
-engine's offload part", release v1.1, under roadmap epic [#5487](https://github.com/cubbit/dittofs/issues/5487).
+engine's offload part", release v1.0, under roadmap epic [#5487](https://github.com/cubbit/dittofs/issues/5487).
 This plan owns the integration of the four components into the engine and the node. It builds on the
 first part, stage 3 of #3119, whose epic 10 (E2E green, #4206) is still running: this part builds on
 top of it, not beside it, and touches its code only where a first-part stand-in is withdrawn (§1.1).
@@ -41,7 +41,7 @@ related RFCs as above; plans land on `develop`, and code lands where the engine 
 separate second-part plan over revising the first part's; no dashboards; this output path; status
 draft. **Defaults used:** none beyond these.
 **Cross-plan contract:** the five offload plans follow one contract, settled with the user after a
-joint review: pieces with no caller in v1.1 are deferred and the RFC says they land with their first
+joint review: pieces with no caller in v1.0 are deferred and the RFC says they land with their first
 caller; component packages are `pkg/carver`, `pkg/syncer`, `pkg/remote` (codec at
 `pkg/remote/codec`) and `pkg/transform`; this plan owns the sync points of §3.2. **Import rule:**
 RFC 0 §1.2 as #5774 amends it, not this pull request. A component imports another component's
@@ -170,8 +170,8 @@ first part's in-memory journal already holds the journal's two consumers.
 
 **The suite and its registration.** The rows run in their own suite, `engine-offload`
 (`pkg/engine/conformance`, tag `engine_offload`, `known: test/engine/offload-known.yaml`,
-`tier: pr`), never in the first part's `engine-conformance`, whose tests and entries v1.0 keeps as
-they are (epic 12's D9); the two fold into one once v1.0 has shipped. Each red row is one
+`tier: pr`), never in the first part's `engine-conformance`, whose tests and entries v1.0-rc keeps as
+they are (epic 12's D9); the two fold into one once v1.0.0-rc1 is cut. Each red row is one
 `offload-known.yaml` entry as `CLAUDE.md` "By kind" lists its fields, with `issue:` the epic issue
 of the epic that turns it green; those issues exist before epic 12's pull request lands (§1.5's
 instruction). Four entries of `test/engine/known.yaml` stay as they are: `TestRFC8A_RetryLaterAtTheShareLimit`, `TestRFC8A_Clone`,
@@ -180,7 +180,7 @@ limit and clone rows pass with the offload", under roadmap epic #5487), as the f
 does. Their tests are, by their exact names in `test/engine/known.yaml`,
 `^TestRFC8A_RetryLaterAtTheShareLimit$`, `^TestRFC8A_CloneRetryLaterAtTheDestinationLimit$`,
 `^TestRFC8A_CloneResumedAtAFullLimit$` and `^TestRFC8B_SharedJournalRetryLaterAtTheLimit$`. They
-are not re-pointed, and they stay in `test/engine/known.yaml` until the two suites fold after v1.0,
+are not re-pointed, and they stay in `test/engine/known.yaml` until the two suites fold once v1.0.0-rc1 is cut,
 since `engine-conformance` never composes offload. Epic 18's T18.9 proves the four pass with offload
 composed by fixture option, and epic 21's T21.9 runs them in `engine-offload/v1rows`, whose pull
 request closes #5757 (`Closes #5757`).
@@ -341,11 +341,11 @@ In this plan E1 and E2 are epics 11 and 12, and the integration epic is epic 21 
    `test/engine/soak-known.yaml`, in the same change (`CLAUDE.md`, "Writing tests", "By kind"; RFC 29
    §4.7 fails a run whose known failure passes), a component plan's or the journal's pull request
    included. A change that makes a red row fail at a later check rewrites its `message:` in the same
-   change. While v1.0 is in test, no test of this plan's lands in a v1.0 suite (epic 12's D9): each
+   change. While v1.0-rc is in test, no test of this plan's lands in a v1.0-rc suite (epic 12's D9): each
    new test is in a file under the `engine_offload` build tag, runs in `engine-offload` (or
    `engine-offload-soak`, D9's soak twin, epic 22's T22.4), and lists its red entry in
-   `test/engine/offload-known.yaml`; v1.0's files, tags, cells and known files stay as they are until
-   the suites fold after v1.0. The epics name only the cell and "(epic 12's D9)".
+   `test/engine/offload-known.yaml`; v1.0-rc's files, tags, cells and known files stay as they are until
+   the suites fold once v1.0.0-rc1 is cut. The epics name only the cell and "(epic 12's D9)".
 7. **v2 ignores v1, and the engine imports only what RFC 0 §1.2 allows.** RFC 0 §1.2, as #5774
    amends it: a component imports another component's contract, never its implementation; only the
    two composers, the node with its content wiring (`internal/node/content`) and the filesystem
@@ -708,7 +708,7 @@ test/engine/offload-known.yaml          E12
 - **D8 — the re-home is RFC 27's.** The pass registry records each pass's captured write namespace and
   the Intent step refuses a stale one (RFC 8 E39), since both cost nothing more than the field; a
   `Bind` naming a new write namespace joining the old one's passes (RFC 8 §2.3), `State: Closing`'s
-  clone counting and a copied image's `Fenced` state are deferred, as nothing in v1.1 re-homes. Adding
+  clone counting and a copied image's `Fenced` state are deferred, as nothing in v1.0 re-homes. Adding
   the join later rewrites nothing persisted. Prior art: none found. Epic 16; §6.1.
 - **D9 — single node only.** Every shard is primary here, so the primary-only post filter is the
   identity, a stale-epoch refusal (O7) cannot arise, and the handover and lease-loss drains are the
@@ -924,7 +924,7 @@ guard-is-not-a-fence row stays red until #6580).
   `CancelTenant`, with the unbind-and-drop test's pass-in-flight leg.
 - A put-unhealthy store pausing its shards' tenants, read at each tick and before each pass.
 - The chunking settings' validation and migration report (D11).
-- "§3.2 no gate is safety" over the first part's Group A rows with no v1.0 edit: a build tag,
+- "§3.2 no gate is safety" over the first part's Group A rows with no v1.0-rc edit: a build tag,
   `engine_ungated`, makes the fixture default to `WithoutGates()`, an option of `engine-offload`
   (`engine-offload/ungated`, tags `engine_conformance` and `engine_ungated`, `-run='^TestRFC8A_'`)
   reruns them, so a new row joins with no edit, and `engine_ungated` joins lint-go's `go vet -tags=`
@@ -1070,7 +1070,7 @@ fixture; RFC 8 E12 and E21 hold.
 **Expected content:**
 - Health per share and direction from the flow's `Healthy` and `Health`, with drift as put-unhealthy
   once raised; `Recheck`'s only caller is GC (RFC 4 §4.11), so bucket-setting drift is undetected in
-  v1.1 (§6.1).
+  v1.0 (§6.1).
 - `offload_stalled`, `file_offload_failing`, `offload_age_exceeded`, `work_queue_stalled` and
   `stranded_export_failed`, in `Stats`, which the node adapts into a `health.Source` (epic 21), so
   the engine adds no `pkg/health` import (rule 7).
@@ -1185,7 +1185,7 @@ it after, as RFC 8 §2.6 orders.
   it does today, without; an option of `engine-offload`, `engine-offload/v1rows`, builds both
   packages with `-tags=engine_conformance,engine_offload`, under which the fixture composes offload
   (epic 21's tag switch in `enginetest`), and an anchored `-run` naming those rows and #5757's four
-  runs them with. `engine-offload`'s own `cmd` stays as epic 12 defines it. No v1.0 file or build
+  runs them with. `engine-offload`'s own `cmd` stays as epic 12 defines it. No v1.0-rc file or build
   tag changes.
 - The RFC 21 and RFC 22 remote-outage rows and the journal plan's system scenarios on the composed
   node: cold reads after eviction and a restart, its reference workloads, capacity and durability
@@ -1204,10 +1204,10 @@ proposed targets: the first real-service run does (§6.1).
 
 **Expected content:**
 - The burn-down, each row green over the real journal, its entry removed.
-- The soak with offload, `TestSoakOffload`, a loop of its own over v1.0's soak helpers, in a
+- The soak with offload, `TestSoakOffload`, a loop of its own over v1.0-rc's soak helpers, in a
   separate `engine-offload-soak` cell (tags `engine_conformance`, `engine_offload` and
   `engine_soak`), with remote faults at every pipeline step and partitions to the store and metadata,
-  so the v1.0 `engine-soak` suite (`test/engine/soak-known.yaml`) runs exactly as it does today; and
+  so the v1.0-rc `engine-soak` suite (`test/engine/soak-known.yaml`) runs exactly as it does today; and
   a nightly option of `engine-offload-soak` against LocalStack that runs for hours with outages on a cycle, as RFC 3 §8.1 asks, asserting that
   tasks, connections, `inflight_bytes` and queue depth return to idle after each outage. The RFC 3 and
   RFC 4 plans run no soak of their own.
@@ -1263,7 +1263,7 @@ proposed targets: the first real-service run does (§6.1).
 | A deadline for the embedded store's calls: an intent, a covering lookup, a commit or an abandon stalled inside the embedded (Badger) store ends at no deadline, the run's included, the commit keeping its files' guards (RFC 8 §6.3 O1; epic 15's T15.10; #9348) | a Badger call reads no context | unowned | the embedded store's calls read a context, or a stall inside it is seen to hold a pass |
 | Per-share budget values for capacity, transfers and pacing (D13) | no setting or record carries one | RFC 24 | RFC 24 is built |
 | An offload commit refused for destroyed material, over `K` or with its intent missing, offered again without counting toward the file's failures (epic 18 D12) | the work queue has no outcome that backs a key off without counting it, and the pass cannot post its own key; all three refusals end `Retry`, counted | unowned | a file is seen reaching its failure cap on these refusals alone |
-| `PreWarm` and the speculator's pre-warm, and the pre-warm legs of §15.1's "§9.1 no pre-clone fill" and §7.4's S2, S4's pre-warm half and S5 (D12; RFC 8 §12.1 as amended) | no caller in v1.1 | unowned (no RFC specifies a pre-warm action) | a pre-warm action is specified |
+| `PreWarm` and the speculator's pre-warm, and the pre-warm legs of §15.1's "§9.1 no pre-clone fill" and §7.4's S2, S4's pre-warm half and S5 (D12; RFC 8 §12.1 as amended) | no caller in v1.0 | unowned (no RFC specifies a pre-warm action) | a pre-warm action is specified |
 | Positive-rate pacing in `pkg/workqueue`, and the pace a `Throttled` result lowers (D12; RFC 8 §6.1.1 as amended) | the engine's sources register `Rate` 0, and GC is planned later | RFC 9 | GC's sources land |
 | The node's upload drain calling `WaitOffloaded` (D12) | `drain` is RFC 30's, deferred by the RFC 23 plan | RFC 30's plan | that plan adds the verb |
 | The lost-journal acknowledgement's admin-only node action, writing the record epic 19 reads (§6 point 1) | RFC 23 §4 names no such action yet, and the RFC 23 plan gives `acknowledge-unreadable` itself to RFC 28's plan; until one lands an operator has no call that writes the record | RFC 28's plan | that plan adds `acknowledge-unreadable` |
@@ -1277,12 +1277,12 @@ proposed targets: the first real-service run does (§6.1).
 | An eviction loop woken by the journal's occupancy crossing its target, not a fixed tick (§4.3) | the fixed tick's lag is covered by the inline refusal path | unowned | B3 shows refusals a sooner eviction would have avoided |
 | Fuzz or model targets for the queue's keys and the pacing law (rule 2, RFC 8 §15.3's `ponytail:`) | tables check them | unowned | a table check misses a bug a random input would have found |
 | RFC 8 §16 Q6: upload delay for young data, and manual sync | unspecified policy | unowned | a measurement shows re-uploads of soon-overwritten data |
-| Detecting bucket-setting drift: `Recheck` runs, raising the store's drift condition the engine reads (epic 20) | `Recheck`'s only caller is GC; drift goes undetected in v1.1 | RFC 9 | GC's `Recheck` lands |
+| Detecting bucket-setting drift: `Recheck` runs, raising the store's drift condition the engine reads (epic 20) | `Recheck`'s only caller is GC; drift goes undetected until GC lands | RFC 9 | GC's `Recheck` lands |
 | The relocation leg of §15.1's "§7.7 re-resolution", a chunk moved twice under a reader (epic 17's D2) | nothing moves a chunk while its refs are live before GC's relocation (RFC 6 §7.3); epic 17 tests the rule as a pure function meanwhile | RFC 9 | GC's relocation lands |
 | A read's span linking to the span of a fetch it joined (RFC 8 §14; epic 17's D9) | the syncer joins fetches internally and `Fetch` reports no join, so each read opens its own `engine.fetch` span | RFC 3 | RFC 3 reports a join from `Fetch` |
 | §11.2's metadata-store-lost row and the salvage's recovery-import side (epic 20) | RFC 26's | RFC 26 | the recovery import is built |
 | The census legs of relocation and import: RFC 6 §7.3's `Relocate` and a namespace or recovery import creating their block records through `kvstore`'s `newBlockRecord`, which writes the census delta (epic 19's D1), each with its leg of the census row (relocate, prune the sources, the material still counted) | neither writer exists in `kvstore` yet; epic 19's T19.1 covers the carrying commit's repoint, the one move `kvstore` has | RFC 9 (relocation); RFC 26 and RFC 27 (imports) | the first of those writers lands in `kvstore` |
-| The helper copies in `engine_offload` files (epic 12's D9: the row files keep their own copies of the `engine_conformance` helpers they need, in `pkg/engine/conformance` and `internal/vfs/integration`) | v1.0's files cannot change while v1.0 is under test, and the `engine_offload`-only build needs the copies | unowned (no plan owns the suites' fold after v1.0) | the suites fold after v1.0 |
+| The helper copies in `engine_offload` files (epic 12's D9: the row files keep their own copies of the `engine_conformance` helpers they need, in `pkg/engine/conformance` and `internal/vfs/integration`) | v1.0-rc's files were frozen while v1.0-rc was under test, and the `engine_offload`-only build needs the copies; the freeze ended when v1.0.0-rc1 was cut, so the fold is due | #9389 | the fold's pull request merges |
 | Salvage of stranded tags, and its `stranded_export_failed` condition, on a node without offload (epic 20, T20.3) | the user's rule that a default v1.0 node acts as `develop` does (2026-12-24): the root passes the engine no `Salvage` until offload is on, so a default node keeps a stranded tag held, unevictable, and raises nothing | epic 21 (the offload flag) | offload is on by default |
 
 ## 7. RFC coverage

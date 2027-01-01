@@ -29,7 +29,7 @@ and the drain (T14.1).
 
 **Offload rows' known file (epic 12's D9):** epic 12's rows run in the `engine-offload` suite under
 the `engine_offload` build tag, and their entries live in `test/engine/offload-known.yaml`, not
-`test/engine/known.yaml`, which keeps v1.0's entries. Where this document rewrites or removes the
+`test/engine/known.yaml`, which keeps v1.0-rc's entries. Where this document rewrites or removes the
 `known.yaml` entry of an epic 12 row, read `offload-known.yaml`.
 
 ---

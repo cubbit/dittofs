@@ -88,7 +88,7 @@ NFS and pynfs built with GSS; RFC 21 §13's suites paragraph amended to them.
   green test (RFC 23's implementation plan's epic 8, D2): RFC 23's T8.6a and T8.8, or E16's
   T16.7 to T16.9.
 - The cells on `badger-s3`: they need a remote store a share's blocks reach, which ships with RFC 8's
-  second part in v1.1; they stay in the skip by name (D2).
+  second part in v1.0; they stay in the skip by name (D2).
 - The port mapper sidecar, which answers `GETPORT` on a host without its own rpcbind: a row of the
   RFC 21 implementation plan's §6.6 deferral ledger ("The port mapper answering on UDP and TCP,
   rpcbind registration"), owned by the cutover; this epic takes that row's rpcbind half only
@@ -218,7 +218,7 @@ RFC 13 Appendix B's `connection_limit` (the node's, on `develop`).
   here. No marker: nothing is built. Prior art: knfsd keeps these as module parameters (from
   memory); RFC 21 and RFC 14 fix each instead.
 - **D2, a `badger` cell beside each `badger-s3` one.** `pynfs`, `cthon04` and `nfstest` run only on
-  `badger-s3`, which dt cannot set up until a remote store ships (v1.1). Each gains `badger` in its
+  `badger-s3`, which dt cannot set up until a remote store ships (v1.0). Each gains `badger` in its
   `profile` axis; the `badger-s3` cells stay in the data-path skip, named, until that store lands.
   A `decision:` at each matrix says so and when to drop `badger`, as `pjdfstest`'s already does.
   Prior art: `pjdfstest`'s own matrix in `test/suites.yaml`, the same choice.
@@ -654,7 +654,7 @@ once.
    `known.yaml`", while T15.1 turns them on at S7; and E16's §1.3 line on E15, which names
    `settings.NFS` among what E15 delivers, though it is on `develop` (D1).
 6. **The `badger-s3` cells have no owner.** They stay skipped by name until a remote store ships
-   (D2). RFC 23's implementation plan gives its own `badger-s3` scenarios to its T8.10, in v1.1, but
+   (D2). RFC 23's implementation plan gives its own `badger-s3` scenarios to its T8.10, in v1.0, but
    no document turns on `pjdfstest`'s, `pynfs`'s, `cthon04`'s or `nfstest`'s `badger-s3` cells.
    Proposed: a row of the RFC 21 implementation plan's §6.6 deferral ledger, owner RFC 8's second
    part (the remote tier), trigger a node composing a remote store, added in the follow-up of point

@@ -48,7 +48,7 @@ into one error of RFC 4's closed set. It makes one attempt per call and keeps no
   or the configuration's trust roots, HTTP/1.1 only, SDK retries off, checksum modes pinned to
   `WhenRequired`, every request signed `UNSIGNED-PAYLOAD`, path-style addressing, and its
   connection caps set from the limit it is handed;
-- `s3.Open` returns a store over one namespace's prefix that implements `remote.Store`'s v1.1
+- `s3.Open` returns a store over one namespace's prefix that implements `remote.Store`'s v1.0
   calls but `Health`: `Put` streams a block of known size in one `PutObject`, verified by the
   checksum header the integrity mode names or by the ETag; `Get` returns exactly the bytes asked
   for or an error; `Delete` reports every name from the reply; `List` walks `<prefix>blocks/` one
@@ -101,7 +101,7 @@ under (D1, D2); the layout of C.2 for blocks and control objects; `Checksum`, `P
 
 ### 1.3 Names used here
 
-- **E1**, epic 1, interfaces: `pkg/remote`'s contract for v1.1's callers, frozen at S1.
+- **E1**, epic 1, interfaces: `pkg/remote`'s contract for v1.0's callers, frozen at S1.
 - **E2**, epic 2, conformance suite and test foundations: `remotetest`, the in-memory store and its
   read-only wrapper.
 - **E3**, epic 3, fault transport and LocalStack: `s3fault` around the client's
@@ -796,7 +796,7 @@ Points 1 to 4 were asked as questions and are resolved: the user agreed each rec
 4. **`List`'s `next` past a foreign key, resolved (D5).** An opaque `Cursor` holding the page's
    last key, the user's decision; RFC 4 §4.1 and §4.6 declare it.
 5. **The `repair` role has no key in C.2.** RFC 4 §4.1 declares `RoleRepair`, and C.2 lists keys
-   for `claim`, `health` and `keys` only. If E1 declares it for v1.1 (its caller, GC's `Recheck`, is
+   for `claim`, `health` and `keys` only. If E1 declares it before GC lands (its caller, GC's `Recheck`, is
    deferred to RFC 9), `controlKey` places it at `<prefix>control/repair` by analogy and an RFC 4
    C.2 row follows; if E1 leaves it out, nothing here changes.
 6. **The SDK may buffer a body this epic expects it to stream.** The `s3-allocs` rows are what would

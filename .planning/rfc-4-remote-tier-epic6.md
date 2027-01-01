@@ -88,7 +88,7 @@ the `remote-allocs` option.
 - §7.3's engine row (the engine's read and write tests with and without transforms): the ledger's
   composition row, RFC 8 offload plan epic 21.
 - The decoder's CPU token for a background read (GC's verification): E1 kept the token on the
-  put path (its D5 and §9 point 3), since no v1.1 caller makes a background read; this pull
+  put path (its D5 and §9 point 3), since no v1.0 caller makes a background read; this pull
   request adds the ledger row, owned by RFC 9.
 - The format version's settings row, the `codec_` metric definitions, the alert rule and the
   `Recorder` over the registry: E7. Building one `codec.Store` per store, the CPU token and the
@@ -325,7 +325,7 @@ above by the row named in its `Source`.
   rule that two `Attempt`s may overlap. Prior art: `singleflight`'s one call per key (read the
   code), without its shared error.
 - **D9. The gate is a function of the write version and the known set.** `writeVersion(v, known)`
-  answers whether a version is writable; v1.1 knows `{1}`, and a 0 (unset) is unknown. `New` logs
+  answers whether a version is writable; v1.0 knows `{1}`, and a 0 (unset) is unknown. `New` logs
   an unknown version once at `Error` and every `Attempt` refuses it (D6); reads are unaffected.
   Its test passes `{1, 2}`, the only way to show "below the newest" while one version exists.
   Prior art: none needed.

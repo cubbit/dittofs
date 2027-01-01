@@ -37,7 +37,7 @@ every write it paces or refuses.
 
 **Offload rows' known file (epic 12's D9):** epic 12's rows run in the `engine-offload` suite under
 the `engine_offload` build tag, and their entries live in `test/engine/offload-known.yaml`, not
-`test/engine/known.yaml`, which keeps v1.0's entries. Where this document rewrites or removes the
+`test/engine/known.yaml`, which keeps v1.0-rc's entries. Where this document rewrites or removes the
 `known.yaml` entry of an epic 12 row, read `offload-known.yaml`.
 
 ---
@@ -282,7 +282,7 @@ Each is green in whichever change lands last of this epic, S3 and, where the row
   entity.JournalVersion) res`, two locations being the same when their block, position, length and
   size agree (never their encodings, which make `Location` incomparable with `==`), answering fetch, re-ask the journal, zeros, past end of file or
   **Lost**. It is table-tested on its own (`CLAUDE.md`, "Put the logic in a function of its
-  inputs"), so a location moving twice is tested here although nothing in v1.1 moves a chunk.
+  inputs"), so a location moving twice is tested here although nothing in v1.0 moves a chunk.
   The row's relocation leg is a test of its own, `TestRFC8A_ReresolutionRelocation`, not a
   subtest, since a red subtest would fail `TestRFC8A_Reresolution` too; it is red with a
   `known.yaml` entry until RFC 9's relocation lands, since nothing moves a chunk while its refs are live before GC's (RFC 6 §7.3),
@@ -312,7 +312,7 @@ Each is green in whichever change lands last of this epic, S3 and, where the row
   counts show in a profile. Prior art: Linux's page cache inserts read pages
   asynchronously and drops readahead under memory pressure (from memory).
 - **D4, one flow per share serves every carved read of the share.** A ref of an older namespace
-  generation is fetched through the share's one flow, on the share's store. In v1.1 every
+  generation is fetched through the share's one flow, on the share's store. In v1.0 every
   generation of a share lives on one store: only a re-home (RFC 27) moves a share between
   namespaces, and `Bind` refuses a new store or write namespace for a served share (epic 16's D5),
   so a binding's flow never changes under a read. A `decision:` at the fetch names the ceiling and RFC 27 as what withdraws it. Prior
@@ -944,7 +944,7 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
   into `TestRFC8A_ReresolutionRelocation`, in an `engine_offload` file, with its own
   `offload-known.yaml` entry (D2), whose `issue:`
   names RFC 9's relocation issue, not epic 22's, so epic 22's burn-down never takes it as its own. "§7.1 the join"'s carved and stale rows
-  as a test of their own in an `engine_offload` file, not beside `TestRFC8A_TheJoin` in v1.0's
+  as a test of their own in an `engine_offload` file, not beside `TestRFC8A_TheJoin` in v1.0-rc's
   `rfc8_cover_test.go`, run in `engine-offload` (epic 12's D9), with refs written as T17.2's `carved`
   helper writes them. Every row of R50 to R62 runs past its controls;
   each that passes leaves `test/engine/known.yaml`, and each still red has its `message:` rewritten

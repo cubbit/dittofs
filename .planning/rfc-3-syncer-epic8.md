@@ -193,7 +193,7 @@ and tests can cite them.
 - **D6, RFC 25 §2.4's 64-value cap on `store` is not built here.** The cap, its `_other` series and
   the `metrics_label_capped` condition are one rule for every collector the node exports (the
   journal's `journal` label, the engine's `store`), and no component builds them on
-  `feat/storage-v2`; a node with more than 64 remote stores is far past v1.1's profile. A
+  `feat/storage-v2`; a node with more than 64 remote stores is far past v1.0's profile. A
   `decision:` marker at the store loop names it, and this pull request adds the row "RFC 25 §2.4's
   cap on entity label values" to the RFC 3 plan's §6.1 ledger, unowned. Prior art: none found in
   the repository.

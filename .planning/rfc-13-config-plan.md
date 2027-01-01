@@ -37,7 +37,7 @@ RFC 23's and RFC 18's plans consume it. Related RFCs, with how far each is in sc
 
 **Tracks.** A, B and C, with no owner.
 
-**Programme.** #3119, route B, on `feat/storage-v2`, and the v1.0 MVP issue #4053; roadmap epic
+**Programme.** #3119, route B, on `feat/storage-v2`, and the v1.0-rc MVP issue #4053; roadmap epic
 #3984. It owns the bootstrap, settings and secrets pieces RFC 23's plan had first placed in its
 epics 1 to 4; that plan now consumes them (its D6, D10 and O11), and RFC 18's plan waits on its
 secrets.

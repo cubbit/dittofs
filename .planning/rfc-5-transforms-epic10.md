@@ -232,7 +232,7 @@ transforms.
   listings.
 - **D6, every node exports the store-wide gauge.** The census is the metadata store's, so in a
   cluster each node would export the same values and a sum across nodes would multiply them. A
-  `decision:` marker at the collector: single node in v1.1 (RFC 11 has no plan), so one node
+  `decision:` marker at the collector: single node in v1.0 (RFC 11 has no plan), so one node
   exports it; withdraw it when a second node runs, and export the gauge from one node only, for
   example GC's lease holder.
 - **D7, the gauge counts blocks.** RFC 5 §6's row reads "bodies written per transform ID and

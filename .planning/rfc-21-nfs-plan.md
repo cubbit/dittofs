@@ -49,7 +49,7 @@ sync (#5072); every section and row id here is the storage-v2 one.
 **Programme:** stage 5, "adapters", of [#3119](https://github.com/cubbit/dittofs/issues/3119).
 Stage 2 built the service the adapters call; stage 7 is the cutover, which wires the adapters into
 `dfs` and turns the protocol suites back on. Roadmap epic:
-[#3628](https://github.com/cubbit/dittofs/issues/3628) (v1.1). Who works each track is the
+[#3628](https://github.com/cubbit/dittofs/issues/3628) (v1.0-rc). Who works each track is the
 programme's, not this plan's.
 **Naming:** v1 is `develop`'s NFS adapter, `internal/adapter/nfs/{v3,v4,mount,nlm,nsm,portmap,rpc,xdr}`
 and `pkg/adapter/nfs`'s connection loop, deleted on `feat/storage-v2` by RFC 20's plan's epic 1; v2
@@ -441,7 +441,7 @@ test runs, and NFS's scaffold answers every procedure over loopback through `cor
   Unblocks E13's rows where an `RPCSEC_GSS` `INIT` succeeds, and E16's `e2e/kerberos` rows.
 - **S6c `gss`'s Kerberos side** (in E13, for both adapters). `gss`'s `Context`, the Kerberos
   mechanism, `Exchanges` over one leg, `Identity`, RFC 4121's MIC token and `gsstest`'s Kerberos
-  initiator, built here because RFC 22's plan's epic 4, which was to build them, is on the v1.1
+  initiator, built here because RFC 22's plan's epic 4, which was to build them, is on the v1.0
   roadmap and nobody builds them first; agreed with Marco on 25 Nov (§6.2, point 2). NTLM, SPNEGO,
   `Exchanges`' second leg and `Identity`'s `Secret` arm stay in that epic, which builds on S6c.
   E13 builds its context table on it.
@@ -1303,7 +1303,7 @@ follows the RFC as written.
 2. **`gss`'s owner** (RFC 22's plan, its §6.2 point 2; RFC 20's plan's risk 5). E13 builds S6c,
    `gss`'s Kerberos side (`Context`, the Kerberos mechanism, `Exchanges` over one leg, `Identity`,
    RFC 4121's MIC token, `gsstest`'s Kerberos initiator), which RFC 22's plan's epic 4 was to build:
-   that plan is on the v1.1 roadmap and nobody builds them first, agreed with Marco on 25 Nov. It
+   that plan is on the v1.0 roadmap and nobody builds them first, agreed with Marco on 25 Nov. It
    also adds RFC 4121's `Wrap` and `Unwrap`, a row RFC 20's plan's ledger gives this plan. NTLM,
    SPNEGO, `Exchanges`' second leg and `Identity`'s `Secret` arm stay in that epic, which keeps its
    figure until standup, so the programme counts S6c twice until then. If `gss` gets an RFC of its
@@ -1422,7 +1422,7 @@ What this plan knowingly does not build. Each row cites the section that defers 
 | A check that every status an error table produces has a capture-diff script, or a row in the list of unprovoked statuses (E14's §9, point 4; RFC 20 §8.5) | the scripts declare operations, not statuses, and E16's totality test reads the tables, not the scripts | unowned | E16 takes it, or RFC 20 §8.5 drops the rule |
 | A capture-diff script for a refused flavour, `AUTH_SYS` to a `sec=krb5` export (E14's §9, point 2) | RFC 21 §10 answers it `AUTH_TOOWEAK` where knfsd answers `NFS3ERR_ACCES`, and no divergence entry names that | unowned | RFC 21 §13 names §10's difference as a divergence entry |
 | A remote outage on the composed node: §13's "§11.5 full journal" with the store unreachable (E16) | a journal-only node has no remote tier; `vfstest.Faults` covers the adapter's half | RFC 8's second part, the remote tier (stage 3 of #3119) | a composed node with a remote tier |
-| The release goal's suites on the S3 profile (RFC 21 §13): the 17 `badger-s3` cells of the NFS suites, pjdfstest's 3 (`pjdfstest/badger-s3/{3,4,4.1}`), pynfs's 2 (`pynfs/badger-s3/{0,1}`), cthon04's 6 and nfstest's 6 (`{cthon04,nfstest}/badger-s3/{default,v3,v4.0,v4.1,v4.1-noac,v4.1-smallio}`), and `fio-verify`, which mounts NFSv4.1 on the S3 profile | v1.0 is judged on the local Badger profile, Marco's decision of 11 Dec: offload is behind a flag, off by default, in v1.0, and dt refuses a remote store (`fixture.Unserved`), so `tests.yml` skips these cells | RFC 8's second part, the remote tier (stage 3 of #3119) | the remote tier is wired: a composed node whose shares' blocks reach a remote store |
+| The release goal's suites on the S3 profile (RFC 21 §13): the 17 `badger-s3` cells of the NFS suites, pjdfstest's 3 (`pjdfstest/badger-s3/{3,4,4.1}`), pynfs's 2 (`pynfs/badger-s3/{0,1}`), cthon04's 6 and nfstest's 6 (`{cthon04,nfstest}/badger-s3/{default,v3,v4.0,v4.1,v4.1-noac,v4.1-smallio}`), and `fio-verify`, which mounts NFSv4.1 on the S3 profile | v1.0-rc is judged on the local Badger profile, Marco's decision of 11 Dec: offload is behind a flag, off by default, in v1.0-rc, and dt refuses a remote store (`fixture.Unserved`), so `tests.yml` skips these cells | RFC 8's second part, the remote tier (stage 3 of #3119) | the remote tier is wired: a composed node whose shares' blocks reach a remote store |
 | The `grace` and `nfs_clients` API endpoints (RFC 20's plan's ledger, §6.4), and an administrator's revoke of a client (RFC 21 §5.1), which E10 drives only through `memory.Service.Revoke` | RFC 23 defines no such endpoint, and RFC 23's plan (#4050) builds none | unowned | RFC 23 adds an endpoint over RFC 14's grace and client records |
 | `CB_NOTIFY_LOCK` (D9) | RFC 21 §5.5 makes it optional; the poll decides | unowned | a supported client shown to wait on it rather than poll |
 | A batched `Spell` (§4.3) | one call per owner and group is enough until measured | RFC 17 | a benchmark shows `READDIRPLUS` bound by `Spell` calls |

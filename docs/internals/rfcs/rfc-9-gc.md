@@ -2002,10 +2002,10 @@ with backoff while the mark remains, not only at the next restart; before each
 retry it runs `Claim` again, so a copy accepted meanwhile drains as a held
 namespace. An unread namespace waits: the node retries its
 `Claim` as for any unread namespace ([RFC 23 §2.2](rfc-23-control-plane.md#2.2%20Start%20and%20stop) step 5), draining ones
-included. Every v1.1 namespace has its `NS‖ns‖claim` record, written unclaimed
+included. Every v1.0 namespace has its `NS‖ns‖claim` record, written unclaimed
 in its creation transaction if absent, and keeps it until its records' final
-deletion below, so a draining v1.1 namespace is never refused at start as a
-pre-claim v1.0 one ([RFC 23 §3.3](rfc-23-control-plane.md#3.3%20Stores%20and%20namespaces)).
+deletion below, so a draining v1.0 namespace is never refused at start as a
+pre-claim v1.0-rc one ([RFC 23 §3.3](rfc-23-control-plane.md#3.3%20Stores%20and%20namespaces)).
 
 > ponytail: a failed `Forget` retries with uncapped backoff and no health
 > condition reports a stuck drain. Cap it and add a condition when a stuck

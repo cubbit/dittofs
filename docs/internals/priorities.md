@@ -97,7 +97,7 @@ A section with no issue to anchor it has no examples yet.
 
 Several rules refer to it, so it is spelled out here. FSLogix profile and Office containers on an
 SMB share whose data stays in the journal on the node's local disk. Offload to S3 (the syncer, the
-carver, cache eviction) is not part of it in v1.0:
+carver, cache eviction) is not part of it:
 
 - **Clients:** Windows over SMB. Any other SMB client counts too, a Linux CIFS mount included.
   NFS is not involved.
@@ -195,7 +195,7 @@ Any one of these:
    known way to exploit it.
 4. **Audit and umbrella issues**: a list of findings or a tracker with sub-issues. Each finding
    filed as its own issue is placed on its own.
-5. **The S3 offload**, which the first use case does not use in v1.0: objects on the remote that
+5. **The S3 offload**, which the first use case does not use: objects on the remote that
    are never reclaimed, and uploads that stop without anything reporting it.
 
 ### P3 — Low

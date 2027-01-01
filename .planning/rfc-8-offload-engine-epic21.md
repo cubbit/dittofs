@@ -94,7 +94,7 @@ suite run; the with-and-without-transforms rows; the system scenarios and the re
   passes the syncer that pool's size, the RFC 3 plan's §6.1 row on it.
 - Spreading connections across the store's addresses: RFC 3 §9 defers it until a measurement asks
   for it (D3).
-- The decoder's CPU token: only GC's verification would pass one, so nothing passes it in v1.1 (D5;
+- The decoder's CPU token: only GC's verification would pass one, so nothing passes it until GC lands (D5;
   the RFC 4 plan's §6.1 row deferring it to RFC 9).
 - Building the components' sections, collectors, recorders, health sources, alert expressions,
   `Salvage`, `MaterialInUse` and `Deps.Destroyed`'s notice: the RFC 3 plan's epics 5 and 8, the RFC 4
@@ -146,7 +146,7 @@ cited by number and title and not copied.
 | rule 3, **Observability follows RFC 25** | T21.6, T21.7 | the components' series registered on the node's registry, per-flow queue gauges by share under §2.5's worst-n rule through `shareGaugeSpec`, `health_conditions` exported, alerts on conditions (§7); no new engine series |
 | rule 4, **Profiling** | all | every node test runs under `internal/prof`'s goroutine and descriptor checks; T21.5's stop test fails on a client, flow or provider loop left open; no allocation assertion, since nothing here is per operation |
 | rule 5, **Public interface and internals** ([`CLAUDE.md`, "Verifying a change"](../CLAUDE.md#verifying-a-change)) | all | each value is asserted where it is consumed: a setting at the component's `Apply` or its built config, a client's limit in the `ClientConfig` the client is built from, a condition at the evaluator's `Conditions`, a series in a scrape of the node's registry, an alert's names in that same scrape |
-| rule 6, **Known failures shrink** | T21.8 to T21.12 | `integration` and `e2e` keep no known list, so their rows land green; T21.9's option names v1.0 rows that are green already, which gain a second run, and #5757's four, which must pass there (none is listed in its known file) |
+| rule 6, **Known failures shrink** | T21.8 to T21.12 | `integration` and `e2e` keep no known list, so their rows land green; T21.9's option names v1.0-rc rows that are green already, which gain a second run, and #5757's four, which must pass there (none is listed in its known file) |
 | rule 7, **v2 ignores v1, and the engine imports only what RFC 0 §1.2 allows** ([RFC 0 §1.2](../docs/internals/rfcs/rfc-0-data-lifecycle.md)) | T21.2, T21.3, T21.4 | implementations (`pkg/remote/s3`, `pkg/remote/codec`, `pkg/syncer/pool`, `pkg/transform/chain`, `keys/provider`) are imported by `internal/node` and `internal/node/content` only; `internal/node`'s arch test gains a planted fixture refusing `pkg/remote/memory` in production code; no engine package changes its imports |
 | rule 8, **Real dependencies for properties of those dependencies** ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T21.3, T21.8, T21.10, T21.11, T21.12 | LocalStack over HTTPS for remote semantics (`LOCALSTACK_HTTPS_ENDPOINT`, a skip naming it otherwise, never counted), `s3fault` on the client's transport in-process, the LocalStack container paused for an outage under a real `dfs`; `kvstore` over Badger under `t.TempDir()`, the memory KV and FoundationDB where it runs for the key records; the real journal on a real directory for the system scenarios |
 | rule 9, **Code comment conventions** ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T21.1, T21.2, T21.4, T21.6 | RFC 24 §6.2's two `decision:`s and two `ponytail:`s at the token (T21.4); this epic's own markers, each named in §4; epic 16's D8 `ponytail:` on `uploadWorkers` withdrawn with the constant, and its D7 `decision:` on `Target`'s default withdrawn when `Target`'s section registers (T21.1); the RFC 23 plan's `ponytail:` on every share naming the in-memory store withdrawn (T21.2) |
@@ -276,7 +276,7 @@ epic's code must honour them.
   The module is already a dependency, and its `Acquire` grants in arrival order, which R19 rests on
   (from memory; its documentation states it). The size is a pure function, `tokens(n int) int64 {
   return max(1, 3*n/4) }`, applied once at `New` to `runtime.GOMAXPROCS(0)`. The decoder's token has
-  no v1.1 caller (only GC's verification would pass one), so nothing passes it (R20). RFC 24 §6.2's
+  no caller until GC lands (only GC's verification would pass one), so nothing passes it (R20). RFC 24 §6.2's
   two `decision:`s and two `ponytail:`s at the site. Prior art: Go's `x/sync/semaphore` (from
   memory).
 - **D6, the syncer's fixed inputs are computed once, in two constructors a content test can call.**
@@ -455,7 +455,7 @@ docs/internals/rfcs/rfc-0-data-lifecycle.md  T21.4's pull request: §10.2's rest
     frozen set (§9 point 2).
   - `docs/guide/configuration.md`: the engine's keys with their scope and class.
   - The syncer's two counts registered only under the offload flag, off by default (user decision
-    2026-12-10: users run v1.0 only until the flag), withdrawing the `decision:` at `SyncerSections`
+    2026-12-10: users run v1.0-rc only until the flag), withdrawing the `decision:` at `SyncerSections`
     and `TestAppendixBSyncerSections`' check that `newTable` holds neither key.
   - `engine.Deps.Offload` (epic 16's T16.1) set from the same offload flag: with it on,
     `content.Compose` composes `Carver`, `Chain` and `Puts` into `engine.Deps`; with it off, none,
@@ -752,7 +752,7 @@ docs/internals/rfcs/rfc-0-data-lifecycle.md  T21.4's pull request: §10.2's rest
     this epic's D11 compose the syncer on every engine already), and
     nothing without them. `New` applies it with epic 16's `ungatedDefaults` before a test's own
     options; `offloadDefaults` never sets `Gates`, so applied after `ungatedDefaults` it cannot undo
-    `WithoutGates()`. No v1.0 file or build tag changes, and the `engine-conformance` cell runs as it
+    `WithoutGates()`. No v1.0-rc file or build tag changes, and the `engine-conformance` cell runs as it
     does today. From here `engine-offload/ungated` (epic 16's T16.6) composes offload too, so R42 is
     fully proven from this subtask on.
   - `engine-offload`'s own `cmd` stays as epic 12 defines it, `-tags=engine_offload` over
@@ -761,14 +761,14 @@ docs/internals/rfcs/rfc-0-data-lifecycle.md  T21.4's pull request: §10.2's rest
     `engine-offload/v1rows`, with its own `cmd`:
     `go test -race -tags=engine_conformance,engine_offload -run='^(TestSuite|TestSuiteOnFile|TestContentSuiteOverTheJournal|TestRFC8A_StableWriteLazyExistence|TestRFC8A_SyncBeforeExistence|TestRFC8A_OverwriteWaitsForExistence|TestRFC8A_GroupCommit|TestRFC8_WriteStagesTheClocksTime|TestRFC8A_RetryLaterAtTheShareLimit|TestRFC8A_CloneRetryLaterAtTheDestinationLimit|TestRFC8A_CloneResumedAtAFullLimit|TestRFC8B_SharedJournalRetryLaterAtTheLimit)$'
     -skip='^TestContentSuiteOverTheJournal$/^ACopyAnswersTheVerifierFromBeforeItsFirstChunk$'
-    -timeout=30m ./pkg/engine/conformance/... ./internal/vfs/integration/...`. Those are v1.0's read
+    -timeout=30m ./pkg/engine/conformance/... ./internal/vfs/integration/...`. Those are v1.0-rc's read
     and write rows (the filesystem's suites over the engine, `TestSuite` and `TestSuiteOnFile`, the
     Content suite over the real journal, and the write and commit rows of `rfc8_a_test.go`,
     `rfc8_commit_test.go` and `rfc8_write_test.go`) and #5757's four. The `-skip` leaves out
     `known.yaml`'s `wontfix` skip, which would otherwise be graded an unexpected skip. An option keeps
     the suite's `known:` (the registry fills an option's unset fields from its suite), so it grades
     against `offload-known.yaml`, none of whose entries names a test it runs: every row it names must
-    pass. It runs v1.0's read and write rows a second time, with compression and encryption over
+    pass. It runs v1.0-rc's read and write rows a second time, with compression and encryption over
     `keystest`'s provider (epic 12's D9). A renamed row would drop out of the `-run` silently, so
     T21.9's pull request checks that each listed name exists (`go test -list` over both packages
     under the option's tags).

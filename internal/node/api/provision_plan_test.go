@@ -477,13 +477,13 @@ func TestPlanRemovesANamespacesDroppedSetting(t *testing.T) {
 }
 
 // A plan creates a file's namespace on a node that makes no namespace keys,
-// with no Keys or with the v1.0 Keys, which composes no remote store, and
+// with no Keys or with Keys that compose no remote store, and
 // commits it. While the node makes keys, a remote store composed, the
 // namespace is refused unavailable, for good and so not retryable, naming
 // it, with no record committed; a malformed namespace there is refused
 // invalid, its own checks first. No plan reaches a bucket. A plan that
-// commits a namespace with no keys, refuses on a v1.0 node, or masks an
-// invalid item, fails here.
+// commits a namespace with no keys, refuses on a node with no remote
+// store, or masks an invalid item, fails here.
 func TestPlanRefusesANamespaceWhileKeysAreMade(t *testing.T) {
 	makes := func(t *testing.T) *content.Keys {
 		return &content.Keys{KeysObjects: func(context.Context, [16]byte, string) (keyprov.ControlStore, error) {
@@ -502,7 +502,7 @@ func TestPlanRefusesANamespaceWhileKeysAreMade(t *testing.T) {
 		reason string // empty: the plan creates and commits ns1
 	}{
 		{"no Keys", func(*testing.T) *content.Keys { return nil }, planFile, ""},
-		{"the v1.0 Keys", func(*testing.T) *content.Keys { return &content.Keys{} }, planFile, ""},
+		{"Keys with no remote store", func(*testing.T) *content.Keys { return &content.Keys{} }, planFile, ""},
 		{"keys made", makes, planFile, "unavailable"},
 		{"a malformed namespace, keys made", makes, malformed, "invalid"},
 	} {

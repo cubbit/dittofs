@@ -703,8 +703,15 @@ there, so final tags live on `main` and `main` stays an ancestor of `develop`. A
 candidate is tagged on `develop` alone and leaves `main` where it is:
 
 ```bash
-scripts/release.sh 0.38.0          # on an up-to-date develop
+scripts/release.sh 1.0.0-rc2       # on an up-to-date develop
 ```
+
+**Versions.** v1.0, the first release of the v2 line, ships SMB and offload, because a v1.0
+without them would break the workflows users run on 0.x today. It is not full parity with 0.x:
+deduplication (RFC 8 §6.5) and share snapshots (milestone `v1.1`) come later. Any number of release candidates may come
+before a release: `vX.Y.Z-rc1`, `vX.Y.Z-rc2` and so on, each tagged on `develop`. Until the final
+`vX.Y.Z`, only release candidates are released. A release's work is its GitHub milestone (`v1.0`,
+`v1.1`, …); the `v1.0-rc` milestone holds what the first release candidates shipped.
 
 A hotfix patches the release `main` holds, the newest final release, and is made on `main`, not
 through `develop`. An older line, such as v0.37 once a later release is out, is not supported:

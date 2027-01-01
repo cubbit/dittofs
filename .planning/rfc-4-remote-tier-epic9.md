@@ -38,7 +38,7 @@ there too; §7.5's benchmarks run after every merge; and the decoders' fuzz targ
 **At the end of the epic:**
 
 - `dt run remote-service`, with one service's `DITTOFS_TEST_S3_*` variables set, runs the
-  capability check and every §7.1 row v1.1 holds against that service, in a disposable namespace
+  capability check and every §7.1 row v1.0 holds against that service, in a disposable namespace
   of a bucket the runner names, and a fresh bucket per row that needs a bucket setting; without
   the variables it refuses to start, naming them.
 - A header-rewriting fault reaches a service that validates SigV4, because the transport signs the
@@ -74,7 +74,7 @@ for `FuzzContentRange` and `FuzzHeader`, beside T6.3's `FuzzGet` line; RFC 4 §7
 - **Every `Recheck` row and half:** the §6.1 ledger row owned by RFC 9.
 - **A backup location's rows, the object-lock lab rows of §7.4 and their release check:** the
   §6.1 ledger row owned by RFC 26, which this epic's pull request extends to name the lab rows and
-  the release check. No v1.1 release offers an immutable location.
+  the release check. No v1.0 release offers an immutable location.
 - **§7.1's first §4.10 row on a service:** E8 builds both rows in `internal/node/content`. The
   first is a table test of a function and reaches no service, so it has nothing to move. The
   second runs on LocalStack; T9.3 moves it onto the target, with a store count that follows it.
@@ -133,7 +133,7 @@ tests can cite them.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R1 | Each production service Appendix B measures passes the capability check and §7.1, as far as v1.1 holds it, in a disposable namespace, with a fresh bucket for each row that needs a bucket setting | test row | RFC 4 §7.4 | T9.1, T9.2, T9.3, T9.6 |
+| R1 | Each production service Appendix B measures passes the capability check and §7.1, as far as v1.0 holds it, in a disposable namespace, with a fresh bucket for each row that needs a bucket setting | test row | RFC 4 §7.4 | T9.1, T9.2, T9.3, T9.6 |
 | R2 | Until the nightly run holds credentials for a service, the production row runs by hand, so it guards no change meanwhile; the remote tier is under test against a local emulator and at least one real service, the schedule half waiting for those credentials | invariant | RFC 4 §7.4; RFC index, "What must not stand in" | T9.3 |
 | R3 | A §7.1 row on a bucket setting the local emulator cannot hold runs against a fresh bucket of a production service, with the setting applied for real | MUST | RFC 4 §7.2, §7.4 | T9.1, T9.5 |
 | R4 | A real-bucket row never pretends a setting or a storage class: a setting the service does not hold is recorded and its row skips, and re-signing a rewritten request changes only what the service authenticates, never an answer in its place | MUST NOT | RFC 4 §7.2 | T9.2, T9.5 |
@@ -675,12 +675,12 @@ requests (D3), the leftover-bucket sweep (D10) and the steady-load row's planted
    so either is one more run with its own variables; MinIO also runs in a container, with no
    credential to hold. Whether to measure them is the user's call: the ledger row this epic's pull
    request adds.
-4. **No service is supported in v1.1 without CI credentials.** RFC 4 §7.4 supports a service once
+4. **No service is supported in v1.0 without CI credentials.** RFC 4 §7.4 supports a service once
    it passes the nightly row, and the nightly row waits for the ledger row on CI credentials, whose
    owner is `unowned`. Until someone provides one credential per service allowed to create and
    delete buckets, or a pool of fresh buckets, as CI secrets, T9.6's columns record runs by hand
    and mark nothing supported. Either the credentials are provided, or §7.4 is amended to let a
-   recorded run by hand support a service for v1.1; this epic does neither, and the pull request
+   recorded run by hand support a service for v1.0; this epic does neither, and the pull request
    asks.
 5. **LocalStack's keep-alive behaviour under steady load is unmeasured.** If LocalStack closes a
    connection after every reply, the main row passes by the service's closes alone; the planted

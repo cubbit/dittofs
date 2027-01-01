@@ -24,7 +24,7 @@ the carver, chunk and block identity, and the block assembler. Its status is `dr
 
 **Tracks:** A, B and C (§3.4).
 **Programme:** [#5488](https://github.com/cubbit/dittofs/issues/5488), "offload: RFC 2–5 and the
-engine's offload part", release v1.1; roadmap epic [#3618](https://github.com/cubbit/dittofs/issues/3618).
+engine's offload part", release v1.0; roadmap epic [#3618](https://github.com/cubbit/dittofs/issues/3618).
 It builds on the journal-only engine, #3119's stage 3
 ([`rfc-8-journal-only-engine-plan.md`](rfc-8-journal-only-engine-plan.md)), and on the journal
 ([`rfc-1-journal-plan.md`](rfc-1-journal-plan.md)). Composing the carver into the engine and the
@@ -67,7 +67,7 @@ name carries a version, and v2 neither reads nor migrates anything v1 wrote. No 
 code.
 **Inputs settled with the user (Step 0):** the RFC path; v1 and its deletion; the related RFCs as
 constraints only; the branch, `develop`; the programme #5488; no dashboards; the output path; the
-whole RFC planned; the package path and the deferral of what has no caller in v1.1. **Defaults used:** none beyond those. Epic issues are not created before this
+whole RFC planned; the package path and the deferral of what has no caller in v1.0. **Defaults used:** none beyond those. Epic issues are not created before this
 plan merges; epic 2 needs none (§1.4).
 
 ---
@@ -385,7 +385,7 @@ and S3 are two of them; S2 is its own.
 | S3 (external) | E6 | the composed pipeline the sweep runs through; it waits on the journal plan's epic 9b (#3379) |
 
 **Release gate.** Epic 6 lands before the release writes content: RFC 2 §3.6 makes a later change
-of the default a migration. The programme holds it as a v1.1 release gate in #5488.
+of the default a migration. The programme holds it as a v1.0 release gate in #5488.
 
 ### 3.4 Splitting the work
 
@@ -445,7 +445,7 @@ pkg/carver/*/testdata/         E2: golden vectors; E3 to E5: fuzz seeds
   from the engine's clock (RFC 2 §5.4). The journal's offer carries versions and no time
   (`journal.Offer` on `feat/storage-v2`); its one age is per file, the oldest dirty write
   `Handle.DirtyFiles` yields. Deriving a chunk's age
-  is the RFC 8 offload plan's Carve state (its epic 15), and the fold only takes it: in v1.1 each
+  is the RFC 8 offload plan's Carve state (its epic 15), and the fold only takes it: in v1.0 each
   chunk's age is its file's oldest dirty write, never younger than the truth, so A3's ceiling
   holds and a short block may go out earlier than needed. The `ponytail:` for it goes where the
   Carve state assigns the age, and a time per extent is a ledger row (§6.1). The fold also takes
@@ -707,7 +707,7 @@ nightly; RFC 2's suites paragraph names each new suite.
 | The namespace keys: the chunk-ID key drawn for every namespace and never rotated (RFC 2 §4.1), the chunking key drawn only for an encrypting one, refused by fingerprint and never rotated with the data keys (RFC 2 §6, C10's namespace half) (§1.3, D4) | the key table and namespace keys are RFC 5's; the carver takes keys as inputs | RFC 5 | its namespace keys land |
 | C8 and C11: the nonce drawn from a cryptographic source, the name minted once with its put intent, a plan refused under another namespace's key (RFC 2 §4.2, §4.3; §9's consumer row) (D9) | the intent step is the pipeline's (RFC 8 §6.6), over `kvstore`'s built `Intend` (`pkg/metadata/kvstore/offload.go:69`) | RFC 8 offload plan, epic 15 | its Intent state lands |
 | The block-target key in RFC 13's table and RFC 13 §9's "§6 block target range" row (RFC 2 §5.2; epic 5 keeps the constructor's refusal as a defence) | the block target is a remote-store setting (RFC 13's scope table) | RFC 4 plan, epic 7 | its remote-store settings land |
-| The dedup lookup and the adopted disposition, with §5.7's two rows that need it, and §4.3's matching rules (D3; RFC 2 §5.1 as amended) | no caller in v1.1: deduplication is off in the first release, and RFC 8 §6.5 leaves re-adding it to a later RFC | unowned | deduplication is re-added, post-v1 |
+| The dedup lookup and the adopted disposition, with §5.7's two rows that need it, and §4.3's matching rules (D3; RFC 2 §5.1 as amended) | no caller in v1.0: deduplication is off in the first release, and RFC 8 §6.5 leaves re-adding it to a later RFC | unowned | deduplication is re-added, post-v1 |
 | RFC 2 §6's keyed PRF upgrade of the keyed gear table (§4.3) | the RFC's `ponytail:` | unowned | a deployment must hide which files it holds from a bucket reader |
 | Setting each chunk's all-zero flag from the bytes `emit` hands over, and the consumer check that a chunk with any non-zero byte is never flagged: a wrong flag makes it a zero ref that no block stores (D3; §1.5 rule 5) | the caller holds the bytes; the assembler never sees them (RFC 2 §5.5) | RFC 8 offload plan, epic 15 | its Carve state lands |
 | A time per extent for each chunk's age, in place of its file's oldest dirty write, and removing the Carve state's `ponytail:` (RFC 2 §5.1, §5.4; D3, §4.3) | the journal reports one age per file and none per extent; the file's age is never younger than the truth, so A3 holds | the journal plan ([`rfc-1-journal-plan.md`](rfc-1-journal-plan.md)), which has no epic for it yet | short blocks put before their age ceiling show up as a measured cost in put count |

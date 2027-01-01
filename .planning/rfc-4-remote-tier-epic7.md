@@ -421,7 +421,7 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
 
   The constructor resolves every combination of the closed sets into arrays indexed by each
   value's position, so a call indexes and adds (RFC 25 §2.9): for `remote_requests_total` the
-  seven v1.1 `op`s (E4's six and E5's `health`) by `ok`, the five sentinels other than `denied`,
+  seven v1.0 `op`s (E4's six and E5's `health`) by `ok`, the five sentinels other than `denied`,
   `local`, and `denied` with each of its three causes and with none, under which a denial naming no
   cause in the set counts, so no denied call goes uncounted. A binding's `remote_capability` children
   are resolved on its first `Capability` of each feature, not at `bind`, so a namespace whose open
@@ -489,7 +489,7 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
   when RFC 23 wires the check (§1.2), reaches it the way it reaches the credential check, through a func in its `Deps` that the node
   sets (the API imports nothing of `pkg/remote`, rule 7), with the text as its detail, on the key
   the write set. An exported list of the missing features would pin a signature
-  no v1.1 code calls. The architect pass reached the same. E5's Blocks and open point 1 are amended
+  no v1.0 code calls. The architect pass reached the same. E5's Blocks and open point 1 are amended
   in this pull request to say so. Prior art: none needed.
 - **D12. The v1 keys meet the section; the API's tests keep their own table.**
   `internal/node/api/res_stores.go`'s `storeEndpoint` and `storeCredential` name two keys the

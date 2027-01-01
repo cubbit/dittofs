@@ -1,7 +1,7 @@
 # Epic 1: syncer v2 interfaces
 
 **Sources:** [RFC 3](../docs/internals/rfcs/rfc-3-syncer.md) §1.1, §1.2, §1.3's declarations
-for v1.1 (its table "What lands with its first caller" included), §1.4's dependency set, §2.2's
+for v1.0 (its table "What lands with its first caller" included), §1.4's dependency set, §2.2's
 per-worker inputs, §2.10's two settings, §2.12's metrics, §7.2's "§1.3 RFC 4's errors, as they
 are" row (its import half) and §8.1's "Structure" kind.
 [RFC 0](../docs/internals/rfcs/rfc-0-data-lifecycle.md) §1.2, component autonomy as amended.
@@ -27,7 +27,7 @@ plan, RFC 8 offload plan epics 15, 16, 17 and 20 call `Flow`, and its epic 21 ca
 
 ## 1. Goal
 
-Epic 1 freezes the syncer's surface for v1.1 and the rules that keep it a contract. The root
+Epic 1 freezes the syncer's surface for v1.0 and the rules that keep it a contract. The root
 `pkg/syncer` holds RFC 3 §1.3's contract, written in `pkg/remote`'s types. `pkg/syncer/pool`
 holds the constructor and its configuration, behind stub bodies. A transitive import test and a
 frozen-exports test hold both packages to what was agreed at S1.
@@ -47,7 +47,7 @@ frozen-exports test hold both packages to what was agreed at S1.
 
 ### 1.1 In scope
 
-The declarations of RFC 3 §1.3 for v1.1, `Stats`, `pool.Config`, `pool.Clock` and `pool.New`,
+The declarations of RFC 3 §1.3 for v1.0, `Stats`, `pool.Config`, `pool.Clock` and `pool.New`,
 the refusals `New` and `Register` make, the compile check against RFC 4's codec, and the
 architecture tests.
 
@@ -103,7 +103,7 @@ number and title, not copied.
 | rule 8, real dependencies for properties of those dependencies ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T1.2, T1.4 | The compile check runs against RFC 4's real `codec` package, and the import test against `go list`'s real dependency graph. Nothing here needs a disk, a store or a service |
 | rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T1.3 | The `decision:` marker at `Register`'s refusal of a probe left off (D5). RFC 3's `decision:` notes on §2.4, §2.8 and §2.10's fixed values sit at code E3 to E5 write |
 | rule 10, a test must be able to fail ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | all | Each architecture test runs over a planted `testdata` tree as well as over the real one, and fails on the planted violation. Each refusal test is checked by removing the refusal |
-| rule 11, a symbol is exported only if the RFC's interface uses it | all | The exported surface is RFC 3 §1.3's for v1.1, with the names RFC 3 §1.3 and §2.12 use but leave undefined (D2, D3), plus `pool.New`, `Config` and `Clock`. The frozen-exports test (T1.4) pins it at S1 |
+| rule 11, a symbol is exported only if the RFC's interface uses it | all | The exported surface is RFC 3 §1.3's for v1.0, with the names RFC 3 §1.3 and §2.12 use but leave undefined (D2, D3), plus `pool.New`, `Config` and `Clock`. The frozen-exports test (T1.4) pins it at S1 |
 | rule 12, each subtask creates only what it declares | all | Each type lands with the subtask that names its consumer. The import test lists only packages that exist: `syncertest` joins with E2, `internal/sched` with E3 (D8) |
 
 ## 3. Requirements and invariants
@@ -135,7 +135,7 @@ that subtasks and tests can cite them.
 | R13 | Work reaches the syncer through a flow bound to one store: a call on a flow carries neither a store nor a key | invariant | RFC 3 §1.3 | T1.2 |
 | R14 | `Fetch` and `Prefetch` are separate methods, not one method with a priority parameter | invariant | RFC 3 §1.3 | T1.2 |
 | R15 | A stream is an `iter.Seq2`; leaving the loop is how a caller stops it, and there is no `Close` to forget | invariant | RFC 3 §1.3 | T1.2 |
-| R16 | `ErrDrift` is the syncer's only error value, so v1.1, which defers it, declares none | invariant | RFC 3 §1.3 | T1.2, T1.4 |
+| R16 | `ErrDrift` is the syncer's only error value, so v1.0, which defers it, declares none | invariant | RFC 3 §1.3 | T1.2, T1.4 |
 
 **Configuration**
 
@@ -227,7 +227,7 @@ that subtasks and tests can cite them.
   time. This narrows the plan's D3, which named all three. A later epic that needs wall time adds
   `Now`, which costs no caller anything, since the node's clock and `pkg/sim`'s `TestClock`
   already have it. Prior art: `pkg/engine`'s `Clock` (`pkg/engine/deps.go`).
-- **D7, v1.1 declares nothing that lands later** (R10), against the plan's epic 1 outline (§9).
+- **D7, v1.0 declares nothing that lands later** (R10), against the plan's epic 1 outline (§9).
   Adding each later adds a method to an interface only `pool` implements, which costs no other
   implementation a change.
 - **D8, the import test.** One test in `pkg/syncer` runs `go list -deps` on each production
@@ -367,7 +367,7 @@ pkg/syncer/                     RFC 3's contract
 
 - **Track:** the team. **Depends on:** T1.1, and S1c for `pkg/remote` and the codec.
 - **Covers:** R2, R3, R9, R10, R11, R13, R14, R15, R16.
-- **Deliverables:** `syncer.go`, RFC 3 §1.3's v1.1 surface in `pkg/remote`'s types, each doc
+- **Deliverables:** `syncer.go`, RFC 3 §1.3's v1.0 surface in `pkg/remote`'s types, each doc
   comment naming the RFC 3 section that states its obligations, and D1's refusal convention:
 
   ```go

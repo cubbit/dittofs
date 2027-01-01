@@ -105,7 +105,7 @@ Do all of these first. Each one stops the step rather than letting it create hal
    (`rfc-<n>-epic-<k>`, with `<k>` keeping its letter: `rfc-1-epic-7a`, never the
    unsplit epic's `rfc-1-epic-7`). Subtask issues carry the last two, **not** `epic`. A roadmap epic
    carries `roadmap` and the RFC's label, never `epic` or an epic's label. A release's
-   **milestone issue** (#4053 v1.0, #4980 v1.1, …) carries `milestone` alone, and the
+   **milestone issue** (#4053 v1.0-rc, #4980 v1.0, …) carries `milestone` alone, and the
    roadmap epics due in that release are its sub-issues. A deferral
    ledger row's issue carries `deferred` and the RFC's label. Check with
    `gh label list -R "$R" --search rfc-<n>` (and `--search deferred`) and create what is missing:
@@ -146,7 +146,7 @@ split across releases.
   --label milestone --milestone <milestone> --json number,title`. Exactly one → attach the
   roadmap epic under it as a sub-issue (6.5); none or several → stop and ask.
 - Title `roadmap <milestone>: RFC <n> — <RFC title>`, the title as the RFC's `#` heading
-  writes it (`roadmap v1.0: RFC 17 — the filesystem service (VFS)`). One RFC per roadmap
+  writes it (`roadmap v1.0: RFC 22 — SMB`). One RFC per roadmap
   epic.
 - The milestone: ask the user, never guess.
 - Body, and nothing more:

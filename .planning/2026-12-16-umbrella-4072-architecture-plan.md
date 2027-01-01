@@ -1,4 +1,4 @@
-# Umbrella #4072 (roadmap v1.0: Architecture) Implementation Plan
+# Umbrella #4072 (roadmap v1.0-rc: Architecture) Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -52,7 +52,7 @@ No code. Use `gh`. Read each issue's comments first; post the comment, then chan
   rule for `Now`, and `pkg/metadata/kv` follows it. Close as completed.
 - [ ] **Step 2: #3647.** Already closed by #8347. Nothing to do; confirm it is still closed.
 - [ ] **Step 3: #3503, #3517, #3574.** For each one: post the proposed fix from the design's
-  "Out of v1.0" section as a comment; remove it from #4072's sub-issues
+  "Out of v1.0-rc" section as a comment; remove it from #4072's sub-issues
   (`gh api -X DELETE repos/cubbit/dittofs/issues/4072/sub_issue -f sub_issue_id=<id>`, where the
   id is the issue's REST `id`, not its number); set milestone `vBacklog`.
 - [ ] **Step 4: new bug.** Open it with the `issue-opening` skill: "identity: uid and gid

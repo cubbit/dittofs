@@ -37,7 +37,7 @@ failing-file counts.
 
 **Offload rows' known file (epic 12's D9):** epic 12's rows run in the `engine-offload` suite under
 the `engine_offload` build tag, and their entries live in `test/engine/offload-known.yaml`, not
-`test/engine/known.yaml`, which keeps v1.0's entries. Where this document rewrites or removes the
+`test/engine/known.yaml`, which keeps v1.0-rc's entries. Where this document rewrites or removes the
 `known.yaml` entry of an epic 12 row, read `offload-known.yaml`.
 
 ---
@@ -269,7 +269,7 @@ Enforced elsewhere once this epic lands: R3's "never builds settings" by the com
 `carver.Settings` is sealed and the engine's walk refuses `carve` (T15.5's walk names the import);
 R5's "persists nothing" by `offload/`'s import row, which also refuses `os`, so its only durable
 writes are the store calls of its ports, and its "rebuilt by re-offering" by T15.10's crash legs.
-R29's release by nothing here: `Attempt.Release` does nothing in v1.1 (the RFC 5 plan's epic
+R29's release by nothing here: `Attempt.Release` does nothing in v1.0 (the RFC 5 plan's epic
 3, its D6), so no test can see a missed release; the pin's own half is T15.8's name test, and the
 release's test goes with `Provider.Remove`'s count of open pins, which that decision names. Every
 other row has a test here.
@@ -793,7 +793,7 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
   namespace whose store names no composed configuration, `Pin`, `Current` and `Settings` each
   refused naming it (catches a fallback to another configuration, R65).
 - **Rules:** rule 6, the 41 messages; rule 7, the walk; rule 9, D2's `decision:` at `New`; rule 12, each port with its first caller, D2's members excepted (both superseded: see the as-built note below).
-- **As built (2026-12-23):** offload stays off by default for v1.0, so no node composes the
+- **As built (2026-12-23):** offload stays off by default for v1.0-rc, so no node composes the
   offload path and a refusal at `New` would make every default node compose keys. D2's members
   (`Deps.Carver`, `Deps.Chain`, `Deps.Puts`, their refusal at `New` and its table), `Content`
   embedding `offload.Store`, and R12's record of the namespace and settings with its read-back
@@ -869,7 +869,7 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
   on that side, of the ref it partly replaces, so two runs never take one neighbour, and never
   where a key-budget end would fall inside the widened bytes. The pass asks the store's
   `CoveringRecords`, a lookup of its own, so the read path's `Covering` returns exactly develop's
-  spans (user decision 2026-12-25: v1.0 stays exact). In it a carved span, and each hidden
+  spans (user decision 2026-12-25: v1.0-rc stays exact). In it a carved span, and each hidden
   ref, is one stored record's: two records of one chunk that adjoin, as a clone's batches leave,
   are two spans; a span whose first ref goes on in the record the span before it ended in says so
   in `Continues`, so one ref under overwrite records of several versions (which never merge, RFC 6
