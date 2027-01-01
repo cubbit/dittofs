@@ -1635,8 +1635,8 @@ Each half runs its own scheduler over its own pool:
   flow, that share's journal — and no other flow's work is refused because of
   it, speculation evicted for demand aside.
 - **A waiting transfer leaves its queue when its `ctx` ends**, and a transfer to
-  an unhealthy direction of a store never enters one, save a close's refetch cut from a fetch
-  whose get was in the store ([§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work)) *(amended 2026-12-30)*.
+  an unhealthy direction of a store never enters one, save the rest of a call a close cut,
+  once served ([§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work)) *(amended 2027-01-01)*.
 
 A *round* gives one turn to each store with work waiting in the class, and each
 store's turn to one of its flows in turn. A transfer at the head of its flow's queue is therefore dispatched within
