@@ -1535,6 +1535,11 @@ func (f *Fixture) startOrErr() error {
 	if f.compose != nil {
 		f.svc = f.compose(f, e)
 		sink, order = f.svc, f.svc.Admission
+		// The compose reads the shares back from the store, which records
+		// no remote store: they name the fixture's again.
+		if f.Share.Store == 0 && f.Second.Store == 0 {
+			f.Share.Store, f.Second.Store = f.remote.store, f.remote.store
+		}
 	}
 	applied := Settings
 	if f.engine != nil {

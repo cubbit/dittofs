@@ -173,11 +173,8 @@ func NewPuts(t testing.TB, st *metadata.Store, ns entity.NamespaceID, o PutsOpti
 		return c
 	}
 	ownChain, otherChain := newChain(own, p.Keys), newChain(nil, otherKeys)
-	newCodec := func(w *memory.Wrapper, c transform.Chain) *codec.Store {
-		return codecOver(t, w, ns, c, p.settings)
-	}
 	hdr := headerCap(t)
-	sy := newSyncer(t, p.settings, max(ownChain.MaxDecodeLen(p.settings.Max()), otherChain.MaxDecodeLen(p.settings.Max())))
+	sy := newSyncer(t, int64(p.settings.Max()), int64(max(ownChain.MaxDecodeLen(p.settings.Max()), otherChain.MaxDecodeLen(p.settings.Max()))))
 	t.Cleanup(func() {
 		if err := sy.Close(); err != nil {
 			t.Errorf("puts: syncer Close: %v", err)
@@ -186,7 +183,8 @@ func NewPuts(t testing.TB, st *metadata.Store, ns entity.NamespaceID, o PutsOpti
 
 	p.Remote = memory.Wrap(memory.New(time.Now, remote.ChecksumCRC32C))
 	p.OtherSide = memory.Wrap(memory.New(time.Now, remote.ChecksumCRC32C))
-	ownCodec, otherCodec := newCodec(p.Remote, ownChain), newCodec(p.OtherSide, otherChain)
+	ownCodec := codecOver(t, p.Remote, ns, ownChain, p.settings, noRecorder{})
+	otherCodec := codecOver(t, p.OtherSide, ns, otherChain, p.settings, noRecorder{})
 	probes := syncerc.Probes{PutProbe: true, GetProbe: true}
 	if p.store, err = sy.Register("own", ownCodec, syncerc.ProbeKey{}, probes); err != nil {
 		t.Fatalf("puts: register the namespace's store: %v", err)

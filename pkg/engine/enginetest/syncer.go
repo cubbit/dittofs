@@ -2,6 +2,7 @@ package enginetest
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"slices"
 	"sync"
@@ -31,22 +32,30 @@ const remoteStore = "remote"
 // it through the codec, with the flows that process's engine opened.
 type remoteSide struct {
 	w     *memory.Wrapper
+	rec   Recorder        // what every process's codec recorded
 	store syncerc.StoreID // as the first process's syncer registered it, the ID every share names
 	sy    syncerc.Syncer  // the running process's; nil while none runs
+	codec *codec.Store    // the running process's codec over w
+	chain transform.Chain // the codec's chain
 
 	mu    sync.Mutex
-	flows map[syncerc.StoreID]syncerc.Flow // the last flow the running engine opened on each store
+	open  syncerc.Syncer                   // sy, read by OpenFlow; nil once the process's syncer closed
+	flows map[syncerc.StoreID]syncerc.Flow // the first flow the running engine opened on each store
 }
 
-// OpenFlow opens the flow on the running syncer and keeps it by store, so
-// FlowHealth reads the flow the engine holds. It answers what the syncer
-// answered.
+// OpenFlow opens the flow on the running syncer and keeps the first on each
+// store, the first share's, which every start attaches first, so FlowHealth
+// reads a flow the engine holds. It answers what the syncer answered, and
+// refuses once the process's syncer closed, as a closed syncer does.
 func (r *remoteSide) OpenFlow(store syncerc.StoreID, background bool) (syncerc.Flow, error) {
-	f, err := r.sy.OpenFlow(store, background)
-	if err == nil {
-		r.mu.Lock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.open == nil {
+		return nil, fmt.Errorf("enginetest: the process's syncer is closed: %w", remote.ErrInvalid)
+	}
+	f, err := r.open.OpenFlow(store, background)
+	if _, kept := r.flows[store]; err == nil && !kept {
 		r.flows[store] = f
-		r.mu.Unlock()
 	}
 	return f, err
 }
@@ -56,6 +65,11 @@ func (r *remoteSide) OpenFlow(store syncerc.StoreID, background bool) (syncerc.F
 // store every fixture share names, and the offload wiring's carver, chain and
 // puts. A row that did not ask runs the engine with offload off, as a
 // default node does, and composes none of it.
+//
+// decision: offload is on only in a fixture that asks for the syncer, not in
+// every engine the fixture builds, so every other row runs the engine a
+// default node runs, offload off and no store named. Compose it for every
+// engine once offload is on by default.
 //
 // ponytail: the store's codec serves the first share's namespace alone, so a
 // share of another namespace names a store whose codec would refuse its
@@ -78,10 +92,11 @@ func (f *Fixture) composeSyncer(ctx context.Context, d *engine.Deps) {
 	if err != nil {
 		f.t.Fatalf("fixture: chain: %v", err)
 	}
-	sy := newSyncer(f.t, settings, c.MaxDecodeLen(settings.Max()))
-	id, err := sy.Register(remoteStore, codecOver(f.t, f.remote.w, f.Share.Namespace, c, settings),
-		syncerc.ProbeKey{}, syncerc.Probes{PutProbe: true, GetProbe: true})
+	sy := newSyncer(f.t, int64(settings.Max()), int64(c.MaxDecodeLen(settings.Max())))
+	cs := codecOver(f.t, f.remote.w, f.Share.Namespace, c, settings, &f.remote.rec)
+	id, err := sy.Register(remoteStore, cs, syncerc.ProbeKey{}, syncerc.Probes{PutProbe: true, GetProbe: true})
 	if err != nil {
+		_ = sy.Close()
 		f.t.Fatalf("fixture: register the remote store: %v", err)
 	}
 	switch {
@@ -91,8 +106,10 @@ func (f *Fixture) composeSyncer(ctx context.Context, d *engine.Deps) {
 	case id != f.remote.store:
 		f.t.Fatalf("fixture: the remote store registered as %v, the shares name %v", id, f.remote.store)
 	}
-	f.remote.sy = sy
-	f.remote.flows = map[syncerc.StoreID]syncerc.Flow{}
+	f.remote.sy, f.remote.codec, f.remote.chain = sy, cs, c
+	f.remote.mu.Lock()
+	f.remote.open, f.remote.flows = sy, map[syncerc.StoreID]syncerc.Flow{}
+	f.remote.mu.Unlock()
 	d.Offload = true
 	d.Syncer = &f.remote
 	d.Carver, d.Chain, d.Puts = f.Offload.Carver, f.Offload.Chain, f.Offload.Puts
@@ -104,6 +121,9 @@ func (f *Fixture) closeSyncer() {
 	if f.remote.sy == nil {
 		return
 	}
+	f.remote.mu.Lock()
+	f.remote.open = nil
+	f.remote.mu.Unlock()
 	if err := f.remote.sy.Close(); err != nil {
 		f.t.Errorf("fixture: syncer Close: %v", err)
 	}
@@ -120,13 +140,30 @@ func (f *Fixture) OpenFlows() int {
 	return len(f.remote.sy.Stats().Fetch.Flows)
 }
 
-// newSyncer is RFC 3's syncer on the host's clock for chunks cut under s,
-// decoded to at most maxDecodeLen, with one worker per half.
-func newSyncer(t testing.TB, s carverc.Settings, maxDecodeLen int) syncerc.Syncer {
+// syncerFloor is the least chunk Max the syncer sizes its buffers by, 1 MiB
+// (pool.Config's Max).
+const syncerFloor = 1 << 20
+
+// NewSyncer is RFC 3's syncer on the host's clock with no store registered,
+// closed when the test ends.
+func NewSyncer(t testing.TB) syncerc.Syncer {
+	t.Helper()
+	sy := newSyncer(t, syncerFloor, syncerFloor)
+	t.Cleanup(func() {
+		if err := sy.Close(); err != nil {
+			t.Errorf("enginetest: syncer Close: %v", err)
+		}
+	})
+	return sy
+}
+
+// newSyncer is RFC 3's syncer on the host's clock for chunks of at most max
+// bytes, decoded to at most maxDecodeLen, with one worker per half.
+func newSyncer(t testing.TB, max, maxDecodeLen int64) syncerc.Syncer {
 	t.Helper()
 	sy, err := pool.New(pool.Config{
 		UploadWorkers: 1, FetchWorkers: 1,
-		Max: int64(s.Max()), MaxDecodeLen: int64(maxDecodeLen), HeaderCap: headerCap(t),
+		Max: max, MaxDecodeLen: maxDecodeLen, HeaderCap: headerCap(t),
 		BlockTarget: carverc.MaxBlockTarget, MaxChunks: blockChunks,
 		Clock: hostClock{time.Now()}, Logger: slog.New(slog.DiscardHandler),
 	})
@@ -147,8 +184,8 @@ func headerCap(t testing.TB) int64 {
 }
 
 // codecOver is RFC 4's codec over w for namespace ns under chain c, its
-// chunks named and checked under s.
-func codecOver(t testing.TB, w *memory.Wrapper, ns entity.NamespaceID, c transform.Chain, s carverc.Settings) *codec.Store {
+// chunks named and checked under s, recording into rec.
+func codecOver(t testing.TB, w *memory.Wrapper, ns entity.NamespaceID, c transform.Chain, s carverc.Settings, rec codec.Recorder) *codec.Store {
 	t.Helper()
 	cs, err := codec.New(w, codec.Config{
 		Namespace: ns, Chain: c,
@@ -161,9 +198,48 @@ func codecOver(t testing.TB, w *memory.Wrapper, ns entity.NamespaceID, c transfo
 			return remote.Name(carve.BlockName(ns, nonce, chainID, h))
 		},
 		MaxChunk: s.Max(), Version: putsFormat,
-	}, codec.Deps{Logger: slog.New(slog.DiscardHandler), Recorder: noRecorder{}, CPU: freeCPU{}})
+	}, codec.Deps{Logger: slog.New(slog.DiscardHandler), Recorder: rec, CPU: freeCPU{}})
 	if err != nil {
 		t.Fatalf("enginetest: codec: %v", err)
 	}
 	return cs
+}
+
+// Recorder is what the codec under a WithSyncer fixture's syncer recorded,
+// RFC 4's outputs, read after the fact, across every process the fixture ran.
+//
+// ponytail: it keeps the verification failures alone. Keep the other counts
+// once a row reads them.
+type Recorder struct {
+	mu           sync.Mutex
+	verifyFailed []string
+}
+
+func (*Recorder) Verified(int)                         {}
+func (*Recorder) MeasuringPass()                       {}
+func (*Recorder) Took(remote.Direction, time.Duration) {}
+
+// VerifyFailed keeps the kind of a read that failed verification.
+func (r *Recorder) VerifyFailed(kind string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.verifyFailed = append(r.verifyFailed, kind)
+}
+
+// VerifyFailures is the kind of each read that failed verification, in the
+// order the codec recorded them: hash, name, version or malformed.
+func (r *Recorder) VerifyFailures() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.verifyFailed)
+}
+
+// Recorder is what the codec under the fixture's syncer recorded. It refuses
+// by name in a fixture that did not ask for the syncer.
+func (f *Fixture) Recorder() *Recorder {
+	f.t.Helper()
+	if f.remote.w == nil {
+		f.t.Fatal(refuse("the codec's recorder"))
+	}
+	return &f.remote.rec
 }

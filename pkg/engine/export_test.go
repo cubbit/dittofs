@@ -19,9 +19,10 @@ import (
 	"github.com/cubbit/dittofs/pkg/workqueue"
 )
 
-// SetFlowForTest opens carved reads of share s on flow f, as offload's attach
-// will once it opens the share's flow. It sets the binding in place, so call
-// it after the share's last Bind and before its reads: a rebind drops it.
+// SetFlowForTest opens carved reads of share s on flow f, as attach does with
+// offload on. It sets the binding in place, so call it after the share's last
+// Bind and before its reads: a rebind drops it. With offload off the engine
+// never closes f.
 func (e *Engine) SetFlowForTest(s entity.ShareID, f syncer.Flow) {
 	e.table()[s].flow = f
 }

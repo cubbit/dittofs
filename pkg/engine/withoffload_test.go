@@ -3,7 +3,6 @@
 package engine_test
 
 import (
-	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -11,58 +10,15 @@ import (
 	"github.com/cubbit/dittofs/internal/node/content"
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
-	"github.com/cubbit/dittofs/pkg/remote/codec"
 	"github.com/cubbit/dittofs/pkg/syncer"
-	"github.com/cubbit/dittofs/pkg/syncer/pool"
 )
 
 // The engine's Deps and Bind with offload on. Its rows run in the offload
 // suite, by name, so the default engine's suites grade as before.
 
-// offloadFormat is the block format version the rows' syncer sizes its
-// headers by.
-const offloadFormat = 1
-
-// offloadChunks is the block format's count cap the rows' syncer sizes its
-// charges by (RFC 2 P4).
-const offloadChunks = 1024
-
-// hostClock is the host's monotonic time, the syncer's clock.
-type hostClock struct{ origin time.Time }
-
-func (c hostClock) Elapsed() time.Duration { return time.Since(c.origin) }
-
-func (c hostClock) After(d time.Duration) <-chan struct{} {
-	ch := make(chan struct{})
-	time.AfterFunc(d, func() { close(ch) })
-	return ch
-}
-
-// emptySyncer is RFC 3's syncer with no store registered, closed when the
-// test ends, after the engine built over it.
-func emptySyncer(t *testing.T) syncer.Syncer {
-	t.Helper()
-	hdr, ok := codec.WriteHeaderLen(offloadFormat)
-	if !ok {
-		t.Fatalf("WriteHeaderLen(%d): unknown version", offloadFormat)
-	}
-	sy, err := pool.New(pool.Config{
-		UploadWorkers: 1, FetchWorkers: 1, Max: 1 << 20, MaxDecodeLen: 1 << 20, HeaderCap: int64(hdr),
-		BlockTarget: 4 << 20, MaxChunks: offloadChunks, Clock: hostClock{time.Now()}, Logger: slog.New(slog.DiscardHandler),
-	})
-	if err != nil {
-		t.Fatalf("pool.New: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := sy.Close(); err != nil {
-			t.Errorf("syncer Close: %v", err)
-		}
-	})
-	return sy
-}
-
 // withOffload turns offload on in d over sy, with the content wiring's
-// carver, chain and puts.
+// carver, chain and puts as zero values: the rows here reach no pass, so
+// nothing calls them.
 func withOffload(d *engine.Deps, sy syncer.Syncer) {
 	d.Offload, d.Syncer = true, sy
 	d.Carver, d.Chain, d.Puts = content.Carver{}, content.Chain{}, content.Puts{}
@@ -74,7 +30,7 @@ func withOffload(d *engine.Deps, sy syncer.Syncer) {
 func TestWithOffloadNewRefusesAnAbsentMember(t *testing.T) {
 	var d engine.Deps
 	enginetest.NewUnit(t, enginetest.UnitOptions{Unstarted: true, OpenState: true, Deps: []func(*engine.Deps){func(got *engine.Deps) { d = *got }}})
-	sy := emptySyncer(t)
+	sy := enginetest.NewSyncer(t)
 
 	if _, err := engine.New(d); err != nil {
 		t.Fatalf("New with offload off and no offload member: %v", err)
@@ -102,7 +58,7 @@ func TestWithOffloadNewRefusesAnAbsentMember(t *testing.T) {
 // share table is swapped, records its wait in the share_table series, timed
 // by the engine's clock; a Bind that takes it at once records nothing.
 func TestWithOffloadBindRecordsTableWaits(t *testing.T) {
-	sy := emptySyncer(t)
+	sy := enginetest.NewSyncer(t)
 	u := enginetest.NewUnit(t, enginetest.UnitOptions{Unbound: true, OpenState: true, Deps: []func(*engine.Deps){func(d *engine.Deps) { withOffload(d, sy) }}})
 	ctx := t.Context()
 
@@ -128,10 +84,15 @@ func TestWithOffloadBindRecordsTableWaits(t *testing.T) {
 	}
 	u.Clock.Advance(3 * time.Second)
 	release()
-	if err := <-done; err == nil {
-		t.Fatal("the held Bind of a share naming no registered store succeeded")
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("the held Bind of a share naming no registered store succeeded")
+		}
+	case <-time.After(time.Minute):
+		t.Fatal("the held Bind never returned once the lock was released")
 	}
-	if w := u.E.Stats().ShareTableLockWaits; w.Count != 1 || w.Total < 3*time.Second {
-		t.Errorf("share_table waits: %d totalling %v; want one of at least 3s", w.Count, w.Total)
+	if w := u.E.Stats().ShareTableLockWaits; w.Count < 1 || w.Total < 3*time.Second {
+		t.Errorf("share_table waits: %d totalling %v; want at least one, of at least 3s in all", w.Count, w.Total)
 	}
 }

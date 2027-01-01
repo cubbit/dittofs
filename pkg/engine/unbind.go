@@ -165,12 +165,19 @@ func (e *Engine) Drop(ctx context.Context, id entity.ShareID, tag journal.ShareT
 
 	// After the Forget, so a Drop retried after a failed Forget still holds
 	// the flow, and closes it once.
-	if b.flow != nil {
-		if err := closeFlow(id, b.flow); err != nil {
+	//
+	// decision: a flow whose Close fails is let go all the same, and the Drop
+	// fails, so the node retries it, and the retry closes no flow again: the
+	// syncer refuses a Close only of a flow already closed, or once it is
+	// closed itself, and a retried Close would fail every time. Keep the flow
+	// for the retry if a syncer can fail a Close that a retry would pass.
+	if e.d.Offload && b.flow != nil {
+		err := closeFlow(id, b.flow)
+		b.flow = nil
+
+		if err != nil {
 			return err
 		}
-
-		b.flow = nil
 	}
 
 	runAll(e.discard(b))

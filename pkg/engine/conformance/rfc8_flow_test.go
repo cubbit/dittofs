@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/syncer"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
@@ -86,8 +87,8 @@ func TestRFC8_StartRefusesAStoreTheSyncerLacks(t *testing.T) {
 			}
 
 			err := f.RestartAllAnsweringStart(func() { f.Second.Store = c.store })
-			if !namesShare(err, f.Second.ID) {
-				t.Fatalf("Start with the second share's store %d = %v, want a refusal naming share %v", c.store, err, f.Second.ID)
+			if !namesShare(err, f.Second.ID) || !errors.Is(err, vfserr.ErrInvalid) {
+				t.Fatalf("Start with the second share's store %d = %v, want ErrInvalid naming share %v", c.store, err, f.Second.ID)
 			}
 			if n := f.OpenFlows(); n != 0 {
 				t.Errorf("flows open after the refused Start: %d, want 0", n)
@@ -104,10 +105,12 @@ func TestRFC8_FailedBindClosesItsFlow(t *testing.T) {
 	// Of the Bind's writes only its limit write sets a key of the share: the
 	// incarnation raise sets its shard's.
 	f.FailUpdatesSetting(func(key []byte) bool { return bytes.Contains(key, f.Second.ID[:]) })
-	if err := f.E.Bind(t.Context(), f.Second); err == nil {
-		t.Fatal("Bind succeeded with its limit write failing")
-	}
+	err := f.E.Bind(t.Context(), f.Second)
 	f.FailUpdatesSetting(nil)
+	// The engine names the store's error in its own, not wrapped.
+	if err == nil || !strings.Contains(err.Error(), enginetest.ErrMatchedUpdate.Error()) {
+		t.Fatalf("Bind with its limit write failing = %v, want the write's %q", err, enginetest.ErrMatchedUpdate)
+	}
 
 	if n := f.OpenFlows(); n != 1 {
 		t.Errorf("flows open after the failed Bind: %d, want 1, the first share's", n)
@@ -115,8 +118,9 @@ func TestRFC8_FailedBindClosesItsFlow(t *testing.T) {
 }
 
 // Drop closes the share's flow only once its tag's Forget returned: a Drop
-// whose Forget fails leaves the flow open, the retried Drop closes it, and a
-// Drop after that closes nothing again (RFC 8 §2.3).
+// whose Forget fails leaves the flow open, and the retried Drop closes it. A
+// Drop after that answers nil too, which a second Close of the flow, refused
+// by the syncer, would fail (RFC 8 §2.3).
 func TestRFC8_DropClosesTheFlowAfterForget(t *testing.T) {
 	f := offloadFixture(t)
 	ctx := t.Context()

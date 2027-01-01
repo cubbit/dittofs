@@ -267,7 +267,7 @@ func (e *Engine) openJournal(
 		// unlike one refused for its settings (RFC 8 §12.1).
 		flow, err := e.openFlow(s)
 		if err != nil {
-			return opened{}, fmt.Errorf("engine: start: %w", err)
+			return opened{}, err
 		}
 
 		if flow != nil {
