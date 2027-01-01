@@ -58,6 +58,42 @@ func noWaiters(t *testing.T, s syncer.Syncer) {
 	}
 }
 
+// One block's name on two stores is two fetches: a demand on each at once
+// makes a get on each, and neither joins the other's (a fetch keyed by the
+// name alone serves one store's reader from the other store's get).
+func TestCallsOfOneNameOnTwoStoresShareNoFetch(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e := newFetchEnv(t, 2)
+		name, cs, _ := e.putBlock(t, 1)
+		e.faults(t).Link(linkCall, 0)
+		other := registerStore(t, e.s, "b", e.codec)
+		g := openFlow(t, e.s, other)
+		for i, ch := range []<-chan result{
+			fetchAsync(e.f.Fetch(t.Context(), name, nil, nil)),
+			fetchAsync(g.Fetch(t.Context(), name, nil, nil)),
+		} {
+			select {
+			case res := <-ch:
+				if len(res.errs) != 0 || !sameChunks(res.cs, cs) {
+					t.Errorf("caller %d yielded %x and %v, want every chunk and no error", i, hashes(res.cs), res.errs)
+				}
+			case <-time.After(joinBackstop):
+				t.Fatalf("caller %d has not returned within %v", i, joinBackstop)
+			}
+		}
+		if got := gets(e.mem); len(got) != 2 {
+			t.Errorf("%d gets reached the stores for one name on two of them, want 2: one each", len(got))
+		}
+		for _, id := range []syncer.StoreID{e.id, other} {
+			if ss := storeStats(t, e.s, id, pool.FetchHalf); ss.Joined != 0 {
+				t.Errorf("Joined = %d on store %d, want 0", ss.Joined, id)
+			}
+		}
+		noWaiters(t, e.s)
+	})
+}
+
 // Eight concurrent calls of one chunk, the engine reading eight offsets in
 // it, ask the same chunk range and make one get, each yielded the chunk once;
 // the seven that joined are counted joined, and are the flow's waiters while

@@ -408,8 +408,8 @@ func (h *half) admitLocked(cl *call) error {
 // closed flow or syncer, or in an unhealthy direction with its Flow.Health
 // error, counting the refusal. The caller holds the lock.
 //
-// decision: a served call, a close's refetch cut from a get in the store,
-// passes an unhealthy direction: it replaces a get the store was already
+// decision: a served call, the rest of a call a close cut from a get in the
+// store, passes an unhealthy direction: it replaces a get the store was already
 // serving, which a turn of health does not cancel (RFC 3 §2.8, §4.3), so
 // the turn does not refuse it either, at admission or at its dispatch, where
 // a flight such a refetch joined goes on for every caller attached, since

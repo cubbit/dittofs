@@ -121,7 +121,8 @@ type caller struct {
 	// fetch again: its call fetches the rest of its run again, on its own
 	// when alone, and past its queue's length and the waiter bound when past
 	// (see fetch); served, that the flight it was cut from had its get in
-	// the store, so the call also passes an unhealthy direction (see gate).
+	// the store, or an earlier close served the call, so the call also
+	// passes an unhealthy direction (see gate).
 	again, alone, past, served bool
 }
 

@@ -381,7 +381,7 @@ the counters T5.5 keeps as E3's D11 does.
   shared probe calls, ignores the shared result and gets no own probe until a pass of the shared
   probe or of a check pair lifts the pause, or throttled hand-ons span the failure window, the
   checks rotating onto it meanwhile, so, those shapes aside, the gap lasts as long as the confirmed outage (an
-  exception to R10 and R14, bounded by the outage save those shapes, accepted by the user on 2026-12-21). Prior art: none found for sharing a probe across tenants.
+  exception to R10 and R14, bounded by the outage, accepted by the user on 2026-12-21). Prior art: none found for sharing a probe across tenants.
 - **D4, a probe's bound is the first-byte bound, 10 s.** RFC 3 §2.8 bounds a probe "like any
   call" and gives it no value of its own, and a probe is one request whose answer is its first
   byte. Both read one row of `fixed.go`, which T5.2 adds if E4 has not, so the two cannot drift.

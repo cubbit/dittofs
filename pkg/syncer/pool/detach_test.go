@@ -1287,17 +1287,18 @@ func TestARefetchCutAgainFromAQueuedFetchKeepsItsPass(t *testing.T) {
 		}
 		synctest.Wait()
 		aGoOn()
+		synctest.Wait()
 		want := make([][32]byte, len(ranges))
 		for i, cr := range ranges {
 			want[i] = cr.Hash
 		}
-		if res := <-joiner; len(res.errs) != 0 || !slices.Equal(hashes(res.cs), want) {
+		if res := ready(t, joiner, "B's caller"); len(res.errs) != 0 || !slices.Equal(hashes(res.cs), want) {
 			t.Errorf("B's caller yielded %x and %v once flows A and C closed, the second in a turned direction, want the block's %d chunks %x in order and no error", hashes(res.cs), res.errs, chunks, want)
 		}
-		if res := <-starter; len(res.errs) != 0 || !slices.Equal(hashes(res.cs), want) {
+		if res := ready(t, starter, "A's caller"); len(res.errs) != 0 || !slices.Equal(hashes(res.cs), want) {
 			t.Errorf("A's caller yielded %x and %v, want the block's chunks and no error", hashes(res.cs), res.errs)
 		}
-		<-queued // refused by its own flow's close: not this row's
+		ready(t, queued, "C's caller") // refused by its own flow's close: not this row's
 		closedCuts(t, r, b, 2)
 		noWaiters(t, r.s)
 	})

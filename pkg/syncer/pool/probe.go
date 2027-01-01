@@ -139,14 +139,13 @@ func (g *group) ask() {
 // While paused, a store its window tripped, other than the called one,
 // ignores the shared result and gets no own probe until a pass of the shared
 // probe or of a check pair lifts the pause, after which its own probes
-// re-admit it, so, those shapes aside, the gap lasts as long as the
+// re-admit it, so, those two cases aside, the gap lasts as long as the
 // confirmed outage, or until throttled rounds lift the pause. Revisit if
 // confirmed outages are seen to delay a re-admission past its backoff, by
 // letting own probes through at the cap. A failure no check confirms, while
 // no member is sound to check it, does not pause them: on a key whose every
-// store is tripped by its window, an
-// outage costs failing own probes, each pushing the store's next one a backoff
-// later. Throttled hand-ons, of the shared probe or of a check, lift the
+// store is tripped by its window, an outage costs failing own probes, each
+// pushing the store's next one a backoff later. Throttled hand-ons, of the shared probe or of a check, lift the
 // pause once they span failureWindow with no pass, unconfirmed failure or
 // confirmed one between them, whatever rounds that prove nothing come in
 // between: a throttled answer says nothing of the key, so holding the pause
