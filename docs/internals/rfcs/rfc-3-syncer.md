@@ -1397,8 +1397,7 @@ each direction on its own:
   keep failing cannot confirm every failure. The pause can still last for as
   long as stores keep turning healthy and failing again in step, each
   confirming the other's failure, or as stores keep leaving and registering
-  again during the probes that call them, so those probes deliver no pass
-  and no store is re-admitted;
+  again, so no store is re-admitted *(amended 2027-01-01)*;
 - a probe **MUST** be bounded in time like any call, and one that does not
   return within its bound is a failed probe. A hung probe that left the store
   healthy would keep sending traffic to a dead store;

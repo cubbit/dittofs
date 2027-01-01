@@ -135,16 +135,16 @@ func (g *group) ask() {
 // check, or none to suspect, the next failure lifts the pause. It can still
 // last for as long as stores keep turning healthy and failing again in step
 // (the decision: in checkOf), or as stores keep leaving and registering
-// again during the probes that call them, so those probes deliver no pass
-// and no store is re-admitted.
+// again, so no store is re-admitted.
 // While paused, a store its window tripped, other than the called one,
 // ignores the shared result and gets no own probe until a pass of the shared
 // probe or of a check pair lifts the pause, after which its own probes
-// re-admit it, so the gap lasts as long as the confirmed outage, or until
-// throttled rounds lift the pause. Revisit if confirmed outages are seen to
-// delay a re-admission past its backoff, by letting own probes through at the
-// cap. A failure no check confirms, while no member is sound to check it,
-// does not pause them: on a key whose every store is tripped by its window, an
+// re-admit it, so, those shapes aside, the gap lasts as long as the
+// confirmed outage, or until throttled rounds lift the pause. Revisit if
+// confirmed outages are seen to delay a re-admission past its backoff, by
+// letting own probes through at the cap. A failure no check confirms, while
+// no member is sound to check it, does not pause them: on a key whose every
+// store is tripped by its window, an
 // outage costs failing own probes, each pushing the store's next one a backoff
 // later. Throttled hand-ons, of the shared probe or of a check, lift the
 // pause once they span failureWindow with no pass, unconfirmed failure or
