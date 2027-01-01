@@ -475,7 +475,7 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'RFC 8 section 2.5 metadata reconcile, single node, the leg where a crash with a share unattached after every attached share is visited appends no Reconciled, so the next open owes the reconcile again. Waits on the fixture composing the syncer over the in-memory remote store with the offload pass (epic 16), the block reference records and a journal reopened owing the reconcile (epic 19), which turns it green.'
+  reason: 'RFC 8 section 2.5 metadata reconcile, single node, the leg where a crash with a share unattached after every attached share is visited appends no Reconciled, so the next open owes the reconcile again. Waits on the fixture composing the syncer over the in-memory remote store with the offload pass (epic 16), the block reference records and a journal reopened owing the reconcile (epic 19), which turns it green. Past the syncer it now fails at its own setup: it binds the second share, which its Start refused for a zero tag, and Bind never attaches a share Start refused, so the row is corrected with the leg.'
   issue: '#6315'
 
 - test: TestRFC8A_MetadataReconcile/read-only_mid-reconcile

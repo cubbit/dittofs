@@ -70,7 +70,10 @@ func TestV20OffloadHalf(t *testing.T) {
 		failPuts(t, c.Remote(), remote.ErrDenied)
 		fillDirty(t, c, h)
 		c.Clock.Advance(enginetest.ShareSettings.MaxAge)
-		_ = c.RunPass(bounded(t), c.Share.ID) // denied: its error is the row's input, not its check
+		// denied: its error is the row's input, not its check. Until the
+		// fixture runs a real pass the pass is refused before any put, and
+		// the leg passes on a limit with nothing to free, the store unasked.
+		_ = c.RunPass(bounded(t), c.Share.ID)
 		// A refusal that waits for the share's pass asks the clock for a tenth of
 		// passBound; one answered at once never does.
 		waited := c.Clock.Armed(passBound / 10)

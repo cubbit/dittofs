@@ -85,7 +85,7 @@ func TestWithOffloadBindRecordsTableWaits(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	u.Clock.Advance(3 * time.Second)
+	u.Clock.Advance(tableHeld)
 	release()
 	select {
 	case err := <-done:
@@ -95,7 +95,7 @@ func TestWithOffloadBindRecordsTableWaits(t *testing.T) {
 	case <-time.After(time.Minute):
 		t.Fatal("the held Bind never returned once the lock was released")
 	}
-	if w := u.E.Stats().ShareTableLockWaits; w.Count < 1 || w.Total < 3*time.Second {
-		t.Errorf("share_table waits: %d totalling %v; want at least one, of at least 3s in all", w.Count, w.Total)
+	if w := u.E.Stats().ShareTableLockWaits; w.Count < 1 || w.Total < tableHeld {
+		t.Errorf("share_table waits: %d totalling %v; want at least one, of at least %v in all", w.Count, w.Total, tableHeld)
 	}
 }

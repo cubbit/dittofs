@@ -94,7 +94,7 @@ func TestRFC8_StartRefusesAStoreTheSyncerLacks(t *testing.T) {
 			// The valid share attaches first, its flow opened before its
 			// handle, so the refusal has a flow to undo.
 			if got := f.ShareOpens(f.Share.Tag); got != opens+1 {
-				t.Fatalf("handles the refused Start opened on the valid share: %d, want 1", got-opens)
+				t.Fatalf("handles opened on the valid share by the refused Start: %d, want 1", got-opens)
 			}
 			if n := f.OpenFlows(); n != 0 {
 				t.Errorf("flows open after the refused Start: %d, want 0", n)
@@ -174,6 +174,9 @@ func TestRFC8_CloseClosesEveryFlow(t *testing.T) {
 	t.Cleanup(func() { f.FailForget(nil) })
 	if err := f.E.Drop(ctx, f.Second.ID, f.Second.Tag); err == nil {
 		t.Fatal("Drop with its Forget failing succeeded")
+	}
+	if n := f.OpenFlows(); n != 2 {
+		t.Fatalf("flows open after the Drop whose Forget failed: %d, want 2", n)
 	}
 
 	if err := f.E.Close(ctx); err != nil {

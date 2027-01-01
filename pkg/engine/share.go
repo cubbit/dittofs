@@ -535,9 +535,10 @@ func (e *Engine) attach(ctx context.Context, s Share, vl *versionLimit, raised b
 // wasted on a refused start, or a retry that cannot succeed, is seen to
 // matter.
 //
-// decision: Bind and Start call OpenFlow holding the lifecycle mutex, so it
-// must not block: RFC 3's pool answers at once. Open the flow outside the
-// mutex if a syncer's OpenFlow ever waits.
+// decision: OpenFlow runs outside the table's mutex, but while the share is
+// busy or the start holds every Bind off, so a syncer whose OpenFlow waits
+// delays that Bind or the whole start; RFC 3's pool answers at once. Bound
+// the open if a syncer's OpenFlow ever waits.
 func (e *Engine) openFlow(s Share) (syncer.Flow, error) {
 	if !e.d.Offload {
 		return nil, nil
