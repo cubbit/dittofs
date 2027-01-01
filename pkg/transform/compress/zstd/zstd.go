@@ -20,6 +20,19 @@ import (
 
 const id transform.ID = 0x0001
 
+// The format versions of a body. Encode writes version, and Decode reads it
+// and v1: both are a header and one zstd frame, so one decoder reads either.
+//
+// decision: version 2 is version 1's format under the library's encoders that
+// changed what the best speed writes, so a level of 10 up writes other bodies
+// than version 1 recorded (RFC 5 §5.4). The version enters the chain ID, so
+// the upgrade splits dedup once: a chunk stored under version 1 is stored
+// again under version 2 rather than matched, at every level.
+const (
+	v1      = 1
+	version = 2
+)
+
 // defaultLevel is the level of settings that give none, zstd's own default.
 const defaultLevel = 3
 
@@ -58,7 +71,7 @@ func build(_ context.Context, settings map[string]any, _ keys.Provider) (transfo
 //
 // ponytail: the levels collapse onto the library's four encoder speeds,
 // below 3 the fastest, 3 to 5 the default, 6 to 9 the better and 10 up the
-// best, so two levels of one speed write equal bodies under two chain IDs and
+// best, 18 up included though the library maps those to its ultra speed, so two levels of one speed write equal bodies under two chain IDs and
 // miss dedup across a change between them. An encoder honouring each level
 // replaces it, under a new format version, when the ratio benchmark shows a
 // level an operator asks for compressing no better than its neighbour.
@@ -67,7 +80,9 @@ func speedOf(level int) zstd.EncoderLevel {
 		level = defaultLevel
 	}
 
-	return zstd.EncoderLevelFromZstd(level)
+	// A speed past best, as the library's ultra for 18 up, has no encoder
+	// here, and would write bodies the recorded fixtures never held.
+	return min(zstd.EncoderLevelFromZstd(level), zstd.SpeedBestCompression)
 }
 
 // The codecs are process-wide, since a transform is built per store for its
@@ -122,9 +137,9 @@ func (*zstdT) ID() transform.ID { return id }
 // Version is the format version of every body Encode writes.
 //
 // decision: a library or encoder change that alters one fixture body is a
-// new format version, never a silent change of version 1 (RFC 5 §5.4): the
-// fixture rows fail on it, and the bump keeps decoding version 1.
-func (*zstdT) Version() uint8 { return body.Version }
+// new format version, never a silent change of the current one (RFC 5 §5.4):
+// the fixture rows fail on it, and the bump keeps decoding every older one.
+func (*zstdT) Version() uint8 { return version }
 
 func (*zstdT) Stage() transform.Stage                       { return transform.StageCompress }
 func (*zstdT) Kinds() []string                              { return nil }
@@ -151,12 +166,12 @@ func (*zstdT) LengthOf(int, []keys.MaterialID) (int, bool) { return 0, false }
 // the header, copied into dst only when body.Applies, when declined chunks
 // show in a put profile.
 func (t *zstdT) Encode(_ context.Context, _ entity.NamespaceID, _ []keys.MaterialID, dst []byte, _ [32]byte, plain []byte) (transform.Encoded, error) {
-	b := t.enc.EncodeAll(plain, body.AppendHeader(dst[:0], len(plain)))
+	b := t.enc.EncodeAll(plain, body.AppendHeader(dst[:0], version, len(plain)))
 	if !body.Applies(len(plain), len(b)) {
 		return transform.Encoded{}, nil
 	}
 
-	return transform.Encoded{Body: b, Applied: true, Version: body.Version}, nil
+	return transform.Encoded{Body: b, Applied: true, Version: version}, nil
 }
 
 // Decode checks the header against max and the frame block by block before
@@ -171,7 +186,7 @@ func (t *zstdT) Encode(_ context.Context, _ entity.NamespaceID, _ []keys.Materia
 // allocation per call; size the caller's buffer with that slack when it shows
 // in a read profile.
 func (t *zstdT) Decode(_ context.Context, _ entity.NamespaceID, dst []byte, _ [32]byte, b []byte, max int, _ keys.Provider) ([]byte, error) {
-	n, off, err := body.ParseHeader(b, max)
+	_, n, off, err := body.ParseHeader(b, max, v1, version)
 	if err != nil {
 		return nil, err
 	}

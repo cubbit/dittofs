@@ -101,8 +101,9 @@ func subject() transformtest.Subject {
 	}
 }
 
-// The transform passes RFC 5's transform conformance suite and its v1
-// fixtures, over a provider holding no material. Catches a lossy, unbounded,
+// The transform passes RFC 5's transform conformance suite and its
+// fixtures, v1's decoded and v2's encoded and decoded, over a provider
+// holding no material. Catches a lossy, unbounded,
 // racy or nondeterministic encoder, a foreign error, a transform asking the
 // provider for anything, and an encoder or library change under format
 // version 1.
@@ -188,7 +189,8 @@ func encode(t *testing.T, tr transform.Transform, plain []byte) transform.Encode
 	return enc
 }
 
-// fixtureInput is the input of the v1 fixture case in file name.
+// fixtureInput is the input of the fixture case in file name, of the
+// format version Encode writes.
 func fixtureInput(t *testing.T, name string) []byte {
 	return fixture(t, name).Input
 }
@@ -196,7 +198,7 @@ func fixtureInput(t *testing.T, name string) []byte {
 func fixture(t *testing.T, name string) transformtest.Fixture {
 	t.Helper()
 
-	raw, err := os.ReadFile(filepath.Join("testdata/fixtures/v1", name))
+	raw, err := os.ReadFile(filepath.Join("testdata/fixtures", fmt.Sprintf("v%d", version), name))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,8 +311,8 @@ func TestThroughTheChain(t *testing.T) {
 			t.Errorf("%s: the body opens %x, want the envelope %x", c.name, b[:min(len(b), 4)], want)
 		}
 
-		if len(census) != len(c.ids)/2 || (len(census) == 1 && (census[0].ID != id || census[0].Version != 1)) {
-			t.Errorf("%s: census %+v, want %d entries of ID %#04x, version 1", c.name, census, len(c.ids)/2, id)
+		if len(census) != len(c.ids)/2 || (len(census) == 1 && (census[0].ID != id || census[0].Version != version)) {
+			t.Errorf("%s: census %+v, want %d entries of ID %#04x, version %d", c.name, census, len(c.ids)/2, id, version)
 		}
 
 		out, err := dec.Decode(t.Context(), ns, nil, [32]byte{}, b, testMax, census)

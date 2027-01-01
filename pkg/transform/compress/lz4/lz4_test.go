@@ -175,13 +175,13 @@ func TestHeaderRefused(t *testing.T) {
 	tr := mustBuild(t, map[string]any{})
 	good := encode(t, tr, fixtureInput(t, "text.json")).Body
 
-	n, off, err := body.ParseHeader(good, testMax)
+	_, n, off, err := body.ParseHeader(good, testMax, version)
 	if err != nil {
 		t.Fatalf("ParseHeader of the fixture's body: %v", err)
 	}
 
 	withVersion := func(v byte) []byte { b := bytes.Clone(good); b[0] = v; return b }
-	withLength := func(l int) []byte { return append(body.AppendHeader(nil, l), good[off:]...) }
+	withLength := func(l int) []byte { return append(body.AppendHeader(nil, version, l), good[off:]...) }
 
 	for _, c := range []struct {
 		name string
