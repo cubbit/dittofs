@@ -914,8 +914,9 @@ A transform is compiled in and registers itself at start. It **MUST**:
 7. pass the transform conformance suite ([§8.1](#8.1%20Transform%20conformance)), and ship a fixture: inputs,
    settings, material and the bodies its first version wrote from them. Every
    later build **MUST** decode every fixture body, and **MUST** encode each
-   fixture input to exactly its recorded body; an encoder whose output differs
-   is a new format version of the transform, never a silent change.
+   input of a fixture of the version it writes to exactly its recorded body;
+   an older version's fixtures are decoded only. An encoder whose output
+   differs is a new format version of the transform, never a silent change.
 
 Custom transforms are compiled in. Loading them at run time would put foreign
 code in the data path with nothing to check it before it writes; revisit if an

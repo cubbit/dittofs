@@ -734,10 +734,11 @@ generation counters (from memory). Applies in epic 8.
   connection with a concurrency bound when a cold start or a rotation shows the handshakes in a
   profile. Epic 7.
 - **zstd levels collapse onto the library's encoder speeds.** `ponytail:` `klauspost/compress`
-  maps RFC 5's level range onto four encoder speeds, so two levels may write equal bodies under
-  two chain IDs, which costs nothing but a missed dedup across a level change. Upgrade if the
-  ratio benchmark (RFC 5 §8.3) shows a level the operator asks for compressing no better than
-  its neighbour; a new encoder is a new format version (RFC 5 §5.4). Epic 4.
+  maps RFC 5's level range onto four encoder speeds (levels 18 up capped at its best speed
+  rather than its ultra one), so two levels may write equal bodies under two chain IDs, which
+  costs nothing but a missed dedup across a level change. Upgrade if the ratio benchmark (RFC 5
+  §8.3) shows a level the operator asks for compressing no better than its neighbour; a new
+  encoder is a new format version (RFC 5 §5.4). Epic 4.
 
 ## 5. The epics in detail
 

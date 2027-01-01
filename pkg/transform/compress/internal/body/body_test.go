@@ -11,36 +11,36 @@ import (
 	"github.com/cubbit/dittofs/pkg/transform"
 )
 
-// Version is the format version the tests write, one a compressor reads.
-const Version = 1
-
-// other is a second format version, read alongside Version by a compressor
-// that wrote both.
-const other = 2
+// The format versions the tests write: v1, and v2, which a compressor that
+// wrote both reads alongside it.
+const (
+	v1 = 1
+	v2 = 2
+)
 
 // A length round-trips through the header from 1 up to the largest int,
-// read back at the offset after it with its version; one that is truncated,
-// 11 bytes long, a 10-byte encoding of 2⁶⁴, not minimal, or 0, and a version
-// the caller does not read, are ErrMalformed. Catches a length misread, a
-// version dropped, and a malformed body or a version never written accepted.
+// read back at the offset after it, under any version the caller reads; one
+// that is truncated, 11 bytes long, a 10-byte encoding of 2⁶⁴, not minimal,
+// or 0, and a version the caller does not read, are ErrMalformed. Catches a
+// length misread, and a malformed body or a version never written accepted.
 func TestHeaderLengths(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	for _, v := range []int{1, 127, 128, 1 << 30, math.MaxInt} {
-		h := AppendHeader(nil, Version, v)
-		ver, n, off, err := ParseHeader(append(h, 0xaa), math.MaxInt, Version)
-		if err != nil || ver != Version || n != v || off != len(h) {
-			t.Errorf("ParseHeader of a declared %d = version %d, %d, %d, %v, want %d, %d, %d, nil", v, ver, n, off, err, Version, v, len(h))
+		h := AppendHeader(nil, v1, v)
+		n, off, err := ParseHeader(append(h, 0xaa), math.MaxInt, v1)
+		if err != nil || n != v || off != len(h) {
+			t.Errorf("ParseHeader of a declared %d = %d, %d, %v, want %d, %d, nil", v, n, off, err, v, len(h))
 		}
 	}
 
-	if got, want := AppendHeader([]byte{7}, Version, 300), []byte{7, Version, 0xac, 0x02}; !bytes.Equal(got, want) {
-		t.Errorf("AppendHeader([7], %d, 300) = %x, want %x", Version, got, want)
+	if got, want := AppendHeader([]byte{7}, v1, 300), []byte{7, v1, 0xac, 0x02}; !bytes.Equal(got, want) {
+		t.Errorf("AppendHeader([7], %d, 300) = %x, want %x", v1, got, want)
 	}
 
-	for _, v := range []uint8{Version, other} {
-		if ver, _, _, err := ParseHeader(AppendHeader(nil, v, 1), 1, Version, other); err != nil || ver != v {
-			t.Errorf("ParseHeader of version %d reading %d and %d = version %d, %v, want %d, nil", v, Version, other, ver, err, v)
+	for _, v := range []uint8{v1, v2} {
+		if _, _, err := ParseHeader(AppendHeader(nil, v, 1), 1, v1, v2); err != nil {
+			t.Errorf("ParseHeader of version %d reading %d and %d: %v, want nil", v, v1, v2, err)
 		}
 	}
 
@@ -50,16 +50,16 @@ func TestHeaderLengths(t *testing.T) {
 	}{
 		{"an empty body", nil},
 		{"version 0", []byte{0, 1}},
-		{"version 2, read by no caller here", []byte{other, 1}},
-		{"no length", []byte{Version}},
-		{"a truncated length", []byte{Version, 0x80}},
-		{"an 11-byte length", append(append([]byte{Version}, bytes.Repeat([]byte{0x80}, 10)...), 0x00)},
-		{"a 10-byte encoding of 2⁶⁴", append(append([]byte{Version}, bytes.Repeat([]byte{0x80}, 9)...), 0x02)},
-		{"a non-minimal 0x80 0x00", []byte{Version, 0x80, 0x00}},
-		{"a non-minimal 0x81 0x00", []byte{Version, 0x81, 0x00, 0xaa}},
-		{"a declared 0", []byte{Version, 0x00, 0xaa}},
+		{"version 2, read by no caller here", []byte{v2, 1}},
+		{"no length", []byte{v1}},
+		{"a truncated length", []byte{v1, 0x80}},
+		{"an 11-byte length", append(append([]byte{v1}, bytes.Repeat([]byte{0x80}, 10)...), 0x00)},
+		{"a 10-byte encoding of 2⁶⁴", append(append([]byte{v1}, bytes.Repeat([]byte{0x80}, 9)...), 0x02)},
+		{"a non-minimal 0x80 0x00", []byte{v1, 0x80, 0x00}},
+		{"a non-minimal 0x81 0x00", []byte{v1, 0x81, 0x00, 0xaa}},
+		{"a declared 0", []byte{v1, 0x00, 0xaa}},
 	} {
-		if _, _, _, err := ParseHeader(c.b, math.MaxInt, Version); !errors.Is(err, transform.ErrMalformed) {
+		if _, _, err := ParseHeader(c.b, math.MaxInt, v1); !errors.Is(err, transform.ErrMalformed) {
 			t.Errorf("ParseHeader of %s (%x): got %v, want %v", c.name, c.b, err, transform.ErrMalformed)
 		}
 	}
@@ -82,13 +82,13 @@ func TestHeaderBound(t *testing.T) {
 
 	const max = 1 << 20
 
-	if _, n, _, err := ParseHeader(AppendHeader(nil, Version, max), max, Version); err != nil || n != max {
+	if n, _, err := ParseHeader(AppendHeader(nil, v1, max), max, v1); err != nil || n != max {
 		t.Errorf("ParseHeader of a declared max = %d, %v, want %d, nil", n, err, max)
 	}
 
-	over := AppendHeader(nil, Version, max+1)
-	for _, b := range [][]byte{over, appendUvarint([]byte{Version}, 1<<63), appendUvarint([]byte{Version}, math.MaxUint64)} {
-		if _, _, _, err := ParseHeader(b, max, Version); !errors.Is(err, transform.ErrTooLarge) {
+	over := AppendHeader(nil, v1, max+1)
+	for _, b := range [][]byte{over, appendUvarint([]byte{v1}, 1<<63), appendUvarint([]byte{v1}, math.MaxUint64)} {
+		if _, _, err := ParseHeader(b, max, v1); !errors.Is(err, transform.ErrTooLarge) {
 			t.Errorf("ParseHeader of %x under max %d: got %v, want %v", b, max, err, transform.ErrTooLarge)
 		}
 	}
@@ -107,13 +107,13 @@ func TestAllocsHeaderRefusal(t *testing.T) {
 
 	const max = 1 << 20
 
-	over := AppendHeader(nil, Version, max+1)
+	over := AppendHeader(nil, v1, max+1)
 
 	var before, after runtime.MemStats
 
 	runtime.ReadMemStats(&before)
 	for range 100 {
-		_, _, _, _ = ParseHeader(over, max, Version)
+		_, _, _ = ParseHeader(over, max, v1)
 	}
 	runtime.ReadMemStats(&after)
 

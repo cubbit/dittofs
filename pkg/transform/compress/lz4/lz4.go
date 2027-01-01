@@ -101,7 +101,7 @@ func (lz4T) Encode(_ context.Context, _ entity.NamespaceID, _ []keys.MaterialID,
 // writes past it. Every refusal of the library, and a block decoding to
 // fewer bytes, is transform.ErrMalformed, carrying its error as text alone.
 func (lz4T) Decode(_ context.Context, _ entity.NamespaceID, dst []byte, _ [32]byte, b []byte, max int, _ keys.Provider) ([]byte, error) {
-	_, n, off, err := body.ParseHeader(b, max, version)
+	n, off, err := body.ParseHeader(b, max, version)
 	if err != nil {
 		return nil, err
 	}

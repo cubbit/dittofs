@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -13,6 +14,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/klauspost/compress/zstd"
 
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -103,13 +106,37 @@ func subject() transformtest.Subject {
 
 // The transform passes RFC 5's transform conformance suite and its
 // fixtures, v1's decoded and v2's encoded and decoded, over a provider
-// holding no material. Catches a lossy, unbounded,
-// racy or nondeterministic encoder, a foreign error, a transform asking the
-// provider for anything, and an encoder or library change under format
-// version 1.
+// holding no material. Catches a lossy, unbounded, racy or nondeterministic
+// encoder, a foreign error, a transform asking the provider for anything,
+// and an encoder or library change under the format version Encode writes.
 func TestConformance(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	transformtest.Run(t, subject())
+}
+
+// Every level from −128 to 22 has an encoder, and 18 to 22, which the
+// library maps to a speed past best, encode at best. Catches a level whose
+// speed has no encoder, which panics when the transform is built, and a top
+// level writing bodies no fixture recorded.
+func TestEveryLevelHasAnEncoder(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	const (
+		lowest   = math.MinInt8 // the lowest level one signed byte keys
+		highest  = 22           // the top of zstd's own scale
+		ultraMin = 18           // the lowest level the library maps past best
+	)
+
+	for level := lowest; level <= highest; level++ {
+		s := speedOf(level)
+		if _, ok := encoders[s]; !ok {
+			t.Errorf("speedOf(%d) = %v, which has no encoder", level, s)
+		}
+
+		if level >= ultraMin && s != zstd.SpeedBestCompression {
+			t.Errorf("speedOf(%d) = %v, want %v", level, s, zstd.SpeedBestCompression)
+		}
+	}
 }
 
 // LengthKey is the level as one signed byte, 3's when none is given, the

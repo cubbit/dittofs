@@ -63,7 +63,7 @@ func (c checked) Decode(ctx context.Context, ns entity.NamespaceID, dst []byte, 
 		return out, err
 	}
 
-	if _, n, _, herr := body.ParseHeader(b, max, version); herr != nil || len(out) != n {
+	if n, _, herr := body.ParseHeader(b, max, version); herr != nil || len(out) != n {
 		return nil, fmt.Errorf("decoded %d bytes from a header declaring %d (%v)", len(out), n, herr)
 	}
 

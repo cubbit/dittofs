@@ -26,8 +26,8 @@ const id transform.ID = 0x0001
 // decision: version 2 is version 1's format under the library's encoders that
 // changed what the best speed writes, so a level of 10 up writes other bodies
 // than version 1 recorded (RFC 5 §5.4). The version enters the chain ID, so
-// the upgrade splits dedup once: a chunk stored under version 1 is stored
-// again under version 2 rather than matched, at every level.
+// version 2 bodies get new chain IDs at every level; dedup, once on, splits
+// once across the upgrade.
 const (
 	v1      = 1
 	version = 2
@@ -70,9 +70,10 @@ func build(_ context.Context, settings map[string]any, _ keys.Provider) (transfo
 // own LengthKey, 0x00, since RFC 5 Appendix A keys the level as given.
 //
 // ponytail: the levels collapse onto the library's four encoder speeds,
-// below 3 the fastest, 3 to 5 the default, 6 to 9 the better and 10 up the
-// best, 18 up included though the library maps those to its ultra speed, so two levels of one speed write equal bodies under two chain IDs and
-// miss dedup across a change between them. An encoder honouring each level
+// below 3 the fastest, 3 to 5 the default, 6 to 9 the better and 10 up, the
+// library's ultra for 18 up included, the best, so two levels of one speed
+// write equal bodies under two chain IDs and miss dedup across a change
+// between them. An encoder honouring each level
 // replaces it, under a new format version, when the ratio benchmark shows a
 // level an operator asks for compressing no better than its neighbour.
 func speedOf(level int) zstd.EncoderLevel {
@@ -80,8 +81,7 @@ func speedOf(level int) zstd.EncoderLevel {
 		level = defaultLevel
 	}
 
-	// A speed past best, as the library's ultra for 18 up, has no encoder
-	// here, and would write bodies the recorded fixtures never held.
+	// No speed past best has an encoder here.
 	return min(zstd.EncoderLevelFromZstd(level), zstd.SpeedBestCompression)
 }
 
@@ -186,7 +186,7 @@ func (t *zstdT) Encode(_ context.Context, _ entity.NamespaceID, _ []keys.Materia
 // allocation per call; size the caller's buffer with that slack when it shows
 // in a read profile.
 func (t *zstdT) Decode(_ context.Context, _ entity.NamespaceID, dst []byte, _ [32]byte, b []byte, max int, _ keys.Provider) ([]byte, error) {
-	_, n, off, err := body.ParseHeader(b, max, v1, version)
+	n, off, err := body.ParseHeader(b, max, v1, version)
 	if err != nil {
 		return nil, err
 	}

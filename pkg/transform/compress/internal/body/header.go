@@ -19,35 +19,32 @@ func AppendHeader(dst []byte, v uint8, n int) []byte {
 	return binary.AppendUvarint(append(dst, v), uint64(n))
 }
 
-// ParseHeader reads the header opening b, before anything is allocated: its
-// format version, the declared decompressed length and the offset of what
-// follows the header. A version not among versions, a length that is
+// ParseHeader reads the header opening b, before anything is allocated: the
+// declared decompressed length and the offset of what follows the header. A version not among versions, a length that is
 // truncated, longer than 10 bytes, not minimal, past 2⁶⁴ − 1 or 0 is
 // transform.ErrMalformed, since such a header declares no body the caller
 // reads; a length above max is transform.ErrTooLarge.
 //
-// decision: the caller names the versions it reads and gets back the one
-// found, so each transform decides what it accepts and chooses its decoder by
-// it, while a version it never wrote is refused here, before any length is
-// read.
-func ParseHeader(b []byte, max int, versions ...uint8) (ver uint8, n, off int, err error) {
+// decision: the caller names the versions it reads; any other is refused
+// here, before the length is read.
+func ParseHeader(b []byte, max int, versions ...uint8) (n, off int, err error) {
 	if len(b) == 0 || !slices.Contains(versions, b[0]) {
 		// versions stays out of the message, which would move it to the heap
 		// on every call.
-		return 0, 0, 0, fmt.Errorf("%w: no compressed body of a version this compressor reads", transform.ErrMalformed)
+		return 0, 0, fmt.Errorf("%w: no compressed body of a version this compressor reads", transform.ErrMalformed)
 	}
 
 	v, k := binary.Uvarint(b[1:])
 	switch {
 	case k <= 0:
-		return 0, 0, 0, fmt.Errorf("%w: the declared length is truncated or past 64 bits", transform.ErrMalformed)
+		return 0, 0, fmt.Errorf("%w: the declared length is truncated or past 64 bits", transform.ErrMalformed)
 	case k > 1 && b[k] == 0: // a last byte of 0 adds nothing but length
-		return 0, 0, 0, fmt.Errorf("%w: the declared length is not minimal", transform.ErrMalformed)
+		return 0, 0, fmt.Errorf("%w: the declared length is not minimal", transform.ErrMalformed)
 	case v == 0:
-		return 0, 0, 0, fmt.Errorf("%w: a declared length of 0", transform.ErrMalformed)
+		return 0, 0, fmt.Errorf("%w: a declared length of 0", transform.ErrMalformed)
 	case max < 0 || v > uint64(max):
-		return 0, 0, 0, fmt.Errorf("%w: a declared length of %d, past %d", transform.ErrTooLarge, v, max)
+		return 0, 0, fmt.Errorf("%w: a declared length of %d, past %d", transform.ErrTooLarge, v, max)
 	}
 
-	return b[0], int(v), 1 + k, nil
+	return int(v), 1 + k, nil
 }
