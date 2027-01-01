@@ -190,7 +190,7 @@ cite them. Sections are RFC 3's unless named.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R21 | A chunk is released once every attached caller has moved past it, and nothing is buffered for a caller that is behind | invariant | §4.3; §2.3 | T6.2, T6.5 |
-| R22 | A joined caller that holds another back past the detach bound, 5 s, is detached *(RFC 3 amended 2027-01-01)*: its stream ends with an error saying so, and the transfer fails for no other caller | invariant | §2.4; §2.10, "detach bound"; §4.3; §7.2, "§4.3 joining" | T6.5, T6.6 |
+| R22 | A joined caller that has held its chunk for the detach bound, 5 s, while another caller waits, is detached *(RFC 3 amended 2027-01-01)*: its stream ends with an error saying so, and the transfer fails for no other caller | invariant | §2.4; §2.10, "detach bound"; §4.3; §7.2, "§4.3 joining" | T6.5, T6.6 |
 | R23 | A speculative caller is detached as soon as it is the only one holding a demanded caller back, which it is once it held its chunk past a grace of a second or two while the demand waits *(RFC 3 amended 2026-12-30)* | invariant | §4.3 | T6.5, T6.6 |
 | R24 | Closing the flow that owns a fetch detaches the callers of other flows joined to it, each at the chunk it has reached, and fails none of them but a guess, admitted again as a new guess, a whole-block caller handed chunks before the index was reported, and a caller not yet served cut from a fetch still queued in a turned get direction, refused as that fetch would have been at its dispatch: the refetch of a demand or background caller passes the queue length, the waiter bound (S20 amended) and, once served (its fetch's get was in the store, or an earlier close served the call), a direction turned unhealthy, counts as a joined caller while queued, and is never displaced or evicted, and so does the rest of its call *(RFC 3 amended 2026-12-30)* | invariant | §1.3; §4.3; §7.2, "§4.3 re-home and close" | T6.5, T6.6 |
 | R25 | A detached caller keeps its chunk: its bytes stay valid until its next iteration while the fetch goes on in a fresh buffer, and no buffer is reused under a caller still reading it | invariant | §4.3; §7.2, "§4.3 re-home and close" | T6.1, T6.5, T6.6 |
@@ -804,7 +804,7 @@ pkg/syncer/
 - **Acceptance criteria:** each row as RFC 3 states it, on the clock: one get for N readers at
   different offsets; the others completing when the first of three leaves, all seeing a failure and
   the next demand starting afresh, a speculative fetch promoted, a late join starting a new fetch, a
-  stalled reader detached within the bound; a queued speculative fetch moved to the demanding flow
+  stalled reader detached no later than one watchdog tick past the bound *(RFC 3 amended 2027-01-01)*; a queued speculative fetch moved to the demanding flow
   in the demand class, another flow's callers detached when the owning flow closes, a detached
   caller's bytes unchanged until its next iteration; a demand dispatched ahead of a pool saturated
   with speculation; a cancelled `Prefetch` failing nothing; with a fetch pool of 4, detached buffers

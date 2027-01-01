@@ -136,33 +136,33 @@ func (g *group) ask() {
 // last for as long as stores keep turning healthy and failing again in step
 // (the decision: in checkOf), or as stores keep leaving and registering
 // again, so no store is re-admitted.
-// While paused, a store its window tripped, other than the called one,
-// ignores the shared result and gets no own probe until a pass of the shared
-// probe or of a check pair lifts the pause, after which its own probes
-// re-admit it, so, those two cases aside, the gap lasts as long as the
-// confirmed outage, or until throttled rounds lift the pause. Revisit if
-// confirmed outages are seen to delay a re-admission past its backoff, by
-// letting own probes through at the cap. A failure no check confirms, while
-// no member is sound to check it, does not pause them: on a key whose every
-// store is tripped by its window, an outage costs failing own probes, each
-// pushing the store's next one a backoff later. Throttled hand-ons, of the shared probe or of a check, lift the
-// pause once they span failureWindow with no pass, unconfirmed failure or
-// confirmed one between them, whatever rounds that prove nothing come in
-// between: a throttled answer says nothing of the key, so holding the pause
-// through them would latch, while one throttled answer amid a confirmed
-// outage keeps it, the next confirmed failure starting the count again.
-// Rounds that prove nothing come about when the rotating check lands on
-// stores tripped by their windows, so on a key with about five or more of
-// them two throttled answers 30 s apart can lift the pause mid-outage: own
-// probes then run, at the cost an unconfirmed failure has. A transfer's
-// request is honoured only if none was within the last interval, so a store
-// failing every transfer brings the shared probe forward at most once per
-// interval, not once per failure; a request within it waits unread until the
-// interval ends, so it neither wakes the slot nor is lost, at the cost of one
-// wake at the interval's end per honoured request, and is honoured then even if the store was
-// re-admitted meanwhile. A round so brought forward yields to an own probe
-// already due, one per request and so at most one bound later, so rounds an
-// interval long with a request pending at each end do not starve own probes.
+// While paused, a store its window tripped, other than the called one, ignores
+// the shared result and gets no own probe until a pass of the shared probe or
+// of a check pair lifts the pause, after which its own probes re-admit it, so,
+// those two cases aside, the gap lasts as long as the confirmed outage, or
+// until throttled rounds lift the pause. Revisit if confirmed outages are seen
+// to delay a re-admission past its backoff, by letting own probes through at
+// the cap. A failure no check confirms, while no member is sound to check it,
+// does not pause them: on a key whose every store is tripped by its window, an
+// outage costs failing own probes, each pushing the store's next one a backoff
+// later. Throttled hand-ons, of the shared probe or of a check, lift the pause
+// once they span failureWindow with no pass, unconfirmed failure or confirmed
+// one between them, whatever rounds that prove nothing come in between: a
+// throttled answer says nothing of the key, so holding the pause through them
+// would latch, while one throttled answer amid a confirmed outage keeps it,
+// the next confirmed failure starting the count again. Rounds that prove
+// nothing come about when the rotating check lands on stores tripped by their
+// windows, so on a key with about five or more of them two throttled answers
+// 30 s apart can lift the pause mid-outage: own probes then run, at the cost
+// an unconfirmed failure has. A transfer's request is honoured only if none
+// was within the last interval, so a store failing every transfer brings the
+// shared probe forward at most once per interval, not once per failure; a
+// request within it waits unread until the interval ends, so it neither wakes
+// the slot nor is lost, at the cost of one wake at the interval's end per
+// honoured request, and is honoured then even if the store was re-admitted
+// meanwhile. A round so brought forward yields to an own probe already due,
+// one per request and so at most one bound later, so rounds an interval long
+// with a request pending at each end do not starve own probes.
 //
 // ponytail: own re-admission probes share the group's one slot; K
 // window-tripped stores on one key take about 2·K round trips to re-admit, so

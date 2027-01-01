@@ -1298,7 +1298,9 @@ func TestARefetchCutAgainFromAQueuedFetchKeepsItsPass(t *testing.T) {
 		if res := ready(t, starter, "A's caller"); len(res.errs) != 0 || !slices.Equal(hashes(res.cs), want) {
 			t.Errorf("A's caller yielded %x and %v, want the block's chunks and no error", hashes(res.cs), res.errs)
 		}
-		ready(t, queued, "C's caller") // refused by its own flow's close: not this row's
+		if res := ready(t, queued, "C's caller"); len(res.cs) != 0 || len(res.errs) != 1 {
+			t.Errorf("C's caller yielded %d chunks and %v once its flow closed, want none and one error", len(res.cs), res.errs)
+		}
 		closedCuts(t, r, b, 2)
 		noWaiters(t, r.s)
 	})

@@ -120,9 +120,10 @@ type caller struct {
 	// this caller's to yield (see foreign), or that the caller was cut to
 	// fetch again: its call fetches the rest of its run again, on its own
 	// when alone, and past its queue's length and the waiter bound when past
-	// (see fetch); served, that the flight it was cut from had its get in
-	// the store, or an earlier close served the call, so the call also
-	// passes an unhealthy direction (see gate).
+	// (see fetch); served, set from the call's pass as it attaches, that
+	// the call also passes an unhealthy direction (see gate), and at a cut,
+	// whether this flight had its get in the store, fetch keeping an
+	// earlier pass for the call's rest.
 	again, alone, past, served bool
 }
 

@@ -343,7 +343,8 @@ func TestJoinRowJoining(t *testing.T) {
 				t.Errorf("Detached.Behind = %d a watchdog step past the detach bound, want 1", ss.Detached.Behind)
 			}
 			p.goOn()
-			if res := <-p.stalled; !detachedOnce(res, cs) {
+			synctest.Wait()
+			if res := ready(t, p.stalled, "the stalled caller"); !detachedOnce(res, cs) {
 				t.Errorf("the stalled caller yielded %x and %v, want chunk 0 and one error wrapping remote.ErrTransient", hashes(res.cs), res.errs)
 			}
 			p.cancel()
@@ -500,6 +501,8 @@ func TestJoinRowRehomeAndClose(t *testing.T) {
 					}
 				case res := <-joiner:
 					t.Fatalf("B's caller returned with %x and %v, want it holding chunk %d", hashes(res.cs), res.errs, want)
+				case <-time.After(joinBackstop):
+					t.Fatalf("B's caller holds no chunk after %v, want chunk %d", joinBackstop, want)
 				}
 			}
 			heldAt(0)
