@@ -86,9 +86,15 @@ func TestRFC8_StartRefusesAStoreTheSyncerLacks(t *testing.T) {
 				t.Fatalf("Bind of the second share: %v", err)
 			}
 
+			opens := f.ShareOpens(f.Share.Tag)
 			err := f.RestartAllAnsweringStart(func() { f.Second.Store = c.store })
 			if !namesShare(err, f.Second.ID) || !errors.Is(err, vfserr.ErrInvalid) {
 				t.Fatalf("Start with the second share's store %d = %v, want ErrInvalid naming share %v", c.store, err, f.Second.ID)
+			}
+			// The valid share attaches first, its flow opened before its
+			// handle, so the refusal has a flow to undo.
+			if got := f.ShareOpens(f.Share.Tag); got != opens+1 {
+				t.Fatalf("handles the refused Start opened on the valid share: %d, want 1", got-opens)
 			}
 			if n := f.OpenFlows(); n != 0 {
 				t.Errorf("flows open after the refused Start: %d, want 0", n)
@@ -149,5 +155,31 @@ func TestRFC8_DropClosesTheFlowAfterForget(t *testing.T) {
 		if n := f.OpenFlows(); n != 1 {
 			t.Errorf("flows open after Drop %d: %d, want 1, the first share's", i+1, n)
 		}
+	}
+}
+
+// Close closes every share's flow, a removed share's that a Drop whose
+// Forget failed left open among them, before the syncer closes (RFC 8 §2.5
+// step 4).
+func TestRFC8_CloseClosesEveryFlow(t *testing.T) {
+	f := offloadFixture(t)
+	ctx := t.Context()
+	if err := f.E.Bind(ctx, f.Second); err != nil {
+		t.Fatalf("Bind of the second share: %v", err)
+	}
+	if err := f.E.Unbind(ctx, f.Second.ID, false); err != nil {
+		t.Fatalf("Unbind: %v", err)
+	}
+	f.FailForget(errors.New("forget refused"))
+	t.Cleanup(func() { f.FailForget(nil) })
+	if err := f.E.Drop(ctx, f.Second.ID, f.Second.Tag); err == nil {
+		t.Fatal("Drop with its Forget failing succeeded")
+	}
+
+	if err := f.E.Close(ctx); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if n := f.OpenFlows(); n != 0 {
+		t.Errorf("flows open after Close, the syncer still open: %d, want 0", n)
 	}
 }

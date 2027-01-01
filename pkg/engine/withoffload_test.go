@@ -3,6 +3,7 @@
 package engine_test
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -32,9 +33,11 @@ func TestWithOffloadNewRefusesAnAbsentMember(t *testing.T) {
 	enginetest.NewUnit(t, enginetest.UnitOptions{Unstarted: true, OpenState: true, Deps: []func(*engine.Deps){func(got *engine.Deps) { d = *got }}})
 	sy := enginetest.NewSyncer(t)
 
-	if _, err := engine.New(d); err != nil {
+	e, err := engine.New(d)
+	if err != nil {
 		t.Fatalf("New with offload off and no offload member: %v", err)
 	}
+	t.Cleanup(func() { _ = e.Close(context.Background()) })
 
 	for _, m := range []struct {
 		name  string

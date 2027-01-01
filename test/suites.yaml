@@ -526,7 +526,8 @@ suites:
   # engine-conformance: each fails at the fixture's refusal of a component not composed yet,
   # until the epic its known entry names turns it green. The filesystem service's offload rows
   # run in a second command, picked by name, so its untagged tests run only in unit, and the
-  # engine's own rows with offload on in a third, picked by name too.
+  # engine's own rows with offload on in a third, picked by name too: a tagged test in
+  # pkg/engine or its fixture runs only if its name starts TestWithOffload.
   engine-offload:
     format: go-json
     cmd:

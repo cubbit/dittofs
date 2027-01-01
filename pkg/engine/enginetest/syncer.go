@@ -131,8 +131,18 @@ func (f *Fixture) closeSyncer() {
 	f.remote.mu.Lock()
 	f.remote.sy = nil
 	f.remote.mu.Unlock()
-	if err := sy.Close(); err != nil {
-		f.t.Errorf("fixture: syncer Close: %v", err)
+	// The pool's Close waits for every caller to leave, and a call a fault
+	// holds past the engine's close would hang the row: bound it as the
+	// engine's close is bounded.
+	closed := make(chan error, 1)
+	go func() { closed <- sy.Close() }()
+	select {
+	case err := <-closed:
+		if err != nil {
+			f.t.Errorf("fixture: syncer Close: %v", err)
+		}
+	case <-time.After(closeDeadline):
+		f.t.Errorf("fixture: the syncer's Close did not return within %v", closeDeadline)
 	}
 }
 

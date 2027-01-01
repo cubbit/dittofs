@@ -45,6 +45,9 @@ func TestWithOffloadRecorderNamesAVerifyFailure(t *testing.T) {
 		t.Fatalf("put: %v", err)
 	}
 	ranges, _ := put.Stored()
+	if len(ranges) == 0 {
+		t.Fatal("the put stored no chunk")
+	}
 	f.Remote().Inject(memory.Rule{Op: "get"}, memory.Flip(ranges[0].Range.Off))
 
 	flow := f.remote.flow()

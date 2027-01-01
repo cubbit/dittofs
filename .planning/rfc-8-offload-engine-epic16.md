@@ -505,10 +505,11 @@ test/engine/offload-known.yaml  T16.1, T16.3, T16.6, T16.9, T16.10  messages rew
 - **As built (2027-01-01):** offload stays off by default for v1.0, so `Deps.Offload` gates
   everything this subtask adds: with it off, `New` refuses no offload member, `attach` and `Start`
   open no flow and refuse no share for its `Store`, `Drop` and `Close` close no flow, and Bind's
-  wait for the share table records nothing. `Deps.Syncer` joins `Deps.Carver`, `Deps.Chain` and
-  `Deps.Puts` under the switch (epic 15's T15.5 and T15.6 as-built notes). The node has no offload
-  setting until epic 21's T21.1, so `internal/node` is unchanged: it leaves `Deps.Offload` off and
-  composes no syncer, and T21.1 composes `pool.New` over the stores, sets each `Share.Store` and
+  wait for the share table records nothing (with it on, only Bind's waits are recorded). This change adds `Deps.Syncer`, `Deps.Carver`, `Deps.Chain`
+  and `Deps.Puts`, all under the switch (epic 15's T15.5 and T15.6 as-built notes); the engine
+  reads only `Deps.Syncer` so far, and the pass's subtasks read the other three. The node has no offload
+  setting until epic 21's T21.1, so the node's composition is unchanged, only the content wiring's
+  `Carver` gaining methods: it leaves `Deps.Offload` off and composes no syncer, and T21.1 composes `pool.New` over the stores, sets each `Share.Store` and
   refuses a share with no store. Epic 11's "a share with a zero `Store` binds" still holds with
   offload off; the refusal is tested with it on. D9 holds only for a fixture that asks
   `WithSyncer`, which turns offload on; every other engine the fixture builds runs offload off, as
@@ -517,7 +518,12 @@ test/engine/offload-known.yaml  T16.1, T16.3, T16.6, T16.9, T16.10  messages rew
   `Carver` gains `ChunkID`, `BlockName` and `NewFold` with `Cut`, since `Deps.Carver` is
   `offload.Carver`. The new tests run in `engine-offload`: the fixture's rows under its build tag,
   and the engine's and the fixture's own rows by name, `^TestWithOffload`, in a third command.
-  Bind's share-table wait is recorded with offload on only.
+  A flow whose `Close` fails is let go
+  all the same and the `Drop` fails: the pool refuses a `Close` only of a flow or a syncer already
+  closed, so a retry that closed it again would fail every time. At Start a share's store is
+  checked as its device's shares attach, not for every handed share before the first device
+  opens, so a refusal leaves the earlier devices' incarnation raises raised, as a failed Bind
+  does. Both carry a `decision:` marker.
 
 ### T16.2 The pass registry and the in-flight floor
 

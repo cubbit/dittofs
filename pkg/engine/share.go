@@ -534,6 +534,10 @@ func (e *Engine) attach(ctx context.Context, s Share, vl *versionLimit, raised b
 // Check every handed share's store before the first device opens if a raise
 // wasted on a refused start, or a retry that cannot succeed, is seen to
 // matter.
+//
+// decision: Bind and Start call OpenFlow holding the lifecycle mutex, so it
+// must not block: RFC 3's pool answers at once. Open the flow outside the
+// mutex if a syncer's OpenFlow ever waits.
 func (e *Engine) openFlow(s Share) (syncer.Flow, error) {
 	if !e.d.Offload {
 		return nil, nil

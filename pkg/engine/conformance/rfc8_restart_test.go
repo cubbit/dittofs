@@ -1385,7 +1385,7 @@ func TestRFC8A_UnreadRangeAtStart(t *testing.T) {
 // §2.5 reseed gates offer and eviction.
 func TestRFC8A_ReseedGatesOfferAndEviction(t *testing.T) {
 	t.Run("an unsynced commit record with the journal full", func(t *testing.T) {
-		f := refsFixture(t)
+		f := refsFixture(t, atRowMax())
 		r := f.Remote()
 		const n = 4 * mebi
 		_, a := f.File("a")
