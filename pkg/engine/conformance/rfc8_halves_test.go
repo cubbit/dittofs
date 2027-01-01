@@ -59,13 +59,19 @@ func boundedWrite(t *testing.T, f *enginetest.Fixture, s entity.ShareID, id enti
 	return err
 }
 
+// fillCap is the most a fill writes: twice the row journal's maximum, so a
+// row on the fixture's default journal, whose maximum no fill reaches, fails
+// by name rather than writing until the suite's timeout.
+const fillCap = 2 * rowJournalMax
+
 // fillUntilRefused writes file id of share s a page at a time from off until a
 // write is refused, and answers that refusal and the offset it was refused
-// at; the row fails if nothing refuses within twice the journal's maximum.
+// at; the row fails if nothing refuses within twice the journal's maximum, or
+// within fillCap.
 func fillUntilRefused(t *testing.T, f *enginetest.Fixture, s entity.ShareID, id entity.FileID, off int64) (int64, error) {
 	t.Helper()
 	p := pattern(pageSize, 80)
-	limit := 2 * journalMax(t, f)
+	limit := min(2*journalMax(t, f), fillCap)
 	for ; off < limit; off += pageSize {
 		if err := boundedWrite(t, f, s, id, off, p); err != nil {
 			return off, err

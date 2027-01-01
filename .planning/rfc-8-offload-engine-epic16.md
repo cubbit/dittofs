@@ -502,6 +502,22 @@ test/engine/offload-known.yaml  T16.1, T16.3, T16.6, T16.9, T16.10  messages rew
   a read through the codec's verification failing on a corrupted object, then `Recorder`
   naming that failure (catches a recorder that records nothing). Doubles: RFC 4's in-memory store (kind 2, RFC 4's suite) under its fault wrapper (kind 3).
 - **Rules:** rule 6, the rewrite; rule 7, `pool` imported by the wiring and tests only.
+- **As built (2027-01-01):** offload stays off by default for v1.0, so `Deps.Offload` gates
+  everything this subtask adds: with it off, `New` refuses no offload member, `attach` and `Start`
+  open no flow and refuse no share for its `Store`, `Drop` and `Close` close no flow, and Bind's
+  wait for the share table records nothing. `Deps.Syncer` joins `Deps.Carver`, `Deps.Chain` and
+  `Deps.Puts` under the switch (epic 15's T15.5 and T15.6 as-built notes). The node has no offload
+  setting until epic 21's T21.1, so `internal/node` is unchanged: it leaves `Deps.Offload` off and
+  composes no syncer, and T21.1 composes `pool.New` over the stores, sets each `Share.Store` and
+  refuses a share with no store. Epic 11's "a share with a zero `Store` binds" still holds with
+  offload off; the refusal is tested with it on. D9 holds only for a fixture that asks
+  `WithSyncer`, which turns offload on; every other engine the fixture builds runs offload off, as
+  a default node does. One store is registered, not two, and `RemoteOf` is not added: no row
+  faults a second store yet, so both land with the first that does (rule 12). The content wiring's
+  `Carver` gains `ChunkID`, `BlockName` and `NewFold` with `Cut`, since `Deps.Carver` is
+  `offload.Carver`. The new tests run in `engine-offload`: the fixture's rows under its build tag,
+  and the engine's and the fixture's own rows by name, `^TestWithOffload`, in a third command.
+  Bind's share-table wait is recorded with offload on only.
 
 ### T16.2 The pass registry and the in-flight floor
 
