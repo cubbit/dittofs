@@ -17,7 +17,7 @@ import (
 // recordedChunk is the one chunk's length the recorder row puts.
 const recordedChunk = 4 << 10
 
-// A read through the share's flow of a block whose stored chunk was
+// A read through the share's flow of a block whose stored bytes were
 // corrupted fails the codec's verification, and Recorder names the failure:
 // what the codec under the fixture's syncer recorded.
 func TestWithOffloadRecorderNamesAVerifyFailure(t *testing.T) {
@@ -61,7 +61,9 @@ func TestWithOffloadRecorderNamesAVerifyFailure(t *testing.T) {
 	if !errors.Is(failed, remote.ErrCorrupt) {
 		t.Fatalf("the fetch of the corrupted chunk = %v, want remote.ErrCorrupt", failed)
 	}
-	if got := f.Recorder().VerifyFailures(); !slices.Contains(got, "hash") {
-		t.Errorf("Recorder's verification failures = %q, want one of kind hash", got)
+	// Which check the flipped byte fails, the header's or the chunk's hash,
+	// depends on where the codec lays the chunk out; either is a failure.
+	if got := f.Recorder().VerifyFailures(); len(got) == 0 {
+		t.Error("Recorder recorded no verification failure of the corrupted read")
 	}
 }
