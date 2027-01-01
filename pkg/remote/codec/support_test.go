@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"iter"
 	"log/slog"
@@ -152,22 +153,44 @@ var (
 	zstdWarmErr error
 )
 
+// The warm-up's shape. The zstd library keeps its encoders in a bounded LIFO
+// pool, so encodes in sequence reuse one encoder and leave the rest cold; only
+// more callers than encoders at once reach every one.
+const (
+	warmCallers = 4 // callers per GOMAXPROCS slot, so every slot is taken at once
+	warmRounds  = 2 // encodes per caller, so each encoder runs more than once
+)
+
 // warmZstd fills, once a process, what the process's zstd encoder keeps for
 // good, so a heap watch started after it sees none of it, whatever the host's
 // thread count and the order the tests run in. The encoder holds GOMAXPROCS
-// encoders, taken in turn: its first encode builds every encoder's tables,
-// and each encoder's own first encode adds its history and block buffers, so
-// one encode of a chunk of the chunk maximum runs per encoder.
+// encoders, and each one's first encode adds its history and block buffers,
+// so encodes of a chunk of the chunk maximum run from more callers than
+// encoders at once.
 func warmZstd(t *testing.T) {
 	t.Helper()
 	zstdWarm.Do(func() {
 		pin := newRig(t, []string{zstd}, nil, maxChunk).pin(t)
 		b := compressible(0, 1<<20).Bytes
-		for range runtime.GOMAXPROCS(0) {
-			if _, _, zstdWarmErr = pin.Encode(t.Context(), nil, [32]byte{}, b); zstdWarmErr != nil {
-				return
-			}
+		var (
+			wg   sync.WaitGroup
+			mu   sync.Mutex
+			errs []error
+		)
+		for range warmCallers * runtime.GOMAXPROCS(0) {
+			wg.Go(func() {
+				for range warmRounds {
+					if _, _, err := pin.Encode(t.Context(), nil, [32]byte{}, b); err != nil {
+						mu.Lock()
+						errs = append(errs, err)
+						mu.Unlock()
+						return
+					}
+				}
+			})
 		}
+		wg.Wait()
+		zstdWarmErr = errors.Join(errs...)
 	})
 	if zstdWarmErr != nil {
 		t.Fatalf("warming zstd: %v", zstdWarmErr)

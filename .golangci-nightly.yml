@@ -1238,7 +1238,7 @@ linters:
         source: "^\\s*\\Qb = append(b, envelopeV1, byte(len(ids)))\\E\\s*$"
       - path: "(^|/)\\Qpkg/transform/compress/internal/body/header.go\\E$"
         linters: [gosec]
-        source: "^\\s*\\Qreturn binary.AppendUvarint(append(dst, Version), uint64(n))\\E\\s*$"
+        source: "^\\s*\\Qreturn binary.AppendUvarint(append(dst, v), uint64(n))\\E\\s*$"
       - path: "(^|/)\\Qpkg/transform/compress/internal/body/header.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn int(v), 1 + k, nil\\E\\s*$"

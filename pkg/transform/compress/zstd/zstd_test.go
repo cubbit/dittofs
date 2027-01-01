@@ -3,6 +3,7 @@ package zstd
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,12 +32,20 @@ import (
 // 10,000 inputs quick.
 const testMax = 512 << 10
 
-// TestMain builds every codec and warms each of its slots, which the
-// library hands out in turn, at the chunk maximum, before any test's
+// The warm-up's shape. The library keeps its encoders in a bounded LIFO
+// pool, so calls in sequence reuse one encoder and leave the rest cold; only
+// more callers than encoders at once reach every one.
+const (
+	warmCallers = 4 // callers per GOMAXPROCS slot, so every slot is taken at once
+	warmRounds  = 8 // encodes per caller, so each encoder runs more than once
+)
+
+// TestMain builds every codec and warms each of its slots, by encoding from
+// more callers than slots at once at the chunk maximum, before any test's
 // profile watch takes its heap baseline: the codecs are process-wide and
 // never freed, so a watch whose test first built them would see them as
-// growth. Building and running them must start no goroutine, which no
-// watch could see once they are built, so it is checked here.
+// growth. Building and running them must start no goroutine, which no watch
+// could see once they are built, so it is checked here.
 func TestMain(m *testing.M) {
 	before := runtime.NumGoroutine()
 
@@ -64,13 +74,33 @@ func warm() error {
 			return err
 		}
 
-		for _, in := range ins {
-			for range runtime.GOMAXPROCS(0) {
-				b := e.EncodeAll(in, nil)
-				if _, err := d.DecodeAll(b, make([]byte, 0, len(in)+maxBlock)); err != nil {
-					return err
+		var (
+			wg   sync.WaitGroup
+			mu   sync.Mutex
+			errs []error
+		)
+
+		for range warmCallers * runtime.GOMAXPROCS(0) {
+			wg.Go(func() {
+				for range warmRounds {
+					for _, in := range ins {
+						b := e.EncodeAll(in, nil)
+						if _, err := d.DecodeAll(b, make([]byte, 0, len(in)+maxBlock)); err != nil {
+							mu.Lock()
+							errs = append(errs, err)
+							mu.Unlock()
+
+							return
+						}
+					}
 				}
-			}
+			})
+		}
+
+		wg.Wait()
+
+		if err := errors.Join(errs...); err != nil {
+			return err
 		}
 	}
 
@@ -114,17 +144,20 @@ func TestConformance(t *testing.T) {
 	transformtest.Run(t, subject())
 }
 
-// Every level from −128 to 22 has an encoder, and 18 to 22, which the
-// library maps to a speed past best, encode at best. Catches a level whose
-// speed has no encoder, which panics when the transform is built, and a top
-// level writing bodies no fixture recorded.
+// Every level from −128 to 22 has an encoder, at the speed the format
+// version's fixtures were recorded under: below 3 the fastest, 0 as 3, 3 to
+// 5 the default, 6 to 9 the better, 10 up the best. Catches a level whose
+// speed has no encoder, which panics when the transform is built, and a
+// library release moving any level to another speed, which writes bodies no
+// fixture recorded under the same format version.
 func TestEveryLevelHasAnEncoder(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	const (
-		lowest   = math.MinInt8 // the lowest level one signed byte keys
-		highest  = 22           // the top of zstd's own scale
-		ultraMin = 18           // the lowest level the library maps past best
+		lowest    = math.MinInt8 // the lowest level one signed byte keys
+		highest   = 22           // the top of zstd's own scale
+		betterMin = 6            // the lowest level at the better speed
+		bestMin   = 10           // the lowest level at the best speed
 	)
 
 	for level := lowest; level <= highest; level++ {
@@ -133,8 +166,20 @@ func TestEveryLevelHasAnEncoder(t *testing.T) {
 			t.Errorf("speedOf(%d) = %v, which has no encoder", level, s)
 		}
 
-		if level >= ultraMin && s != zstd.SpeedBestCompression {
-			t.Errorf("speedOf(%d) = %v, want %v", level, s, zstd.SpeedBestCompression)
+		want := zstd.SpeedBestCompression
+		switch {
+		case level == 0:
+			want = zstd.SpeedDefault // level 0 is the default level
+		case level < defaultLevel:
+			want = zstd.SpeedFastest
+		case level < betterMin:
+			want = zstd.SpeedDefault
+		case level < bestMin:
+			want = zstd.SpeedBetterCompression
+		}
+
+		if s != want {
+			t.Errorf("speedOf(%d) = %v, want %v", level, s, want)
 		}
 	}
 }

@@ -822,6 +822,6 @@ func brokenSubjects() []brokenSubject {
 		{"a decoder that stopped decoding the fixture's body", broken(func(f *frame) transform.Transform { return stoppedDecoding{f} }),
 			map[string]string{"fixture-decode": "pad7.json: Decode: transform: malformed body"}},
 		{"a format version with no fixture", broken(func(f *frame) transform.Transform { return version2{f} }),
-			map[string]string{"fixture-current": "no fixture under testdata/fixtures/v2, the format version Encode writes"}},
+			map[string]string{"fixture-current": "no fixture under testdata/fixtures/v2, a format version Encode writes or wrote"}},
 	}
 }

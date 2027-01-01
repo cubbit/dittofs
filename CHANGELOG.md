@@ -14,13 +14,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
-
-- **zstd compression writes format version 2** (klauspost/compress 1.21). It
-  still reads version 1 bodies, and new blocks get new chain IDs. The upgrade
-  is one-way on a store with offload and zstd on: 1.0.0-rc1 reads version 2
-  bodies as corrupt, so do not roll back to rc1 once version 2 blocks exist.
-
 ## [1.0.0-rc1] — 2026-12-28
 
 1.0.0 is a rebuild of DittoFS: a new storage engine, metadata store, NFS server
