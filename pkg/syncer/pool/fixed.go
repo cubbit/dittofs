@@ -17,9 +17,8 @@ const (
 	maxThrottledAttempts = 8
 )
 
-// The detach bound: a caller of a fetch that has not taken the next chunk
-// within it, while another caller of the fetch waits, is detached (RFC 3
-// §4.3, §2.10).
+// The detach bound: a caller of a fetch that has held its chunk for it,
+// another caller of the fetch waiting on it, is detached (RFC 3 §4.3, §2.10).
 const detachBound = 5 * time.Second
 
 // detachedMultiple is the detached-buffer cap, the chunk buffers detached

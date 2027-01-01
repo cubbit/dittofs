@@ -1881,7 +1881,7 @@ func TestStoresInStepDoNotHoldThePause(t *testing.T) {
 	})
 }
 
-// Seven stores under one key, own probes not paused: a and b unhealthy and
+// Seven stores under one key: a and b unhealthy and
 // throttled, c unhealthy and failing, x unhealthy from an outage and sound
 // again, y and z healthy and throttled, h healthy and failing. Each failure
 // of h is checked on the next sound stores, a and b, whose throttled answers

@@ -327,21 +327,25 @@ func TestJoinRowJoining(t *testing.T) {
 			name, cs, _ := e.putBlock(t, 1)
 			e.faults(t).Link(linkCall, 0)
 			p := startPair(t, e.f.Fetch, name)
-			time.Sleep(pool.DetachBound - pool.FloorSlot)
+			// Chunk 0 is handed a Link's wait after the get starts, the
+			// watchdog ticking each second from that start, so the tick at
+			// the bound finds it held just short of it.
+			time.Sleep(pool.DetachBound)
 			synctest.Wait()
 			if ss := e.storeStats(t); ss.Detached.Behind != 0 {
-				t.Fatalf("Detached.Behind = %d a watchdog step short of the detach bound, want 0", ss.Detached.Behind)
+				t.Fatalf("Detached.Behind = %d at the watchdog's step short of the detach bound, want 0", ss.Detached.Behind)
 			}
-			time.Sleep(heldPast - pool.DetachBound + pool.FloorSlot)
+			time.Sleep(pool.FloorSlot)
 			synctest.Wait()
-			if res := ready(t, p.reader, "the reader, past the detach bound"); len(res.errs) != 0 || !sameChunks(res.cs, cs) {
+			if res := ready(t, p.reader, "the reader, a watchdog step past the detach bound"); len(res.errs) != 0 || !sameChunks(res.cs, cs) {
 				t.Errorf("the reader yielded %x and %v, want every chunk and no error", hashes(res.cs), res.errs)
 			}
 			if ss := e.storeStats(t); ss.Detached.Behind != 1 {
-				t.Errorf("Detached.Behind = %d past the detach bound, want 1", ss.Detached.Behind)
+				t.Errorf("Detached.Behind = %d a watchdog step past the detach bound, want 1", ss.Detached.Behind)
 			}
 			p.goOn()
-			if res := <-p.stalled; !detachedOnce(res, cs) {
+			synctest.Wait()
+			if res := ready(t, p.stalled, "the stalled caller"); !detachedOnce(res, cs) {
 				t.Errorf("the stalled caller yielded %x and %v, want chunk 0 and one error wrapping remote.ErrTransient", hashes(res.cs), res.errs)
 			}
 			p.cancel()
@@ -434,13 +438,15 @@ func TestJoinRowRehomeAndClose(t *testing.T) {
 		})
 	})
 
-	// Beyond the row, RFC 3 §4.3's pass for a close's refetch: flow B's
-	// caller of every range, holding chunk 0 of flow A's fetch as A
-	// closes, has its rest split into runs at chunks another flow cut by the
-	// same close fetches again; every run passes B's queue length, so with
-	// B's queue full as its second run asks, and the freed worker gone to a
-	// third flow, it is still yielded the block's four chunks (a pass for the
-	// first run of the rest alone yields two and then queue_full).
+	// Beyond the row, RFC 3 §4.3's pass for a close's refetch: flow B's caller
+	// of every range, holding chunk 0 of flow A's fetch as A closes, holds A's
+	// fetch until it moves on (a holder cut at once keeps a buffer
+	// DetachedBuffers does not count), and has its rest split into runs at
+	// chunks another flow cut by the same close fetches again; every run
+	// passes B's queue length, so with B's queue full as its second run asks,
+	// and the freed worker gone to a third flow, it is still yielded the
+	// block's four chunks (a pass for the first run of the rest alone yields
+	// two and then queue_full).
 	t.Run("the cut caller's rest in runs at a full queue", func(t *testing.T) {
 		prof.Watch(t, prof.Options{})
 		synctest.Test(t, func(t *testing.T) {
@@ -496,6 +502,8 @@ func TestJoinRowRehomeAndClose(t *testing.T) {
 					}
 				case res := <-joiner:
 					t.Fatalf("B's caller returned with %x and %v, want it holding chunk %d", hashes(res.cs), res.errs, want)
+				case <-time.After(joinBackstop):
+					t.Fatalf("B's caller holds no chunk after %v, want chunk %d", joinBackstop, want)
 				}
 			}
 			heldAt(0)
@@ -503,9 +511,15 @@ func TestJoinRowRehomeAndClose(t *testing.T) {
 				t.Fatalf("Close of flow A = %v, want nil", err)
 			}
 			synctest.Wait() // the other flow's caller fetches chunk 2 onward again
+			select {
+			case res := <-starter:
+				t.Fatalf("flow A's caller returned with %x and %v while B's caller holds chunk 0, want A's fetch waiting for it to move on", hashes(res.cs), res.errs)
+			default:
+			}
 			goOn <- struct{}{}
 			heldAt(1) // its rest's first run
-			if res := <-split; len(res.errs) != 0 || !sameChunks(res.cs, cs[2:]) {
+			synctest.Wait()
+			if res := ready(t, split, "the other flow's caller"); len(res.errs) != 0 || !sameChunks(res.cs, cs[2:]) {
 				t.Errorf("the other flow's caller yielded %x and %v, want chunks 2 and 3 and no error", hashes(res.cs), res.errs)
 			}
 
@@ -742,7 +756,11 @@ func TestJoinRowDetachedBufferCap(t *testing.T) {
 			}
 			synctest.Wait()
 			for _, h := range helds {
-				<-h
+				select {
+				case <-h:
+				case <-time.After(joinBackstop):
+					t.Fatalf("a stalled caller of fetch %d holds no chunk after %v", i, joinBackstop)
+				}
 			}
 			return g
 		}

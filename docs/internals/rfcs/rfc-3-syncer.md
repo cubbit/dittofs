@@ -1397,8 +1397,7 @@ each direction on its own:
   keep failing cannot confirm every failure. The pause can still last for as
   long as stores keep turning healthy and failing again in step, each
   confirming the other's failure, or as stores keep leaving and registering
-  again during the probes that call them, so those probes deliver no pass
-  and no store is re-admitted;
+  again, so no store is re-admitted *(amended 2027-01-01)*;
 - a probe **MUST** be bounded in time like any call, and one that does not
   return within its bound is a failed probe. A hung probe that left the store
   healthy would keep sending traffic to a dead store;
@@ -1636,8 +1635,8 @@ Each half runs its own scheduler over its own pool:
   flow, that share's journal — and no other flow's work is refused because of
   it, speculation evicted for demand aside.
 - **A waiting transfer leaves its queue when its `ctx` ends**, and a transfer to
-  an unhealthy direction of a store never enters one, save a close's refetch cut from a fetch
-  whose get was in the store ([§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work)) *(amended 2026-12-30)*.
+  an unhealthy direction of a store never enters one, save the rest of a call a close cut,
+  once served ([§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work)) *(amended 2027-01-01)*.
 
 A *round* gives one turn to each store with work waiting in the class, and each
 store's turn to one of its flows in turn. A transfer at the head of its flow's queue is therefore dispatched within
@@ -1725,7 +1724,7 @@ setting:
 | first-byte bound | 10 s: to the first encoded byte of a get; to the first byte accepted of a put, and from its last byte sent to the acknowledgement | [§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports) |
 | small-call bound | 30 s per `Small` attempt, for its one request or its one read-then-write pair | a small-object call, whose wire bytes no floor can see, holds a worker for at most this long per attempt ([§1.3](#1.3%20Interface)) |
 | small-body cap | 256 KiB per `Small` body, in either direction; progress batches and listing pages are sized to fit | at 32 KiB/s, a working link's share for one of 32 transfers on 1 MiB/s ([§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports)), a capped body takes 8 s, so with the first-byte bound one attempt fits the small-call bound ([§1.3](#1.3%20Interface)) |
-| detach bound | 5 s without taking the next chunk | a joined caller that falls behind is detached ([§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch)) |
+| detach bound | 5 s holding a chunk, another caller of the fetch waiting on it *(amended 2027-01-01)* | a joined caller that falls behind is detached ([§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch)) |
 | preemption grace | two ticks of the one-second floor watchdog holding a chunk a demand waits behind, a second or two, or the first tick once the chunk is held past the detach bound *(amended 2026-12-30)* | a speculative caller that holds a demand back is detached, one that merely runs second is not ([§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch)) |
 | retry bound | four attempts per transfer: the first and three retries; attempts ended by `ErrThrottled` count apart, up to eight per transfer, and take no token | [§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports) |
 | retry budget | a bucket per store and direction holding that half's pool size in tokens, a quarter of it a reserve only demand retries may spend (offload's puts, in the put direction); an error retry in that direction takes one, a transfer in it that succeeds without an error retry returns 0.1; throttled retries, slow-tail retries and verification re-gets take none | stays full below about 9% failed first attempts, keeps retries near a tenth of a store's traffic when it fails everything, one failing store or direction cannot spend another's, and background retries cannot spend a reader's ([§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports)) |
@@ -2049,8 +2048,8 @@ Joining requires each of the following:
   the waiter bound too *(amended 2026-12-30)*.
 - **No caller holds the others back for long.** A chunk is released once every
   attached caller has moved past it, and nothing is buffered for a caller that is
-  behind ([§2.3](#2.3%20Backpressure%20propagates%3B%20it%20does%20not%20buffer)). A caller that has not taken the next chunk within the detach
-  bound ([§2.10](#2.10%20Two%20settings%2C%20and%20everything%20else%20fixed)) is detached: its stream ends with an error saying so, and it
+  behind ([§2.3](#2.3%20Backpressure%20propagates%3B%20it%20does%20not%20buffer)). A caller that has held its chunk for the detach
+  bound ([§2.10](#2.10%20Two%20settings%2C%20and%20everything%20else%20fixed)), another caller waiting on it, is detached *(amended 2027-01-01)*: its stream ends with an error saying so, and it
   fetches again or reads what a fill left; one already handed every chunk it
   asked for ends with no error, save a whole-block caller cut at the block's last chunk, which
   cannot tell it was the last *(amended 2026-12-30)*. A speculative caller is
@@ -2208,7 +2207,7 @@ half-complete. A backend that always succeeds asserts nothing about any of them.
 | [§4.4](#4.4%20Speculation%20does%20not%20delay%20demand) abandonable | Cancel a `Prefetch` mid-stream while a demand has joined it; assert the demand completes and nothing fails. |
 | [§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work) failure window | Pass the probe while failing every put with `ErrTransient` for the window, then again with `ErrDenied`; assert the store turns put-unhealthy and stays get-healthy, that the shared probe passing does not clear it, that its own-namespace put probe passing does, and that puts are retried once per re-admission backoff for a denial, not continuously, while a transient failure turns it again a window later. Fail every put with `ErrCorrupt` for the window; assert put-unhealthy. Fail every call for the window with `ErrNotFound`, `ErrThrottled`, a fetch's `ErrCorrupt`, a material error or a local error instead; assert the store stays healthy. |
 | [§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports) throughput floor | Trickle every put to a store below the floor; assert they fail within the interval and count toward health. Share a link just above the floor among the whole pool, so each transfer is below it and the aggregate is not; assert none fails. Stop one transfer's bytes entirely while the aggregate is healthy; assert it fails as stalled and does not count toward health. Stall a reader of a fetch instead; assert the transfer does not fail. Hold a put inside `src` past the first-byte bound; assert it fails at the bound, as a stalled network would. |
-| [§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch) joining | Leave the loop as the first of three joined callers; assert the others complete. Fail the fetch; assert all callers see the error and the next demand starts a fresh fetch. Fail verification of a chunk one joined caller was not owed, or with a failure that names no chunk; assert that caller fetches its want again and is served. Join a speculative fetch with a demand; assert it is promoted. Join after the needed chunk has passed; assert a new fetch. Stop reading as one caller; assert it is detached within the bound and the others continue. |
+| [§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch) joining | Leave the loop as the first of three joined callers; assert the others complete. Fail the fetch; assert all callers see the error and the next demand starts a fresh fetch. Fail verification of a chunk one joined caller was not owed, or with a failure that names no chunk; assert that caller fetches its want again and is served. Join a speculative fetch with a demand; assert it is promoted. Join after the needed chunk has passed; assert a new fetch. Stop reading as one caller; assert it is detached no later than one tick of the floor watchdog past the bound and the others continue *(amended 2027-01-01)*. |
 | [§1.3](#1.3%20Interface) lifecycle | Call on a closed flow and after `Close`; assert both fail. Assert `Close` returns only when transfers have ended, and that `src` is never called after `Upload` returns. |
 | [§1.3](#1.3%20Interface) stream rules | Assert an error is yielded once and ends the stream, and that leaving the loop stops the store's read. |
 | [§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows) store level | Run eight flows on a slow store and one on a healthy one; assert the healthy store's flow starts within one round and that, while the healthy store has work waiting, no dispatch takes the slow store past its cap. Let the slow store hold its cap while the healthy store has work and holds no worker; assert the next free worker goes to the healthy store. |

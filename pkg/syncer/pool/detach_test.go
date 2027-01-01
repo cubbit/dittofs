@@ -1230,6 +1230,82 @@ func TestACloseRefetchSplitIntoRunsPassesForEveryRun(t *testing.T) {
 	})
 }
 
+// A caller of flow B holding chunk 0 of flow A's running fetch, cut as it
+// moves on by A's close, whose rest joins flow C's fetch still queued, is
+// cut again by C's close in a get direction turned since, and still passes:
+// the pass the first close gave holds for the call's rest, so it is yielded
+// every chunk (a pass judged by the last close alone refuses the rest with
+// Flow.Health's error). A's own caller holds chunk 0 throughout, keeping A's
+// fetch on the one worker so C's stays queued.
+func TestARefetchCutAgainFromAQueuedFetchKeepsItsPass(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		const chunks = 2
+		r := newProbeRig(t, 1)
+		b := r.join(t, "a", "a", syncer.ProbeKey{}, nil)
+		se := b.suite(t)
+		p := blockOf(se, 1, chunks, 100)
+		if err := b.f.Upload(t.Context(), p.Name, 1, p.Attempt); err != nil {
+			t.Fatalf("Upload of the block = %v, want nil", err)
+		}
+		ranges := p.Stored()
+		release, ok := se.Faults.Hold(remote.DirGet, 0, 1)
+		if !ok {
+			t.Fatal("Hold of a get refused")
+		}
+		a := openFlow(t, r.s, b.id)
+		aHeld, aGoOn, starter := stalledFetch(t, a.Fetch(t.Context(), p.Name, ranges, p.Census()))
+		synctest.Wait()
+		bHeld, bGoOn, joiner := stalledFetch(t, b.f.Fetch(t.Context(), p.Name, ranges, p.Census()))
+		synctest.Wait()
+		release()
+		for who, h := range map[string]<-chan []byte{"A's caller": aHeld, "B's caller": bHeld} {
+			select {
+			case <-h:
+			case <-time.After(joinBackstop):
+				t.Fatalf("%s holds no chunk after %v", who, joinBackstop)
+			}
+		}
+		if err := a.Close(); err != nil {
+			t.Fatalf("Close of flow A = %v, want nil", err)
+		}
+		synctest.Wait()
+		// A's fetch is no longer joinable, so C's call queues a fetch of
+		// its own, which B's caller, moving on, joins for its rest.
+		c := openFlow(t, r.s, b.id)
+		queued := fetchAsync(c.Fetch(t.Context(), p.Name, ranges[1:], p.Census()))
+		synctest.Wait()
+		bGoOn()
+		synctest.Wait()
+		if n := storeStats(t, r.s, b.id, pool.FetchHalf).Joined; n != 2 {
+			t.Fatalf("Joined = %d before C closes, want 2: B's caller to A's fetch, then its rest to C's", n)
+		}
+		failHealth(b, remote.DirGet, remote.ErrTransient)
+		r.turnedAt(t, b, remote.DirGet, 2*interval)
+		if err := c.Close(); err != nil {
+			t.Fatalf("Close of flow C = %v, want nil", err)
+		}
+		synctest.Wait()
+		aGoOn()
+		synctest.Wait()
+		want := make([][32]byte, len(ranges))
+		for i, cr := range ranges {
+			want[i] = cr.Hash
+		}
+		if res := ready(t, joiner, "B's caller"); len(res.errs) != 0 || !slices.Equal(hashes(res.cs), want) {
+			t.Errorf("B's caller yielded %x and %v once flows A and C closed, the second in a turned direction, want the block's %d chunks %x in order and no error", hashes(res.cs), res.errs, chunks, want)
+		}
+		if res := ready(t, starter, "A's caller"); len(res.errs) != 0 || !slices.Equal(hashes(res.cs), want) {
+			t.Errorf("A's caller yielded %x and %v, want the block's chunks and no error", hashes(res.cs), res.errs)
+		}
+		if res := ready(t, queued, "C's caller"); len(res.cs) != 0 || len(res.errs) != 1 {
+			t.Errorf("C's caller yielded %d chunks and %v once its flow closed, want none and one error", len(res.cs), res.errs)
+		}
+		closedCuts(t, r, b, 2)
+		noWaiters(t, r.s)
+	})
+}
+
 // A holder of flow B cut from a closed flow's fetch, B then at its cap of
 // joined callers on another flow's fetch of its rest, fetches that rest on
 // its own in one get (a fallback that splits the run at the capped flight's

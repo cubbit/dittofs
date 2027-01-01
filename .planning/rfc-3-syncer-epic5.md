@@ -354,11 +354,12 @@ the counters T5.5 keeps as E3's D11 does.
   - The shared probe waits at most for one own probe in flight, so detecting an outage on the
     key is late by at most one own probe (D4).
 
-  The pause can last in two shapes only: for as long as stores keep turning healthy and failing
+  The pause can last for as long as stores keep turning healthy and failing
   again in step, each confirming the other's failure, since a healthy called store's check goes
   to the next sound store, not the rotation; and for as long as stores keep leaving and
-  registering again during the probes that call them, so those probes deliver no pass and no
-  store is re-admitted. Otherwise it cannot latch: a shared failure counts only when two members failed (D2), and the
+  registering again, during the probes that call them, so those probes deliver no pass, or
+  between probes, so the rotation loses its place and the check goes to a failing store again.
+  No other shape is known: a shared failure counts only when two members failed (D2), and the
   shared probe keeps running, so once the service answers it passes and own probes resume; the
   rotating check, which runs whether or not own probes are paused, reaches a store that
   recovered, even while a called store whose probes pass between failures lifts the pause and a
@@ -380,7 +381,7 @@ the counters T5.5 keeps as E3's D11 does.
   also names the pause's gap: while paused, a store its window tripped, other than the one the
   shared probe calls, ignores the shared result and gets no own probe until a pass of the shared
   probe or of a check pair lifts the pause, or throttled hand-ons span the failure window, the
-  checks rotating onto it meanwhile, so the gap lasts as long as the confirmed outage (an
+  checks rotating onto it meanwhile, so, those shapes aside, the gap lasts as long as the confirmed outage (an
   exception to R10 and R14, bounded by the outage, accepted by the user on 2026-12-21). Prior art: none found for sharing a probe across tenants.
 - **D4, a probe's bound is the first-byte bound, 10 s.** RFC 3 §2.8 bounds a probe "like any
   call" and gives it no value of its own, and a probe is one request whose answer is its first
