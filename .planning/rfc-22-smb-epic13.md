@@ -526,7 +526,8 @@ A suggestion only: one pull request per subtask works as well.
   Settled: RFC 22 §16.5 says so.
 - **O2. Statuses where RFC 22 and `smb2.ioctl` differ.** This document follows RFC 22, or the service
   where it is silent, and T13.5 hands the failing tests to E15. §18's list of expected failures
-  names none of them. Owner: a ruling on RFC 22 §10, §16.5 and §18, before E15 turns the suite on. The
+  names none of them. Owner: a ruling on RFC 22 §10, §16.5 and §18, before E16's burn-down; until
+  then E15 lists them as planned. The
   last row is settled: §16.5 has its exception.
 
   | Case | Here | The suite, and where it is from |
