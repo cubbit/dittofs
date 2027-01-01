@@ -47,9 +47,7 @@ func TestWithOffloadRecorderNamesAVerifyFailure(t *testing.T) {
 	ranges, _ := put.Stored()
 	f.Remote().Inject(memory.Rule{Op: "get"}, memory.Flip(ranges[0].Range.Off))
 
-	f.remote.mu.Lock()
-	flow := f.remote.flows[f.Share.Store]
-	f.remote.mu.Unlock()
+	flow := f.remote.flow()
 	var failed error
 	for _, err := range flow.Fetch(ctx, name, ranges, nil) {
 		if err != nil {

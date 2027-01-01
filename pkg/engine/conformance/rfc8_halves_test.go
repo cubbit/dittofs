@@ -66,8 +66,8 @@ const fillCap = 2 * rowJournalMax
 
 // fillUntilRefused writes file id of share s a page at a time from off until a
 // write is refused, and answers that refusal and the offset it was refused
-// at; the row fails if nothing refuses within twice the journal's maximum, or
-// within fillCap.
+// at; the row fails if nothing refuses within twice the journal's maximum,
+// capped at fillCap.
 func fillUntilRefused(t *testing.T, f *enginetest.Fixture, s entity.ShareID, id entity.FileID, off int64) (int64, error) {
 	t.Helper()
 	p := pattern(pageSize, 80)

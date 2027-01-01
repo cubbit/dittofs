@@ -451,13 +451,11 @@ func (e *Engine) closeAll() error {
 
 	// A read-only journal met at Close raises its device's condition, as
 	// any other call's does.
-	for _, b := range bs {
-		if !e.d.Offload {
-			break
-		}
-
-		if err := closeFlow(b.share.ID, b.flow); err != nil {
-			errs = append(errs, fmt.Errorf("engine: close: %w", err))
+	if e.d.Offload {
+		for _, b := range bs {
+			if err := closeFlow(b.share.ID, b.flow); err != nil {
+				errs = append(errs, fmt.Errorf("engine: close: %w", err))
+			}
 		}
 	}
 

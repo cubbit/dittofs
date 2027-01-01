@@ -34,30 +34,38 @@ type remoteSide struct {
 	w     *memory.Wrapper
 	rec   Recorder        // what every process's codec recorded
 	store syncerc.StoreID // as the first process's syncer registered it, the ID every share names
-	sy    syncerc.Syncer  // the running process's; nil while none runs
 	codec *codec.Store    // the running process's codec over w
 	chain transform.Chain // the codec's chain
 
+	// sy is written by the test's goroutine alone, under mu, and read by
+	// OpenFlow under it; the test's goroutine reads it without.
 	mu    sync.Mutex
-	open  syncerc.Syncer                   // sy, read by OpenFlow; nil once the process's syncer closed
-	flows map[syncerc.StoreID]syncerc.Flow // the first flow the running engine opened on each store
+	sy    syncerc.Syncer // the running process's; nil while none runs
+	first syncerc.Flow   // the first flow the running engine opened
 }
 
-// OpenFlow opens the flow on the running syncer and keeps the first on each
-// store, the first share's, which every start attaches first, so FlowHealth
-// reads a flow the engine holds. It answers what the syncer answered, and
-// refuses once the process's syncer closed, as a closed syncer does.
+// OpenFlow opens the flow on the running syncer and keeps the first, the
+// first share's, which every start attaches first, so FlowHealth reads a flow
+// the engine holds. It answers what the syncer answered, and refuses once the
+// process's syncer closed, as a closed syncer does.
 func (r *remoteSide) OpenFlow(store syncerc.StoreID, background bool) (syncerc.Flow, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.open == nil {
+	if r.sy == nil {
 		return nil, fmt.Errorf("enginetest: the process's syncer is closed: %w", remote.ErrInvalid)
 	}
-	f, err := r.open.OpenFlow(store, background)
-	if _, kept := r.flows[store]; err == nil && !kept {
-		r.flows[store] = f
+	f, err := r.sy.OpenFlow(store, background)
+	if err == nil && r.first == nil {
+		r.first = f
 	}
 	return f, err
+}
+
+// flow is the first flow the running engine opened, nil before it opened one.
+func (r *remoteSide) flow() syncerc.Flow {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.first
 }
 
 // composeSyncer hands d the offload path with offload on when a row asked
@@ -66,10 +74,8 @@ func (r *remoteSide) OpenFlow(store syncerc.StoreID, background bool) (syncerc.F
 // puts. A row that did not ask runs the engine with offload off, as a
 // default node does, and composes none of it.
 //
-// decision: offload is on only in a fixture that asks for the syncer, not in
-// every engine the fixture builds, so every other row runs the engine a
-// default node runs, offload off and no store named. Compose it for every
-// engine once offload is on by default.
+// decision: offload is on only under WithSyncer, as on a default node; compose
+// it for every engine once offload is on by default.
 //
 // ponytail: the store's codec serves the first share's namespace alone, so a
 // share of another namespace names a store whose codec would refuse its
@@ -106,9 +112,9 @@ func (f *Fixture) composeSyncer(ctx context.Context, d *engine.Deps) {
 	case id != f.remote.store:
 		f.t.Fatalf("fixture: the remote store registered as %v, the shares name %v", id, f.remote.store)
 	}
-	f.remote.sy, f.remote.codec, f.remote.chain = sy, cs, c
+	f.remote.codec, f.remote.chain = cs, c
 	f.remote.mu.Lock()
-	f.remote.open, f.remote.flows = sy, map[syncerc.StoreID]syncerc.Flow{}
+	f.remote.sy, f.remote.first = sy, nil
 	f.remote.mu.Unlock()
 	d.Offload = true
 	d.Syncer = &f.remote
@@ -121,13 +127,13 @@ func (f *Fixture) closeSyncer() {
 	if f.remote.sy == nil {
 		return
 	}
+	sy := f.remote.sy
 	f.remote.mu.Lock()
-	f.remote.open = nil
+	f.remote.sy = nil
 	f.remote.mu.Unlock()
-	if err := f.remote.sy.Close(); err != nil {
+	if err := sy.Close(); err != nil {
 		f.t.Errorf("fixture: syncer Close: %v", err)
 	}
-	f.remote.sy = nil
 }
 
 // OpenFlows is the flows open on the running process's syncer, read from its

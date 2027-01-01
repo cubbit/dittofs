@@ -34,9 +34,7 @@ func (f *Fixture) FlowHealth(d remote.Direction) error {
 	if f.remote.sy == nil {
 		f.t.Fatal(refuse("the share's syncer flow"))
 	}
-	f.remote.mu.Lock()
-	fl := f.remote.flows[f.Share.Store]
-	f.remote.mu.Unlock()
+	fl := f.remote.flow()
 	if fl == nil {
 		f.t.Fatalf("fixture: the running engine opened no flow on store %d", f.Share.Store)
 	}
