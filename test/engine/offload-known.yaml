@@ -475,7 +475,7 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'RFC 8 section 2.5 metadata reconcile, single node, the leg where a crash with a share unattached after every attached share is visited appends no Reconciled, so the next open owes the reconcile again. Waits on the fixture composing the syncer over the in-memory remote store with the offload pass (epic 16), the block reference records and a journal reopened owing the reconcile (epic 19), which turns it green. Past the syncer it now fails at its own setup: it binds the second share, which its Start refused for a zero tag, and Bind never attaches a share Start refused, so the row is corrected with the leg.'
+  reason: 'RFC 8 section 2.5 metadata reconcile, single node, the leg where a crash with a share unattached after every attached share is visited appends no Reconciled, so the next open owes the reconcile again. Waits on the fixture composing the syncer over the in-memory remote store with the offload pass (epic 16), the block reference records and a journal reopened owing the reconcile (epic 19), which turns it green. Past the syncer it now fails at its own setup: it binds the second share, which its Start refused for a zero tag, and Bind never attaches a share Start refused, so the issue''s fix must also correct the row''s setup.'
   issue: '#6315'
 
 - test: TestRFC8A_MetadataReconcile/read-only_mid-reconcile
@@ -702,6 +702,13 @@
   reason: 'RFC 17 V20, the offload half, the leg where the write with the store unreachable past the deadline still answers ErrDelay, never ErrNoSpace. Waits on the fixture composing the syncer over the in-memory remote store with the offload pass (epic 16), and on local space and eviction (epic 18), which turns it green.'
   issue: '#6194'
 
+- test: TestV20OffloadHalf/a_store_denying_puts_is_no_space_at_once
+  message: 'the pass with the store denying puts = fixture: the offload pass is not built, want it failing as denied'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 17 V20, the offload half, the leg where the write with the store denying puts answers ErrNoSpace at once. Waits on the fixture composing the syncer over the in-memory remote store with the offload pass (epic 16), and on local space and eviction (epic 18), which turns it green.'
+  issue: '#6194'
 - test: TestRFC8A_OffloadSurvivesACrashInEachState/before-pass
   message: 'read 4194304 bytes at 0: 0, <nil>'
   status: fail

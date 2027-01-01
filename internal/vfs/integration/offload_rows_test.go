@@ -70,10 +70,11 @@ func TestV20OffloadHalf(t *testing.T) {
 		failPuts(t, c.Remote(), remote.ErrDenied)
 		fillDirty(t, c, h)
 		c.Clock.Advance(enginetest.ShareSettings.MaxAge)
-		// denied: its error is the row's input, not its check. Until the
-		// fixture runs a real pass the pass is refused before any put, and
-		// the leg passes on a limit with nothing to free, the store unasked.
-		_ = c.RunPass(bounded(t), c.Share.ID)
+		// A pass that fails as denied is what shows the engine the store
+		// refuses puts.
+		if err := c.RunPass(bounded(t), c.Share.ID); !errors.Is(err, remote.ErrDenied) {
+			t.Fatalf("the pass with the store denying puts = %v, want it failing as denied", err)
+		}
 		// A refusal that waits for the share's pass asks the clock for a tenth of
 		// passBound; one answered at once never does.
 		waited := c.Clock.Armed(passBound / 10)

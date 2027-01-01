@@ -523,12 +523,12 @@ test/engine/offload-known.yaml  T16.1, T16.3, T16.6, T16.9, T16.10  messages rew
   closed, so a retry that closed it again would fail every time. At Start a share's store is
   checked as its device's shares attach, not for every handed share before the first device
   opens, so a refusal leaves the earlier devices' incarnation raises raised, as a failed Bind
-  does. `OpenFlow` runs while the share is busy, or while the start holds every Bind off, so
-  one that waited would delay them; RFC 3's pool answers at once. The leg of `TestV20OffloadHalf`
-  where the store denies puts now passes and leaves the known file, but only because the fixture
-  builds no pass yet, so nothing can free space; it proves the denial path only once the pass
-  lands. The table-wait row holds one Bind against the held table, not two Binds. Each carries a `decision:` marker. `New` refuses four absent offload members with offload
-  on, `Deps.Syncer` with the three the tests bullet names.
+  does. `OpenFlow` runs while the share is busy, the start holds every Bind off, or a retried
+  open holds its device, so one that waited would delay them and Close; RFC 3's pool answers at
+  once. These three carry a `decision:` marker. The leg of `TestV20OffloadHalf` where the store
+  denies puts now checks that its pass fails as denied, so it stays red until the pass lands. The
+  table-wait row holds one Bind against the held table, not two Binds. With offload on, `New` is
+  refused naming each absent member of four: `Syncer`, `Carver`, `Chain` and `Puts`.
 
 ### T16.2 The pass registry and the in-flight floor
 

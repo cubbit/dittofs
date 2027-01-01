@@ -536,9 +536,10 @@ func (e *Engine) attach(ctx context.Context, s Share, vl *versionLimit, raised b
 // matter.
 //
 // decision: OpenFlow runs outside the table's mutex, but while the share is
-// busy or the start holds every Bind off, so a syncer whose OpenFlow waits
-// delays that Bind or the whole start; RFC 3's pool answers at once. Bound
-// the open if a syncer's OpenFlow ever waits.
+// busy, the start holds every Bind off, or a retried open holds its device,
+// so a syncer whose OpenFlow waits delays that Bind, the start or the retry,
+// and Close behind them; RFC 3's pool answers at once. Bound the open if a
+// syncer's OpenFlow ever waits.
 func (e *Engine) openFlow(s Share) (syncer.Flow, error) {
 	if !e.d.Offload {
 		return nil, nil
