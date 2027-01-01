@@ -525,7 +525,8 @@ test/engine/offload-known.yaml  T16.1, T16.3, T16.6, T16.9, T16.10  messages rew
   opens, so a refusal leaves the earlier devices' incarnation raises raised, as a failed Bind
   does. `OpenFlow` runs while the share is busy, the start holds every Bind off, or a retried
   open holds its device, so one that waited would delay them and Close; RFC 3's pool answers at
-  once. These three carry a `decision:` marker. The leg of `TestV20OffloadHalf` where the store
+  once. The flow let go at `Drop`, the store checked per device and the open's wait each carry a
+  `decision:` marker. The leg of `TestV20OffloadHalf` where the store
   denies puts now checks that its pass fails as denied, so it stays red until the pass lands. The
   table-wait row holds one Bind against the held table, not two Binds. With offload on, `New` is
   refused naming each absent member of four: `Syncer`, `Carver`, `Chain` and `Puts`.
