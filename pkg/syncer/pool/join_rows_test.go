@@ -327,7 +327,8 @@ func TestJoinRowJoining(t *testing.T) {
 			name, cs, _ := e.putBlock(t, 1)
 			e.faults(t).Link(linkCall, 0)
 			p := startPair(t, e.f.Fetch, name)
-			// Chunk 0 is handed a Link's wait past a tick, so the tick at
+			// Chunk 0 is handed a Link's wait after the get starts, the
+			// watchdog ticking each second from that start, so the tick at
 			// the bound finds it held just short of it.
 			time.Sleep(pool.DetachBound)
 			synctest.Wait()
@@ -437,15 +438,15 @@ func TestJoinRowRehomeAndClose(t *testing.T) {
 		})
 	})
 
-	// Beyond the row, RFC 3 §4.3's pass for a close's refetch: flow B's
-	// caller of every range, holding chunk 0 of flow A's fetch as A
-	// closes, holds A's fetch until it moves on (a holder cut at once keeps
-	// a buffer DetachedBuffers does not count), and has its rest split into
-	// runs at chunks another flow cut by the same close fetches again;
-	// every run passes B's queue length, so with
-	// B's queue full as its second run asks, and the freed worker gone to a
-	// third flow, it is still yielded the block's four chunks (a pass for the
-	// first run of the rest alone yields two and then queue_full).
+	// Beyond the row, RFC 3 §4.3's pass for a close's refetch: flow B's caller
+	// of every range, holding chunk 0 of flow A's fetch as A closes, holds A's
+	// fetch until it moves on (a holder cut at once keeps a buffer
+	// DetachedBuffers does not count), and has its rest split into runs at
+	// chunks another flow cut by the same close fetches again; every run
+	// passes B's queue length, so with B's queue full as its second run asks,
+	// and the freed worker gone to a third flow, it is still yielded the
+	// block's four chunks (a pass for the first run of the rest alone yields
+	// two and then queue_full).
 	t.Run("the cut caller's rest in runs at a full queue", func(t *testing.T) {
 		prof.Watch(t, prof.Options{})
 		synctest.Test(t, func(t *testing.T) {

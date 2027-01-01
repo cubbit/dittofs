@@ -316,9 +316,9 @@ type call struct {
 	// flight, in place of the wake-up. Cleared under the lock by either, or
 	// by the flight's last caller taking it out of its queue.
 	fl *flight
-	// served, for a fetch's first admission, says a close's refetch from a
-	// get in the store starts it, which passes an unhealthy direction (see
-	// gate).
+	// served, for a fetch's first admission, says the rest of a call a
+	// close cut once served starts it, which passes an unhealthy direction
+	// (see gate).
 	served bool
 }
 

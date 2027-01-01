@@ -358,7 +358,8 @@ the counters T5.5 keeps as E3's D11 does.
   again in step, each confirming the other's failure, since a healthy called store's check goes
   to the next sound store, not the rotation; and for as long as stores keep leaving and
   registering again, during the probes that call them, so those probes deliver no pass, or
-  between probes, so the rotation loses its place and the check goes to a failing store again. No other shape is known: a shared failure counts only when two members failed (D2), and the
+  between probes, so the rotation loses its place and the check goes to a failing store again.
+  No other shape is known: a shared failure counts only when two members failed (D2), and the
   shared probe keeps running, so once the service answers it passes and own probes resume; the
   rotating check, which runs whether or not own probes are paused, reaches a store that
   recovered, even while a called store whose probes pass between failures lifts the pause and a

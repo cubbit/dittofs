@@ -1724,7 +1724,7 @@ setting:
 | first-byte bound | 10 s: to the first encoded byte of a get; to the first byte accepted of a put, and from its last byte sent to the acknowledgement | [§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports) |
 | small-call bound | 30 s per `Small` attempt, for its one request or its one read-then-write pair | a small-object call, whose wire bytes no floor can see, holds a worker for at most this long per attempt ([§1.3](#1.3%20Interface)) |
 | small-body cap | 256 KiB per `Small` body, in either direction; progress batches and listing pages are sized to fit | at 32 KiB/s, a working link's share for one of 32 transfers on 1 MiB/s ([§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports)), a capped body takes 8 s, so with the first-byte bound one attempt fits the small-call bound ([§1.3](#1.3%20Interface)) |
-| detach bound | 5 s holding a chunk while another caller of the fetch waits *(amended 2027-01-01)* | a joined caller that falls behind is detached ([§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch)) |
+| detach bound | 5 s holding a chunk, another caller of the fetch waiting on it *(amended 2027-01-01)* | a joined caller that falls behind is detached ([§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch)) |
 | preemption grace | two ticks of the one-second floor watchdog holding a chunk a demand waits behind, a second or two, or the first tick once the chunk is held past the detach bound *(amended 2026-12-30)* | a speculative caller that holds a demand back is detached, one that merely runs second is not ([§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch)) |
 | retry bound | four attempts per transfer: the first and three retries; attempts ended by `ErrThrottled` count apart, up to eight per transfer, and take no token | [§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports) |
 | retry budget | a bucket per store and direction holding that half's pool size in tokens, a quarter of it a reserve only demand retries may spend (offload's puts, in the put direction); an error retry in that direction takes one, a transfer in it that succeeds without an error retry returns 0.1; throttled retries, slow-tail retries and verification re-gets take none | stays full below about 9% failed first attempts, keeps retries near a tenth of a store's traffic when it fails everything, one failing store or direction cannot spend another's, and background retries cannot spend a reader's ([§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports)) |
@@ -2049,7 +2049,7 @@ Joining requires each of the following:
 - **No caller holds the others back for long.** A chunk is released once every
   attached caller has moved past it, and nothing is buffered for a caller that is
   behind ([§2.3](#2.3%20Backpressure%20propagates%3B%20it%20does%20not%20buffer)). A caller that has held its chunk for the detach
-  bound ([§2.10](#2.10%20Two%20settings%2C%20and%20everything%20else%20fixed)) while another caller waits is detached *(amended 2027-01-01)*: its stream ends with an error saying so, and it
+  bound ([§2.10](#2.10%20Two%20settings%2C%20and%20everything%20else%20fixed)), another caller waiting on it, is detached *(amended 2027-01-01)*: its stream ends with an error saying so, and it
   fetches again or reads what a fill left; one already handed every chunk it
   asked for ends with no error, save a whole-block caller cut at the block's last chunk, which
   cannot tell it was the last *(amended 2026-12-30)*. A speculative caller is
