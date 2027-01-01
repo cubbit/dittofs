@@ -2049,8 +2049,8 @@ Joining requires each of the following:
   the waiter bound too *(amended 2026-12-30)*.
 - **No caller holds the others back for long.** A chunk is released once every
   attached caller has moved past it, and nothing is buffered for a caller that is
-  behind ([§2.3](#2.3%20Backpressure%20propagates%3B%20it%20does%20not%20buffer)). A caller that has not taken the next chunk within the detach
-  bound ([§2.10](#2.10%20Two%20settings%2C%20and%20everything%20else%20fixed)) is detached: its stream ends with an error saying so, and it
+  behind ([§2.3](#2.3%20Backpressure%20propagates%3B%20it%20does%20not%20buffer)). A caller that holds another back past the detach
+  bound ([§2.10](#2.10%20Two%20settings%2C%20and%20everything%20else%20fixed)) is detached *(amended 2027-01-01)*: its stream ends with an error saying so, and it
   fetches again or reads what a fill left; one already handed every chunk it
   asked for ends with no error, save a whole-block caller cut at the block's last chunk, which
   cannot tell it was the last *(amended 2026-12-30)*. A speculative caller is
