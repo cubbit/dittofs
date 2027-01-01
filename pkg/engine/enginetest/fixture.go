@@ -139,6 +139,7 @@ type Fixture struct {
 	// whatever a row asks.
 	Offload *content.Offload
 	wiring  wiring
+	remote  remoteSide // the remote store and its syncer, under WithSyncer
 
 	t      *testing.T
 	logger *slog.Logger
@@ -1437,6 +1438,7 @@ func (f *Fixture) startOrErr() error {
 	}
 	f.Opens = opens
 	f.composeOffload(ctx)
+	f.composeSyncer(ctx, &d)
 	d.VersionBlock = f.block
 	d.FreeSpace = f.free
 	f.salvageDeps(&d)
@@ -1644,6 +1646,7 @@ func (f *Fixture) stop(clean bool) {
 		f.Opens.Stop()
 		f.Opens = nil
 	}
+	f.closeSyncer()
 }
 
 // memKV is a fresh in-memory kv.KV, closed when the test ends.
