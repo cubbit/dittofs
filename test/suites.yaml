@@ -502,6 +502,8 @@ suites:
     timeout: { test: 300m, cell: 310m }
   # The engine's conformance checks, behind their own tag for the same reason: they run
   # against the real journal and fail until the engine and the journal calls they need land.
+  # The offload rows (RFC 8 §15) run over an in-memory remote store. The filesystem service's
+  # run in a second command, picked by name, so its untagged tests run only in unit.
   engine-conformance:
     format: go-json
     cmd:

@@ -794,7 +794,7 @@ func TestRFC8A_PoisonFileIsBackedOffAlone(t *testing.T) {
 	ids := make([]entity.FileID, files)
 	for i := range ids {
 		_, ids[i] = f.File(fmt.Sprintf("f%d", i))
-		offWrite(t, f, ids[i], 0, pattern(pageSize, uint64(i)))
+		write(t, f, ids[i], 0, pattern(pageSize, uint64(i)))
 	}
 	poison := ids[0]
 	// Every commit of the poisoned file's refs fails, so each of its passes
@@ -805,7 +805,7 @@ func TestRFC8A_PoisonFileIsBackedOffAlone(t *testing.T) {
 	})
 	for tick := time.Duration(0); tick < duration; tick += time.Second {
 		for w := range rate {
-			offWrite(t, f, poison, int64(w)*pageSize, pattern(pageSize, uint64(w)))
+			write(t, f, poison, int64(w)*pageSize, pattern(pageSize, uint64(w)))
 		}
 		f.Clock.Advance(time.Second)
 		// A pass answers its first file's failure, the poisoned file's
@@ -866,15 +866,15 @@ func TestRFC8A_OffloadSurvivesACrashInEachState(t *testing.T) {
 			f := offloadFixture(t)
 			_, id := f.File("a")
 			p := pattern(n, 60)
-			offWrite(t, f, id, 0, p)
+			write(t, f, id, 0, p)
 			ageOut(f)
 			leg.crash(t, f, id)
-			if got := offRead(t, f, id, 0, n); !bytes.Equal(got, p) {
+			if got := read(t, f, id, 0, int(n)); !bytes.Equal(got, p) {
 				t.Fatal("after the crash the file reads other than its bytes")
 			}
 			offPass(t, f)
 			evictMarked(t, f, id, n)
-			if got := offRead(t, f, id, 0, n); !bytes.Equal(got, p) {
+			if got := read(t, f, id, 0, int(n)); !bytes.Equal(got, p) {
 				t.Error("after the fresh pass and the evict the file reads other than its bytes")
 			}
 		})

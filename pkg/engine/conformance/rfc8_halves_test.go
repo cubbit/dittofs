@@ -14,7 +14,6 @@ import (
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/journal"
-	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/remote"
 	"github.com/cubbit/dittofs/pkg/remote/memory"
@@ -75,22 +74,6 @@ func fillUntilRefused(t *testing.T, f *enginetest.Fixture, s entity.ShareID, id 
 	return 0, nil
 }
 
-// secondOf creates a regular file in the second share's root.
-func secondOf(t *testing.T, f *enginetest.Fixture, name string) entity.FileID {
-	t.Helper()
-	_, file := f.FS.Create(t, f.FS.Admin, f.SecondRoot, name, metadata.Regular(0o644))
-	return file.ID
-}
-
-// limitSecond binds the second share with a journal limit of limit bytes.
-func limitSecond(t *testing.T, f *enginetest.Fixture, limit int64) {
-	t.Helper()
-	f.Second.Limit = limit
-	if err := f.E.Bind(t.Context(), f.Second); err != nil {
-		t.Fatalf("Bind the second share at a limit of %d: %v", limit, err)
-	}
-}
-
 // §2.5 clone resumed at a full limit, the remote half: a clone of a dirty
 // extent crashed after its copies synced and before its phase 1, on a share
 // at its journal limit with the remote down, is resumed by the restart's
@@ -104,9 +87,9 @@ func TestRFC8A_CloneResumedAtAFullLimitWithTheRemoteDown(t *testing.T) {
 	f := enginetest.New(t, enginetest.WithSegmentCap(mebi), enginetest.WithCarver(), enginetest.WithChain(), enginetest.WithSyncer())
 	ctx := t.Context()
 	const n = 64 << 10
-	limitSecond(t, f, mebi)
-	src, dst := secondOf(t, f, "src"), secondOf(t, f, "dst")
-	other, filler := secondOf(t, f, "other"), secondOf(t, f, "filler")
+	limitedSecond(t, f, mebi)
+	src, dst := secondFile(t, f, "src"), secondFile(t, f, "dst")
+	other, filler := secondFile(t, f, "other"), secondFile(t, f, "filler")
 	s, o := pattern(n, 81), pattern(pageSize, 82)
 	for _, w := range []struct {
 		id entity.FileID

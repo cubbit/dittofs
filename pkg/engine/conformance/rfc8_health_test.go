@@ -546,7 +546,7 @@ func TestRFC8B_AStuckRun(t *testing.T) {
 		stuckRemoval(t, f, f.Share.ID, id)
 		settled(t, fmt.Sprintf("stuck run %d dispatched", i+1), func() bool { return running(one) == i+1 })
 	}
-	theirs := secondOf(t, f, "theirs")
+	theirs := secondFile(t, f, "theirs")
 	if _, err := f.E.Write(bounded(t), f.Second.ID, theirs, 0, pattern(healthFile, 70), engine.WriteOpts{Done: func() {}}); err != nil {
 		t.Fatalf("write the other tenant's file: %v", err)
 	}
@@ -576,7 +576,7 @@ func TestRFC8B_AStuckRun(t *testing.T) {
 	// The last slot held too, and one more removal due: every slot of a
 	// source with an entry due holds an overdue run.
 	f.BlockNextRun(removalSource, other)
-	again := secondOf(t, f, "again")
+	again := secondFile(t, f, "again")
 	stuckRemoval(t, f, f.Second.ID, again)
 	settled(t, "the last slot's run dispatched", func() bool { return running(other) == 1 })
 	_, due := f.File("due")

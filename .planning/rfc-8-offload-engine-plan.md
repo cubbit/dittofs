@@ -346,6 +346,12 @@ In this plan E1 and E2 are epics 11 and 12, and the integration epic is epic 21 
    `engine-offload-soak`, D9's soak twin, epic 22's T22.4), and lists its red entry in
    `test/engine/offload-known.yaml`; v1.0-rc's files, tags, cells and known files stay as they are until
    the suites fold once v1.0.0-rc1 is cut. The epics name only the cell and "(epic 12's D9)".
+   The suites have folded (#9389): an offload row's tag, suite and known file are `engine_conformance`,
+   `engine-conformance` and `test/engine/known.yaml`, here and in the epics. Where T16.6, T21.9 and
+   T22.4 use `engine_offload` to make the fixture compose offload (`enginetest.OffloadOn`, from T16.1
+   on), it stays a tag of its own, and lint-go's `go vet -tags=` list carries it whenever a file
+   does. T16.6's ungated option leaves the offload rows out:
+   `TestRFC8A_NoGateIsSafety` reruns them.
 7. **v2 ignores v1, and the engine imports only what RFC 0 §1.2 allows.** RFC 0 §1.2, as #5774
    amends it: a component imports another component's contract, never its implementation; only the
    two composers, the node with its content wiring (`internal/node/content`) and the filesystem
@@ -1282,7 +1288,6 @@ proposed targets: the first real-service run does (§6.1).
 | A read's span linking to the span of a fetch it joined (RFC 8 §14; epic 17's D9) | the syncer joins fetches internally and `Fetch` reports no join, so each read opens its own `engine.fetch` span | RFC 3 | RFC 3 reports a join from `Fetch` |
 | §11.2's metadata-store-lost row and the salvage's recovery-import side (epic 20) | RFC 26's | RFC 26 | the recovery import is built |
 | The census legs of relocation and import: RFC 6 §7.3's `Relocate` and a namespace or recovery import creating their block records through `kvstore`'s `newBlockRecord`, which writes the census delta (epic 19's D1), each with its leg of the census row (relocate, prune the sources, the material still counted) | neither writer exists in `kvstore` yet; epic 19's T19.1 covers the carrying commit's repoint, the one move `kvstore` has | RFC 9 (relocation); RFC 26 and RFC 27 (imports) | the first of those writers lands in `kvstore` |
-| The helper copies in `engine_offload` files (epic 12's D9: the row files keep their own copies of the `engine_conformance` helpers they need, in `pkg/engine/conformance` and `internal/vfs/integration`) | v1.0-rc's files were frozen while v1.0-rc was under test, and the `engine_offload`-only build needs the copies; the freeze ended when v1.0.0-rc1 was cut, so the fold is due | #9389 | the fold's pull request merges |
 | Salvage of stranded tags, and its `stranded_export_failed` condition, on a node without offload (epic 20, T20.3) | the user's rule that a default v1.0 node acts as `develop` does (2026-12-24): the root passes the engine no `Salvage` until offload is on, so a default node keeps a stranded tag held, unevictable, and raises nothing | epic 21 (the offload flag) | offload is on by default |
 
 ## 7. RFC coverage

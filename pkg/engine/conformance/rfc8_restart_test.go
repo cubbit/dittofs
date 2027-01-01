@@ -113,7 +113,7 @@ func TestRFC8A_JournalGoneAcknowledged(t *testing.T) {
 		t.Fatalf("Bind the second share: %v", err)
 	}
 	// A file the store holds, so its existence commits before the restart.
-	if err := boundedWrite(t, f, f.Second.ID, secondOf(t, f, "s"), 0, []byte("second")); err != nil {
+	if err := boundedWrite(t, f, f.Second.ID, secondFile(t, f, "s"), 0, []byte("second")); err != nil {
 		t.Fatalf("write to the second share: %v", err)
 	}
 
@@ -201,7 +201,7 @@ func attachBesideARemoval(t *testing.T, removed bool) {
 	if err := f.E.Bind(bounded(t), f.Second); err != nil {
 		t.Fatalf("Bind the second share: %v", err)
 	}
-	if err := boundedWrite(t, f, f.Second.ID, secondOf(t, f, "s"), 0, []byte("second")); err != nil {
+	if err := boundedWrite(t, f, f.Second.ID, secondFile(t, f, "s"), 0, []byte("second")); err != nil {
 		t.Fatalf("write to the second share: %v", err)
 	}
 	f.CrashAllAfter(func() {
@@ -658,7 +658,7 @@ func TestRFC8A_MetadataReconcile(t *testing.T) {
 		if err := f.E.Bind(ctx, f.Second); err != nil {
 			t.Fatalf("Bind the second share: %v", err)
 		}
-		if err := boundedWrite(t, f, f.Second.ID, secondOf(t, f, "s"), 0, []byte("unattached")); err != nil {
+		if err := boundedWrite(t, f, f.Second.ID, secondFile(t, f, "s"), 0, []byte("unattached")); err != nil {
 			t.Fatalf("write to the second share: %v", err)
 		}
 		_, id := f.File("a")
@@ -746,7 +746,7 @@ func TestRFC8A_BindTakesOverTheReconcilesHandle(t *testing.T) {
 		if err := f.E.Bind(bounded(t), f.Second); err != nil {
 			t.Fatalf("Bind S: %v", err)
 		}
-		visited, unvisited := secondOf(t, f, "visited"), secondOf(t, f, "unvisited")
+		visited, unvisited := secondFile(t, f, "visited"), secondFile(t, f, "unvisited")
 		for _, id := range []entity.FileID{visited, unvisited} {
 			if err := boundedWrite(t, f, f.Second.ID, id, 0, []byte("before the reopen")); err != nil {
 				t.Fatalf("write to S: %v", err)
@@ -795,7 +795,7 @@ func TestRFC8A_BindTakesOverTheReconcilesHandle(t *testing.T) {
 			t.Errorf("S's limit when Bind returned is %d, want it written above the imported ref's %d before S serves", got, uint64(importedVersion))
 		}
 		// A file made after the reopen owes no visit, so its draw is not gated.
-		if v, err := f.E.Draw(ctx, f.Second.ID, secondOf(t, f, "fresh")); err != nil || v.Counter() <= importedVersion {
+		if v, err := f.E.Draw(ctx, f.Second.ID, secondFile(t, f, "fresh")); err != nil || v.Counter() <= importedVersion {
 			t.Errorf("a version drawn on S after the takeover = %v, %v; want above the imported ref's %d", v.Counter(), err, uint64(importedVersion))
 		}
 		bctx := enginetest.ClockDeadline{Context: ctx, At: f.Clock.Now()}
@@ -940,14 +940,14 @@ func TestRFC8A_UnsuitableJournalAtStartBesideAServedDevice(t *testing.T) {
 		if err := f.E.Bind(bounded(t), f.Second); err != nil {
 			t.Fatalf("Bind the second share: %v", err)
 		}
-		b := secondOf(t, f, "b")
+		b := secondFile(t, f, "b")
 		if err := boundedWrite(t, f, f.Second.ID, b, 0, []byte("second device")); err != nil {
 			t.Fatalf("write to the second device: %v", err)
 		}
 		var dir map[string]int64
 		f.RestartAfter(func() {
 			f.RefuseOpens(true)
-			dir = dirFiles(t, f.Dir) // before Start, so a Start that writes the directory is seen
+			dir = dirContents(t, f.Dir) // before Start, so a Start that writes the directory is seen
 		})
 		t.Cleanup(func() { f.RefuseOpens(false) })
 		return f, a, b, dir
@@ -968,7 +968,7 @@ func TestRFC8A_UnsuitableJournalAtStartBesideAServedDevice(t *testing.T) {
 		if !raised(f, "journal_unsuitable") {
 			t.Error("journal_unsuitable is not raised")
 		}
-		if now := dirFiles(t, f.Dir); !maps.Equal(now, dir) {
+		if now := dirContents(t, f.Dir); !maps.Equal(now, dir) {
 			t.Errorf("the refused directory changed: %v, was %v", now, dir)
 		}
 		shard, err := f.FS.Store.Shard(ctx, f.Share.Shard)
@@ -1006,7 +1006,7 @@ func TestRFC8A_UnsuitableJournalAtStartBesideAServedDevice(t *testing.T) {
 		f.RefuseOpens(false)
 		// Close has returned, so no goroutine of the engine is left to act on the advance.
 		f.Clock.Advance(2 * retryEvery)
-		if now := dirFiles(t, f.Dir); !maps.Equal(now, dir) {
+		if now := dirContents(t, f.Dir); !maps.Equal(now, dir) {
 			t.Errorf("the directory changed after Close with the retry pending: %v, was %v", now, dir)
 		}
 	})
@@ -1018,7 +1018,7 @@ func TestRFC8A_UnsuitableJournalAtStartBesideAServedDevice(t *testing.T) {
 		if err := f.E.Bind(bounded(t), f.Second); err != nil {
 			t.Fatalf("Bind the second share: %v", err)
 		}
-		if err := boundedWrite(t, f, f.Second.ID, secondOf(t, f, "b"), 0, []byte("second device")); err != nil {
+		if err := boundedWrite(t, f, f.Second.ID, secondFile(t, f, "b"), 0, []byte("second device")); err != nil {
 			t.Fatalf("write to the second device: %v", err)
 		}
 		var dir map[string]int64
@@ -1027,7 +1027,7 @@ func TestRFC8A_UnsuitableJournalAtStartBesideAServedDevice(t *testing.T) {
 		err := f.RestartAllAnsweringStart(func() {
 			f.RefuseOpensOn(f.Dir, true)
 			f.FailUpdatesSetting(shardKeyOf(f.Second.Shard))
-			dir = dirFiles(t, f.Dir)
+			dir = dirContents(t, f.Dir)
 		})
 		if !errors.Is(err, enginetest.ErrMatchedUpdate) {
 			t.Errorf("Start with its start transaction failing = %v, want the injected %v", err, enginetest.ErrMatchedUpdate)
@@ -1045,7 +1045,7 @@ func TestRFC8A_UnsuitableJournalAtStartBesideAServedDevice(t *testing.T) {
 		if got := len(f.JournalOpenTimes()) - opens; got != 0 {
 			t.Errorf("opens of the refused directory after the failed Start = %d, want 0", got)
 		}
-		if now := dirFiles(t, f.Dir); !maps.Equal(now, dir) {
+		if now := dirContents(t, f.Dir); !maps.Equal(now, dir) {
 			t.Errorf("the directory changed after the failed Start: %v, was %v", now, dir)
 		}
 	})
@@ -1072,7 +1072,7 @@ func TestRFC8A_UnsuitableJournalAtStartBesideAServedDevice(t *testing.T) {
 		if serves(f, f.Share.ID) {
 			t.Error("the share over the emptied directory is attached, want it left as a lost device")
 		}
-		if now := dirFiles(t, f.Dir); len(now) != 0 {
+		if now := dirContents(t, f.Dir); len(now) != 0 {
 			t.Errorf("the retried open created %v in the emptied directory", now)
 		}
 	})
@@ -1308,7 +1308,7 @@ func TestRFC8A_UnreadRangeAtStart(t *testing.T) {
 		if err := f.E.Bind(bounded(t), f.Second); err != nil {
 			t.Fatalf("Bind the second share: %v", err)
 		}
-		if err := boundedWrite(t, f, f.Second.ID, secondOf(t, f, "b"), 0, []byte("second device")); err != nil {
+		if err := boundedWrite(t, f, f.Second.ID, secondFile(t, f, "b"), 0, []byte("second device")); err != nil {
 			t.Fatalf("write to the second device: %v", err)
 		}
 		seg := f.SegmentHolding(p)
@@ -1515,24 +1515,6 @@ func shareRaised(f *enginetest.Fixture, s entity.ShareID, name string) bool {
 func serves(f *enginetest.Fixture, s entity.ShareID) bool {
 	st, ok := f.E.Stats().Shares[s]
 	return ok && st.Refused == nil
-}
-
-// dirFiles is each file of dir and its size.
-func dirFiles(t *testing.T, dir string) map[string]int64 {
-	t.Helper()
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatalf("read %s: %v", dir, err)
-	}
-	out := map[string]int64{}
-	for _, e := range entries {
-		info, err := e.Info()
-		if err != nil {
-			t.Fatalf("stat %s: %v", e.Name(), err)
-		}
-		out[e.Name()] = info.Size()
-	}
-	return out
 }
 
 // lossesOf is each file's loss sequence on the fixture's share.
