@@ -319,6 +319,13 @@ type Tracker struct {
 	// entries the bucket walk's re-read of the current snapshot skips.
 	// Guarded by rm, like forgets.
 	forgetSegs map[core.SegmentID]map[Rec]struct{}
+	// lossSegs records, per share tag and segment, the lowest named sequence
+	// number of any loss record registered in that segment, kept until
+	// SegmentRetired removes the segment. A loss appended or carried after a
+	// forget can still name a record below the forget's cut; keeping its
+	// segment in every covering forget's snapshot ensures the forget stays on
+	// disk until the loss's segment retires. Guarded by rm, like forgets.
+	lossSegs map[core.ShareTag]map[core.SegmentID]core.Seq
 	// marks is each live unsynced loss record's presence marks, keyed by
 	// the whole Rec of the loss itself: the segments still holding copies
 	// of the record it names, the only thing that keeps the loss from
@@ -671,6 +678,9 @@ func (t *Tracker) Register(rec Rec) {
 	retest := false
 	file := rec.File
 	if reappend {
+		if rec.Kind == format.KindLoss && rec.Tag != 0 && rec.Named != 0 {
+			t.noteLossSegmentLocked(rec.Tag, rec.Seg, rec.Named)
+		}
 		unpin = append(unpin, first.Segment)
 		cp := rec
 		cp.Seg = first.Segment
@@ -845,6 +855,44 @@ func (t *Tracker) RegisterReappend(oldLoc, newLoc segment.Location) {
 				t.rm.Unlock()
 				return
 			}
+		}
+		// If a re-test already released oldLoc, its registration already landed
+		// and will not arrive again. Track the moved copy in released (without
+		// leaving a stranded pendingReappends pin) and still note a loss copy's
+		// segment for covering forgets whose snapshots track on-disk bytes.
+		for relRec := range t.released[oldLoc.Segment] {
+			if relRec.Loc != oldLoc {
+				continue
+			}
+			cp := relRec
+			cp.Seg = newLoc.Segment
+			cp.Loc = newLoc
+			t.releasedSpent(cp)
+			if cp.Kind == format.KindLoss && cp.Tag != 0 && cp.Named != 0 {
+				t.noteLossSegmentLocked(cp.Tag, cp.Seg, cp.Named)
+			}
+			var unpin []core.SegmentID
+			for {
+				next, hasNext := t.takePendingReappendLocked(cp.Loc)
+				if !hasNext {
+					break
+				}
+				unpin = append(unpin, next.Segment)
+				if next == cp.Loc {
+					break
+				}
+				cp.Seg = next.Segment
+				cp.Loc = next
+				t.releasedSpent(cp)
+				if cp.Kind == format.KindLoss && cp.Tag != 0 && cp.Named != 0 {
+					t.noteLossSegmentLocked(cp.Tag, cp.Seg, cp.Named)
+				}
+			}
+			t.rm.Unlock()
+			for _, seg := range unpin {
+				t.Unpin(seg)
+			}
+			return
 		}
 		// Leave the new place for the registration to pick up, and pin
 		// the copy's segment so it cannot retire before the caller lands.
@@ -1058,6 +1106,9 @@ func (t *Tracker) addLocked(rec Rec) (crossed []core.SegmentID) {
 			t.rangeSegs = make(map[core.SegmentID]struct{})
 		}
 		t.rangeSegs[rec.RangeSeg] = struct{}{}
+	}
+	if rec.Kind == format.KindLoss && rec.Tag != 0 && rec.Named != 0 {
+		t.noteLossSegmentLocked(rec.Tag, rec.Seg, rec.Named)
 	}
 	id := identityOf(rec)
 	t.addSegClassLocked(rec.Seg, id)
@@ -1873,6 +1924,11 @@ func (t *Tracker) registerForgetLocked(rec Rec, segs []core.SegmentID, pending, 
 			snap[s] = struct{}{}
 		}
 	}
+	for s, minNamed := range t.lossSegs[rec.Tag] {
+		if minNamed < rec.Seq && t.keepForgetSegmentLocked(rec, s, newer) {
+			snap[s] = struct{}{}
+		}
+	}
 	if pending {
 		if t.forgetPending == nil {
 			t.forgetPending = make(map[Rec]bool)
@@ -2026,6 +2082,48 @@ func (t *Tracker) unindexForgetSegmentLocked(rec Rec, seg core.SegmentID) {
 	delete(rs, rec)
 	if len(rs) == 0 {
 		delete(t.forgetSegs, seg)
+	}
+}
+
+// noteLossSegmentLocked records that seg holds a loss record of tag naming
+// named and adds seg to every live forget snapshot of tag above named. A loss
+// record emitted or carried after Forget may carry Seq > forget.Seq while
+// still naming a pre-forget record (Named < forget.Seq); keeping seg in the
+// forget's snapshot keeps the forget record on disk until seg retires so
+// recovery continues to withhold the forgotten generation's claim. The caller
+// holds rm.
+func (t *Tracker) noteLossSegmentLocked(tag core.ShareTag, seg core.SegmentID, named core.Seq) {
+	if !t.inSet(seg) {
+		return
+	}
+	if t.lossSegs == nil {
+		t.lossSegs = make(map[core.ShareTag]map[core.SegmentID]core.Seq)
+	}
+	bySeg := t.lossSegs[tag]
+	if bySeg == nil {
+		bySeg = make(map[core.SegmentID]core.Seq)
+		t.lossSegs[tag] = bySeg
+	}
+	if cur, ok := bySeg[seg]; !ok || named < cur {
+		bySeg[seg] = named
+	}
+	for fo, snap := range t.forgets {
+		if fo.Tag != tag || named >= fo.Seq {
+			continue
+		}
+		same := t.sameForgetSegsLocked(fo.Tag, fo.Seq)
+		if _, ok := same[seg]; ok {
+			continue
+		}
+		newer := t.durableNewerSegsLocked(fo.Tag, fo.Seq)
+		if !t.keepForgetSegmentLocked(fo, seg, newer) {
+			continue
+		}
+		if _, ok := snap[seg]; ok {
+			continue
+		}
+		snap[seg] = struct{}{}
+		t.indexForgetSegmentLocked(fo, seg)
 	}
 }
 

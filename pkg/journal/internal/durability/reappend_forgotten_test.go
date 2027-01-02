@@ -431,3 +431,114 @@ func TestCommitForgetRollbackRestoresThePriorState(t *testing.T) {
 		t.Fatalf("the rollback restored %d ledger entries, want 1", entries)
 	}
 }
+
+func TestAFailedWindowSettlesForgottenLossWithoutReappend(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	fr := newFailRig(t, nil)
+	const tag = core.ShareTag(7)
+	f := file(1)
+
+	unsyncedSeq, err := fr.d.counters.NextSeq()
+	if err != nil {
+		t.Fatalf("NextSeq: %v", err)
+	}
+	syncedSeq, err := fr.d.counters.NextSeq()
+	if err != nil {
+		t.Fatalf("NextSeq: %v", err)
+	}
+	afterCutSeq, err := fr.d.counters.NextSeq()
+	if err != nil {
+		t.Fatalf("NextSeq: %v", err)
+	}
+
+	pUnsynced, err := fr.streams.For(f).Append(format.RecordHeader{
+		Kind: format.KindLoss, File: f, Tag: tag, Seq: unsyncedSeq,
+	}, format.RecordBody{
+		Loss: format.Loss{Dropped: 20, Reason: format.LossFailedSync, Synced: false},
+	})
+	if err != nil {
+		t.Fatalf("append unsynced loss: %v", err)
+	}
+	pSynced, err := fr.streams.For(f).Append(format.RecordHeader{
+		Kind: format.KindLoss, File: f, Tag: tag, Seq: syncedSeq,
+	}, format.RecordBody{
+		Loss: format.Loss{Dropped: 21, Reason: format.LossCorrupt, Synced: true},
+	})
+	if err != nil {
+		t.Fatalf("append synced loss: %v", err)
+	}
+	pAfter, err := fr.streams.For(f).Append(format.RecordHeader{
+		Kind: format.KindLoss, File: f, Tag: tag, Seq: afterCutSeq,
+	}, format.RecordBody{
+		Loss: format.Loss{Dropped: 35, Reason: format.LossFailedSync, Synced: false},
+	})
+	if err != nil {
+		t.Fatalf("append post-cut loss: %v", err)
+	}
+
+	fr.d.NoteForgotten(tag, 30)
+	fr.failSyncKeepingPages(t, pUnsynced.Loc.Segment, errors.New("sync boom"))
+	_ = mustReturn(t, "Sync", fr.syncAsync(context.Background(), f))
+	fr.awaitResolved(t)
+
+	hs, _ := fr.durableHeaders(t)
+	sawAfter := false
+	for _, h := range hs {
+		if h.Kind != format.KindLoss {
+			continue
+		}
+		if h.Seq == unsyncedSeq && h.Segment != pUnsynced.Loc.Segment {
+			t.Fatalf("forgotten unsynced loss seq %d was re-appended to segment %d", unsyncedSeq, h.Segment)
+		}
+		if h.Seq == syncedSeq && h.Segment != pSynced.Loc.Segment {
+			t.Fatalf("forgotten synced loss seq %d was re-appended to segment %d", syncedSeq, h.Segment)
+		}
+		if h.Seq == afterCutSeq && h.Segment != pAfter.Loc.Segment {
+			sawAfter = true
+		}
+	}
+	if !sawAfter {
+		t.Fatalf("post-cut loss seq %d was not re-appended", afterCutSeq)
+	}
+}
+
+func TestAReappendedLossJoinsForgetLedgerAndRegistersNewHome(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	var oldLoc, newLoc segment.Location
+	fr := newFailRig(t, func(fr *failRig) {
+		fr.d.reappendRegister = func(old, new segment.Location) {
+			oldLoc, newLoc = old, new
+		}
+	})
+	const tag = core.ShareTag(7)
+	f := file(1)
+
+	lossSeq, err := fr.d.counters.NextSeq()
+	if err != nil {
+		t.Fatalf("NextSeq: %v", err)
+	}
+	p, err := fr.streams.For(f).Append(format.RecordHeader{
+		Kind: format.KindLoss, File: f, Tag: tag, Seq: lossSeq,
+	}, format.RecordBody{
+		Loss: format.Loss{Dropped: 20, Reason: format.LossFailedSync, Synced: false},
+	})
+	if err != nil {
+		t.Fatalf("append loss: %v", err)
+	}
+
+	fr.d.BeginForget(tag)
+	fr.failSyncKeepingPages(t, p.Loc.Segment, errors.New("sync boom"))
+	_ = mustReturn(t, "Sync", fr.syncAsync(context.Background(), f))
+	fr.awaitResolved(t)
+
+	if oldLoc != p.Loc {
+		t.Fatalf("reappendRegister old place = %+v, want %+v", oldLoc, p.Loc)
+	}
+	if newLoc == (segment.Location{}) || newLoc == p.Loc {
+		t.Fatalf("reappendRegister new place = %+v, want a distinct new segment", newLoc)
+	}
+	segs := fr.d.NoteForgotten(tag, 30)
+	if !slices.Contains(segs, newLoc.Segment) {
+		t.Fatalf("NoteForgotten segments = %v, want re-appended loss segment %d", segs, newLoc.Segment)
+	}
+}

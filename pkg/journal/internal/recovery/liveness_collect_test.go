@@ -266,3 +266,70 @@ func TestRunCountsAConfinedCopyAmongALossesHolders(t *testing.T) {
 		t.Errorf("kindsRun: segment 1's tag 7 charged %+v, want %+v: the confined write's whole slot beside the loss record's own", got, want)
 	}
 }
+
+// TestRunCollectsForgetSnapshotForCoveredAsides checks that a forget's open
+// snapshot includes segments holding pre-forget asides and post-forget loss
+// records whose named sequence sits below the forget's cut, while excluding
+// loss records naming post-forget records.
+func TestRunCollectsForgetSnapshotForCoveredAsides(t *testing.T) {
+	tag7 := core.ShareTag(7)
+	f1 := kindsFile(1)
+	r := newRig(t)
+	r.writeFormat()
+
+	// Segment 1: pre-forget loss record (seq 12 < forget seq 30).
+	r.plantSeg(1, buildSeg(1,
+		collectLoss(tag7, f1, 10, 12, 12, 0, 16, 1<<8),
+	))
+	// Segment 2: forget record at seq 30.
+	r.plantSeg(2, buildSeg(2,
+		forgetRec(uint32(tag7), 30),
+	))
+	// Segment 3: post-forget loss record (seq 35 > 30) naming a pre-forget
+	// record (dropped seq 20 < 30).
+	r.plantSeg(3, buildSeg(3,
+		collectLoss(tag7, f1, 20, 35, 35, 0, 16, 1<<8),
+	))
+	// Segment 4: post-forget loss record naming a post-forget record (dropped 31 >= 30).
+	r.plantSeg(4, buildSeg(4,
+		collectLoss(tag7, f1, 31, 40, 40, 0, 16, 1<<8),
+	))
+
+	st := kindsRun(t, r)
+	if len(st.Kinds.Forgets) != 1 || st.Kinds.Forgets[0].Tag != tag7 || st.Kinds.Forgets[0].Seq != 30 {
+		t.Fatalf("kindsRun: forgets = %+v, want tag 7 at seq 30", st.Kinds.Forgets)
+	}
+	if got, want := st.Kinds.Forgets[0].Segments, []core.SegmentID{1, 3}; !slices.Equal(got, want) {
+		t.Errorf("kindsRun: forget snapshot segments = %v, want %v", got, want)
+	}
+}
+
+// TestRunSkipsForgottenReadOnlyDropsAndSyncedPostForgetLoss checks that a
+// failed write already withheld by an effective forget produces no open-time
+// ReadOnlyDrop, and that a synced post-forget loss naming a pre-forget record
+// does not claim the forgotten tag in the rebuilt index.
+func TestRunSkipsForgottenReadOnlyDropsAndSyncedPostForgetLoss(t *testing.T) {
+	tag7 := core.ShareTag(7)
+	f1 := kindsFile(1)
+	r := newRig(t)
+	r.writeFormat()
+
+	// Segment 1: a failed write (seq 20) and an effective forget (seq 30) on
+	// the same segment, plus a synced post-forget loss (seq 35) naming seq 20.
+	r.plantSeg(1, buildSeg(1,
+		collectWrite(tag7, f1, 20, 20, 0, 16),
+		forgetRec(uint32(tag7), 30),
+		collectLoss(tag7, f1, 20, 35, 35, 0, 16, 1<<8|1),
+	))
+
+	st, err := r.asideRun([]core.Seq{20})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(st.Kinds.ReadOnlyDrops) != 0 {
+		t.Fatalf("Run: ReadOnlyDrops = %+v, want empty for write withheld by forget", st.Kinds.ReadOnlyDrops)
+	}
+	if got := st.Rebuilt.Index.Files(tag7); len(got) != 0 {
+		t.Fatalf("Run: Index.Files(tag7) = %v, want empty after synced post-forget loss naming seq 20 < 30", got)
+	}
+}

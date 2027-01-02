@@ -1741,6 +1741,9 @@ func (ks *kindState) applyCuts(ix *index.Index) error {
 		if !lo.Ev.Synced {
 			continue
 		}
+		if cut, ok := ks.forget[lo.Ev.Share]; ok && lo.Dropped != 0 && lo.Dropped < cut {
+			continue
+		}
 		// The segments the cuts lower are discarded: the open has no
 		// worker that retires a segment over them, so the ids would name
 		// work nothing does.
@@ -2331,25 +2334,27 @@ func (f *feedFilter) feed(rec index.Record, do func(index.Record) error) error {
 		}
 	}
 	if ks.failed[seq] {
-		if i, ok := f.drops[seq]; ok {
-			ks.ReadOnlyDrops[i].Segments = appendSeg(ks.ReadOnlyDrops[i].Segments, rec.Segment)
-		} else {
-			// One note per seq, its event the first record the feed finds
-			// answers with — the feed runs in one deterministic order, so
-			// the note names the same record whatever segment holds a copy.
-			ks.ReadOnlyDrops = append(ks.ReadOnlyDrops, ReadOnlyDrop{
-				Ev: core.LossEvent{
-					Share:   rec.Tag,
-					File:    rec.File,
-					Extent:  core.Extent{Off: rec.Off, Len: rec.Len},
-					Version: rec.Numbers.Version,
-					Reason:  core.LossFailedWindow,
-				},
-				Dropped:  seq,
-				Reported: ks.failedReported[seq],
-				Segments: []core.SegmentID{rec.Segment},
-			})
-			f.drops[seq] = len(ks.ReadOnlyDrops) - 1
+		if cut, ok := ks.forget[rec.Tag]; !ok || seq >= cut {
+			if i, ok := f.drops[seq]; ok {
+				ks.ReadOnlyDrops[i].Segments = appendSeg(ks.ReadOnlyDrops[i].Segments, rec.Segment)
+			} else {
+				// One note per seq, its event the first record the feed finds
+				// answers with — the feed runs in one deterministic order, so
+				// the note names the same record whatever segment holds a copy.
+				ks.ReadOnlyDrops = append(ks.ReadOnlyDrops, ReadOnlyDrop{
+					Ev: core.LossEvent{
+						Share:   rec.Tag,
+						File:    rec.File,
+						Extent:  core.Extent{Off: rec.Off, Len: rec.Len},
+						Version: rec.Numbers.Version,
+						Reason:  core.LossFailedWindow,
+					},
+					Dropped:  seq,
+					Reported: ks.failedReported[seq],
+					Segments: []core.SegmentID{rec.Segment},
+				})
+				f.drops[seq] = len(ks.ReadOnlyDrops) - 1
+			}
 		}
 	}
 
@@ -2451,7 +2456,10 @@ func (f *feedFilter) charge(seg core.SegmentID, tag core.ShareTag, size, payload
 // and tag its own header names — the whole size of its slot, no payload —
 // beside the content records the feed charges: the append charged each of
 // them too, so a segment holding nothing but asides still answers the
-// figures the running journal left on it.
+// figures the running journal left on it. It also records any segment holding
+// a tag's aside covered by a forget — including a loss record appended after
+// the forget that names a record below it — in that forget's snapshot, so the
+// forget stays live until those segments retire.
 //
 // decision: a record the walk confined as a corrupt drop — a clone target
 // whose body did not verify, an aside body that failed — charges nothing,
@@ -2462,7 +2470,17 @@ func (f *feedFilter) charge(seg core.SegmentID, tag core.ShareTag, size, payload
 // bytes on the segment it keeps.
 func (f *feedFilter) chargeAsides(sc *segmentScan) {
 	for _, a := range sc.Aside {
-		f.charge(a.Header.Segment, a.Header.Tag, a.Header.Size(), 0)
+		h := a.Header
+		f.charge(h.Segment, h.Tag, h.Size(), 0)
+		if h.Kind == format.KindForget {
+			continue
+		}
+		for _, i := range f.forgets[h.Tag] {
+			cut := f.ks.Forgets[i].Seq
+			if h.Seq < cut || (h.Kind == format.KindLoss && a.Body.Loss.Dropped != 0 && a.Body.Loss.Dropped < cut) {
+				f.ks.Forgets[i].Segments = appendSeg(f.ks.Forgets[i].Segments, h.Segment)
+			}
+		}
 	}
 }
 

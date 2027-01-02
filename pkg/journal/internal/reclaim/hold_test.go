@@ -1644,3 +1644,228 @@ func TestRegisterForgetHandoffMovesTheChain(t *testing.T) {
 		t.Fatal("the final forget copy's segment is not held")
 	}
 }
+
+func TestForgetSnapshotKeepsPostForgetLossSegment(t *testing.T) {
+	// Ordering 1: forget registered first, then a post-forget loss naming a
+	// pre-forget record registers in a new segment. Retiring the original
+	// segment must not release the forget until the loss's segment retires.
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	home, origSeg, lossSeg, postSeg := f.takeIn(t), f.takeIn(t), f.takeIn(t), f.takeIn(t)
+	forget := forgetAt(30)
+	forget.Tag, forget.Seg = 1, home
+	forget.Loc = segment.Location{Segment: home, Off: 100, Len: 20}
+	tr.RegisterForget(forget, []core.SegmentID{origSeg})
+
+	preNamedLoss := Rec{
+		Kind: format.KindLoss, File: fid(3), Seg: lossSeg,
+		Ext: core.Extent{Off: 0, Len: 16}, Pair: index.Numbers{Version: ver(5), Seq: 50},
+		Seq: 50, Named: 20, Tag: 1, Loc: segment.Location{Segment: lossSeg, Off: 100, Len: 20},
+	}
+	postNamedLoss := Rec{
+		Kind: format.KindLoss, File: fid(3), Seg: postSeg,
+		Ext: core.Extent{Off: 0, Len: 16}, Pair: index.Numbers{Version: ver(6), Seq: 60},
+		Seq: 60, Named: 40, Tag: 1, Loc: segment.Location{Segment: postSeg, Off: 100, Len: 20},
+	}
+	tr.Register(preNamedLoss)
+	tr.Register(postNamedLoss)
+
+	if snap := tr.forgetSnapshotOf(forget); !slices.Contains(snap, lossSeg) || slices.Contains(snap, postSeg) {
+		t.Fatalf("forget snapshot = %v, want lossSeg (%d) included and postSeg (%d) excluded", snap, lossSeg, postSeg)
+	}
+	tr.SegmentRetired(origSeg, nil)
+	if !tr.Held(home) || tr.Droppable(forget) {
+		t.Fatal("retiring the original segment dropped the forget while a post-forget loss naming a pre-forget record remained on disk")
+	}
+	tr.SegmentRetired(lossSeg, nil)
+	if tr.Held(home) || !tr.Droppable(forget) {
+		t.Fatal("retiring the post-forget loss segment did not release the forget")
+	}
+
+	// Ordering 2: the loss registers before the forget registers; the forget's
+	// snapshot must still include the loss's segment until it retires.
+	home2, earlyLossSeg := f.takeIn(t), f.takeIn(t)
+	earlyLoss := Rec{
+		Kind: format.KindLoss, File: fid(4), Seg: earlyLossSeg,
+		Ext: core.Extent{Off: 0, Len: 16}, Pair: index.Numbers{Version: ver(7), Seq: 70},
+		Seq: 70, Named: 10, Tag: 2, Loc: segment.Location{Segment: earlyLossSeg, Off: 100, Len: 20},
+	}
+	tr.Register(earlyLoss)
+	forget2 := forgetAt(40)
+	forget2.Tag, forget2.Seg = 2, home2
+	forget2.Loc = segment.Location{Segment: home2, Off: 100, Len: 20}
+	tr.RegisterForget(forget2, nil)
+	if !tr.Held(home2) || tr.Droppable(forget2) {
+		t.Fatal("forget registered after a covering loss was not kept live by the loss's segment")
+	}
+	tr.SegmentRetired(earlyLossSeg, nil)
+	if tr.Held(home2) || !tr.Droppable(forget2) {
+		t.Fatal("retiring the early loss segment did not release forget2")
+	}
+}
+
+func TestNoteLossRespectsSameForgetIdentity(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	homeA, homeB, dataSeg := f.takeIn(t), f.takeIn(t), f.takeIn(t)
+
+	// Confirmed primary in homeA and unconfirmed carried copy in homeB.
+	foA := forgetAt(30)
+	foA.Tag, foA.Seg = 1, homeA
+	foA.Loc = segment.Location{Segment: homeA, Off: 100, Len: 20}
+	tr.RegisterForget(foA, []core.SegmentID{dataSeg})
+
+	foB := forgetAt(30)
+	foB.Tag, foB.Seg = 1, homeB
+	foB.Loc = segment.Location{Segment: homeB, Off: 100, Len: 20}
+	tr.CarryForget(foA, foB)
+
+	// A loss naming pre-forget seq 20 landing in homeA must NOT enter foB's
+	// snapshot (which would make unconfirmed foB hold confirmed primary foA).
+	lossInA := Rec{
+		Kind: format.KindLoss, File: fid(3), Seg: homeA,
+		Ext: core.Extent{Off: 0, Len: 16}, Pair: index.Numbers{Version: ver(5), Seq: 50},
+		Seq: 50, Named: 20, Tag: 1, Loc: segment.Location{Segment: homeA, Off: 200, Len: 20},
+	}
+	tr.Register(lossInA)
+	if snapB := tr.forgetSnapshotOf(foB); slices.Contains(snapB, homeA) {
+		t.Fatalf("unconfirmed forget copy snapshot = %v, must not hold confirmed primary home %d", snapB, homeA)
+	}
+
+	// Confirm foB too: two confirmed copies must never mutually hold each other
+	// when losses register in their homes.
+	tr.ConfirmForgetAt(1, 30, foB.Loc)
+	lossInB := Rec{
+		Kind: format.KindLoss, File: fid(4), Seg: homeB,
+		Ext: core.Extent{Off: 0, Len: 16}, Pair: index.Numbers{Version: ver(6), Seq: 51},
+		Seq: 51, Named: 21, Tag: 1, Loc: segment.Location{Segment: homeB, Off: 200, Len: 20},
+	}
+	tr.Register(lossInB)
+	if snapA := tr.forgetSnapshotOf(foA); slices.Contains(snapA, homeB) {
+		t.Fatalf("confirmed forget A snapshot = %v, must not hold confirmed copy home %d", snapA, homeB)
+	}
+	if snapB := tr.forgetSnapshotOf(foB); slices.Contains(snapB, homeA) {
+		t.Fatalf("confirmed forget B snapshot = %v, must not hold confirmed copy home %d", snapB, homeA)
+	}
+	tr.SegmentRetired(dataSeg, nil)
+	if !tr.Droppable(foA) || !tr.Droppable(foB) {
+		t.Fatal("confirmed same-identity forget placements remained mutually held after dataSeg retired")
+	}
+}
+
+func TestForgetAndPostForgetUnsyncedLossDoNotDeadlock(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	seg1, seg2 := f.takeIn(t), f.takeIn(t)
+
+	// Seg 1 holds durable forget (seq 30) and previously held write (seq 20).
+	// Seg 2 holds unsynced post-forget loss (seq 50, named 20) with presence mark on seg1.
+	fo := forgetAt(30)
+	fo.Tag, fo.Seg = 1, seg1
+	fo.Loc = segment.Location{Segment: seg1, Off: 100, Len: 20}
+
+	loss := Rec{
+		Kind: format.KindLoss, File: fid(3), Seg: seg2,
+		Ext: core.Extent{Off: 0, Len: 16}, Pair: index.Numbers{Version: ver(5), Seq: 50},
+		Seq: 50, Named: 20, Tag: 1, Loc: segment.Location{Segment: seg2, Off: 100, Len: 20},
+	}
+	tr.RegisterAtOpen(
+		nil,
+		[]ForgetSet{{Rec: fo, Segs: []core.SegmentID{seg2}}},
+		[]UnsyncedLoss{{Rec: loss, HeldBy: []core.SegmentID{seg1}}},
+	)
+	tr.OpenDone()
+
+	// Unsynced post-forget loss is covered by durable forget (seq 30 > named 20),
+	// so OpenDone drops it and seg2 is unheld — breaking any seg1 <-> seg2 cycle —
+	// while seg1 stays held until seg2 actually retires.
+	if tr.Held(seg2) {
+		t.Fatal("seg2 remained held by an unsynced post-forget loss covered by a durable forget")
+	}
+	if !tr.Held(seg1) {
+		t.Fatal("seg1 dropped its forget before seg2 retired")
+	}
+	tr.SegmentRetired(seg2, nil)
+	if tr.Held(seg1) || !tr.Droppable(fo) {
+		t.Fatal("retiring seg2 did not release the forget in seg1")
+	}
+}
+
+func TestRegisterReappendReleasedLossUpdatesForgetWithoutPinLeak(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	home, oldSeg, newSeg := f.takeIn(t), f.takeIn(t), f.takeIn(t)
+
+	fo := forgetAt(30)
+	fo.Tag, fo.Seg = 1, home
+	fo.Loc = segment.Location{Segment: home, Off: 100, Len: 20}
+	tr.RegisterForget(fo, []core.SegmentID{oldSeg})
+
+	oldLoc := segment.Location{Segment: oldSeg, Off: 100, Len: 20}
+	newLoc := segment.Location{Segment: newSeg, Off: 100, Len: 20}
+	loss := Rec{
+		Kind: format.KindLoss, File: fid(3), Seg: oldSeg,
+		Ext: core.Extent{Off: 0, Len: 16}, Pair: index.Numbers{Version: ver(5), Seq: 50},
+		Seq: 50, Named: 20, Tag: 1, Loc: oldLoc,
+	}
+	tr.Register(loss)
+	// Retest releases the unsynced post-forget loss into t.released[oldSeg].
+	tr.Retest(fid(3))
+	if tr.Held(oldSeg) {
+		t.Fatal("expected Retest to release the unsynced post-forget loss")
+	}
+	// Failed window now re-appends the released loss from oldLoc to newLoc.
+	tr.RegisterReappend(oldLoc, newLoc)
+
+	// newSeg must NOT have a leaked pendingReappends pin, and fo must hold newSeg.
+	if tr.Held(newSeg) {
+		t.Fatal("RegisterReappend on a Retest-released loss stranded a pin on newSeg")
+	}
+	if snap := tr.forgetSnapshotOf(fo); !slices.Contains(snap, newSeg) {
+		t.Fatalf("forget snapshot = %v, want newSeg (%d) added after re-append of released loss", snap, newSeg)
+	}
+	tr.SegmentRetired(oldSeg, nil)
+	if !tr.Held(home) {
+		t.Fatal("forget dropped before re-appended loss segment newSeg retired")
+	}
+	tr.SegmentRetired(newSeg, nil)
+	if tr.Held(home) {
+		t.Fatal("forget did not release after newSeg retired")
+	}
+}
+
+func TestRegisterPendingReappendLossNotesOriginalSegment(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	home, segA, segB := f.takeIn(t), f.takeIn(t), f.takeIn(t)
+
+	fo := forgetAt(30)
+	fo.Tag, fo.Seg = 1, home
+	fo.Loc = segment.Location{Segment: home, Off: 100, Len: 20}
+	tr.RegisterForget(fo, []core.SegmentID{segA})
+
+	locA := segment.Location{Segment: segA, Off: 100, Len: 20}
+	locB := segment.Location{Segment: segB, Off: 100, Len: 20}
+	// RegisterReappend arrives before Register(loss@locA).
+	tr.RegisterReappend(locA, locB)
+	loss := Rec{
+		Kind: format.KindLoss, File: fid(3), Seg: segA,
+		Ext: core.Extent{Off: 0, Len: 16}, Pair: index.Numbers{Version: ver(5), Seq: 50},
+		Seq: 50, Named: 20, Tag: 1, Loc: locA,
+	}
+	tr.Register(loss)
+
+	// Both segA (original bytes on disk) and segB (copy) must be in fo's snapshot.
+	snap := tr.forgetSnapshotOf(fo)
+	if !slices.Contains(snap, segA) || !slices.Contains(snap, segB) {
+		t.Fatalf("forget snapshot = %v, want both segA (%d) and segB (%d)", snap, segA, segB)
+	}
+	tr.SegmentRetired(segB, nil)
+	if !tr.Held(home) {
+		t.Fatal("forget dropped while original loss segment segA still remained on disk")
+	}
+	tr.SegmentRetired(segA, nil)
+	if tr.Held(home) {
+		t.Fatal("forget did not release after both segB and segA retired")
+	}
+}

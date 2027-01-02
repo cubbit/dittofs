@@ -1,0 +1,23 @@
+# A failed window writes a loss record naming a pre-forget write into a newer
+# segment after the share's Forget is durable, and another share later claims
+# and deletes the same file ID in that segment. The forget record must stay
+# live while that loss's segment remains on disk so a second reopen does not
+# lose the forget cut and let the loss record resurrect the forgotten file.
+# Shrunk from TestModelManySeeds seed 2081556.
+write s=1 f=3 off=11 len=1 b=93 pick=255
+crash f=2 off=1733281311226307231 b=131 pick=2
+write f=2 off=162 len=1 b=115 pick=102
+fail_window s=1 f=1 off=200 len=29 b=65 pick=99
+write f=3 off=143 len=1 b=5 pick=79
+forget off=208 len=1 b=122 pick=3
+sync s=1 f=3 off=224 len=1 b=68 pick=60
+delete s=1 f=3 off=228 len=1 b=53 pick=229
+reopen off=150 len=1 b=84 pick=157
+reopen s=1 f=3 off=72 len=1 b=184 pick=163
+
+# Two live files across two shares and two append streams at sequence end
+# satisfy CheckTwoOfEach (RFC 1 §9.3) without altering the 10-step repro above.
+write s=0 f=0 len=8 b=99
+sync s=0 f=0
+write s=1 f=1 len=8 b=98
+sync s=1 f=1
