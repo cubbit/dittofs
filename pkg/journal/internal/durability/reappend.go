@@ -355,6 +355,9 @@ func streamEnded(err error) bool {
 func (d *Durability) reappendEntry(st *stream, w *window, e entry) error {
 	id := st.s.Identity()
 	if !isContent(e.w) {
+		if e.w.Kind == format.KindLoss {
+			return d.reappendLoss(st, w, e, id)
+		}
 		if e.w.Kind != format.KindForget {
 			return d.reappendHeaderOnly(st, w, e, id)
 		}
@@ -410,6 +413,43 @@ func (d *Durability) reappendEntry(st *stream, w *window, e entry) error {
 	if d.afterReappend != nil {
 		d.afterReappend(e.w.Tag, p.Loc.Segment)
 	}
+	return nil
+}
+
+// reappendLoss re-appends a header-only loss record under forgetGate: a loss
+// naming a record already covered by a durable forget is settled without
+// copying to a fresh segment, and a loss re-appended while a forget is
+// collecting records its new segment in the tag's re-append ledger so the
+// forget's completed snapshot holds it.
+func (d *Durability) reappendLoss(st *stream, w *window, e entry, id core.JournalID) error {
+	h, body, err := decodeKept(id, e)
+	if err != nil {
+		return err
+	}
+	d.forgetGate.RLock()
+	if body.Loss.Dropped != 0 && d.forgottenSeq(h.Tag, body.Loss.Dropped) {
+		d.forgetGate.RUnlock()
+		d.settleForgotten(st, w, e)
+		return nil
+	}
+	p, err := d.appendAgain(st, h, body)
+	if err == nil && body.Loss.Dropped != 0 && d.collect[h.Tag] {
+		d.recordReappend(h.Tag, body.Loss.Dropped, p.Loc.Segment)
+	}
+	d.forgetGate.RUnlock()
+	if err != nil {
+		if p.Loc != (segment.Location{}) && d.reappendAbandon != nil {
+			d.reappendAbandon(p.Loc)
+		}
+		return err
+	}
+	if d.reappendRegister != nil {
+		d.reappendRegister(e.w.Loc, p.Loc)
+	}
+	d.unpinSegment(p.Loc.Segment)
+	st.mu.Lock()
+	st.leaveWindowLocked(w, e, p.Loc)
+	st.mu.Unlock()
 	return nil
 }
 
@@ -609,11 +649,16 @@ func (d *Durability) forgetSuppressed(tag core.ShareTag, seq core.Seq) bool {
 	return ok
 }
 
+// forgottenSeq reports whether a durable forget of tag covers seq.
+func (d *Durability) forgottenSeq(tag core.ShareTag, seq core.Seq) bool {
+	cut, ok := d.forgets.Load(tag)
+	return ok && seq < cut.(core.Seq)
+}
+
 // forgotten reports whether the forget of w's tag, durable, covers the record
 // w: one of the tag below the forget record's sequence number.
 func (d *Durability) forgotten(w segment.Written) bool {
-	seq, ok := d.forgets.Load(w.Tag)
-	return ok && w.Seq < seq.(core.Seq)
+	return d.forgottenSeq(w.Tag, w.Seq)
 }
 
 // settleForgotten settles the content record e of window w, which read again whole, in the ledger

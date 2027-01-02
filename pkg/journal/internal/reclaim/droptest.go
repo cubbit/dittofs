@@ -302,14 +302,21 @@ func (t *Tracker) droppableLocked(rec Rec) bool {
 }
 
 // forgetCoversLocked reports whether a durable forget of rec's tag sits above
-// rec's sequence number. After a crash the forget withholds rec whole, so
-// nothing keeps rec live; a pending forget covers nothing yet. The caller
-// holds rm, and a forget record answers false: its own snapshot decides it.
+// rec's sequence number — or, for a loss record, above the sequence number it
+// names. After a crash the forget withholds rec (and the record a loss names)
+// whole, so nothing keeps rec live; a pending forget covers nothing yet. A
+// forget record answers false: its own snapshot decides it, and t.lossSegs
+// continues keeping any covering forget live until rec's segment retires. The
+// caller holds rm.
 func (t *Tracker) forgetCoversLocked(rec Rec) bool {
 	if rec.Kind == format.KindForget || rec.Tag == 0 {
 		return false
 	}
-	return len(t.durableNewerSegsLocked(rec.Tag, rec.Seq)) > 0
+	if len(t.durableNewerSegsLocked(rec.Tag, rec.Seq)) > 0 {
+		return true
+	}
+	return rec.Kind == format.KindLoss && rec.Named != 0 &&
+		len(t.durableNewerSegsLocked(rec.Tag, rec.Named)) > 0
 }
 
 // markTaken drops an unsynced loss record's presence marks once the
@@ -654,6 +661,12 @@ func (t *Tracker) SegmentRetired(seg core.SegmentID, files []core.FileID) {
 		}
 	}
 	delete(t.forgetSegs, seg)
+	for tag, bySeg := range t.lossSegs {
+		delete(bySeg, seg)
+		if len(bySeg) == 0 {
+			delete(t.lossSegs, tag)
+		}
+	}
 	// The retired segment leaves every mark set that names it: a mark
 	// holds nothing, so its leaving lowers no count — but a loss record
 	// whose marks empty here, its last holder gone, is NOT taken. It is
